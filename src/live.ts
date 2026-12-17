@@ -6,7 +6,7 @@
  * See HTML-IN-CANVAS.md for the research this is built on. The short version:
  *
  * `drawElementImage()` only accepts an element that is an *immediate child of a
- * `<canvas layoutsubtree>`* and that generated boxes in the previous rendering
+ * `<canvas content="drawable">`* and that generated boxes in the previous rendering
  * update. There is no way to point it at the live page, so we mirror a pruned
  * clone of the capture root into a host canvas and draw that. What the API buys
  * us is not live DOM — it is speed: ~6 ms per capture versus 0.5–2 s for the
@@ -30,11 +30,11 @@ import { type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
 
 /** Shape of the experimental 2D-context method we depend on. */
 type DrawElementImageCtx = CanvasRenderingContext2D & {
-  drawElementImage(element: Element, dx: number, dy: number): DOMMatrix;
+  drawElementImage(element: Element, dx: number, dy: number): void;
 };
 
 /**
- * The rest of the HTML-in-Canvas surface: Chrome tells a `layoutsubtree` canvas
+ * The rest of the HTML-in-Canvas surface: Chrome tells a drawable canvas
  * when its element content needs repainting, and `requestPaint()` asks for that
  * callback on the next rendering update. Shipped alongside `drawElementImage`,
  * but detected separately — a build could have one without the other.
@@ -253,7 +253,7 @@ export interface LiveCaptureOptions {
 }
 
 /**
- * Owns the offscreen `<canvas layoutsubtree>` mirror and turns the live DOM
+ * Owns the offscreen `<canvas content="drawable">` mirror and turns the live DOM
  * into a fresh raster on demand. Stateless with respect to destruction — the
  * caller composites wounds back on top.
  */
@@ -349,6 +349,7 @@ export class LiveContentSource {
     }
     if (options.backdrop?.image) Object.assign(clone.style, options.backdrop.image);
 
+    clone.setAttribute("drawable", "");
     if (this.mounted) host.replaceChild(clone, this.mounted);
     else host.appendChild(clone);
     this.mounted = clone;
@@ -372,7 +373,13 @@ export class LiveContentSource {
       dy: Math.round(options.source.y * dpr),
       backdrop: options.backdrop,
     };
-    this.paint();
+    // A missing paint record must not look like a successful blank capture.
+    // Allow one extra rendering update before the controller uses snapshot.
+    if (!this.paint()) {
+      if (supportsPaintEvents()) (host as PaintableCanvas).requestPaint();
+      await nextFrame();
+      if (this.disposed || !this.paint()) throw new Error("Could not draw live capture");
+    }
     this.listenForPaints();
 
     // Hand back a detached copy: the host canvas is reused by the next refresh,
@@ -498,7 +505,9 @@ export class LiveContentSource {
     let host = this.host;
     if (!host) {
       host = document.createElement("canvas");
-      host.setAttribute("layoutsubtree", "");
+      host.setAttribute("content", "drawable");
+      // Older experimental builds use layoutsubtree instead of content.
+      if (!("content" in host)) host.setAttribute("layoutsubtree", "");
       host.setAttribute(RAGELAYER_IGNORE_ATTR, "");
       Object.assign(host.style, {
         position: "fixed",

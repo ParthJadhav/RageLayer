@@ -416,10 +416,25 @@ export class ContentLayer {
       return;
     }
 
+    this.composeSnapshot(raster, width, height, source, backdrop.color);
+  }
+
+  private composeSnapshot(
+    raster: HTMLCanvasElement,
+    width: number,
+    height: number,
+    source: NonNullable<CaptureOptions["source"]>,
+    background: PageBackdrop["color"],
+  ) {
     const pixelWidth = Math.round(width * this.dpr);
     const pixelHeight = Math.round(height * this.dpr);
     const sourceX = Math.round(source.x * this.dpr);
     const sourceY = Math.round(source.y * this.dpr);
+
+    // html-to-image may cap either bitmap dimension at 16384. Map both
+    // edges to device pixels so rounded inset roots still meet their bounds.
+    const sourceWidth = Math.round((source.x + source.width) * this.dpr) - sourceX;
+    const sourceHeight = Math.round((source.y + source.height) * this.dpr) - sourceY;
 
     // Most hosts capture <body> at the document origin and its raster already
     // is the final layer. Adopting it directly avoids allocating and copying a
@@ -428,6 +443,8 @@ export class ContentLayer {
     const fillsLayer =
       sourceX === 0 &&
       sourceY === 0 &&
+      sourceWidth === pixelWidth &&
+      sourceHeight === pixelHeight &&
       raster.width === pixelWidth &&
       raster.height === pixelHeight;
     if (fillsLayer) {
@@ -442,11 +459,11 @@ export class ContentLayer {
     snap.width = pixelWidth;
     snap.height = pixelHeight;
     const sctx = snap.getContext("2d")!;
-    if (backdrop.color) {
-      sctx.fillStyle = backdrop.color;
+    if (background) {
+      sctx.fillStyle = background;
       sctx.fillRect(0, 0, snap.width, snap.height);
     }
-    sctx.drawImage(raster, sourceX, sourceY);
+    sctx.drawImage(raster, sourceX, sourceY, sourceWidth, sourceHeight);
 
     // The composed snapshot owns the pixels now. Reset the html-to-image
     // intermediate immediately instead of waiting for GC to notice an enormous

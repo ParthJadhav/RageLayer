@@ -61,7 +61,7 @@ typeof (CanvasRenderingContext2D.prototype as ...).drawElementImage === "functio
 
 `drawElementImage()` throws unless **all** of these hold:
 
-1. The `<canvas>` carries the `layoutsubtree` attribute.
+1. Use `<canvas content="drawable">` and mark its child `drawable`. Older experimental Chrome builds use `layoutsubtree` on the canvas.
 2. The element is a **direct child of that canvas**. Passing anything else throws:
    `TypeError: Failed to execute 'drawElementImage' on 'CanvasRenderingContext2D': Only immediate
    children of the <canvas> element can be passed to DrawElementImage.`
