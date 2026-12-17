@@ -7,8 +7,7 @@ import "./support/dom.mjs";
  * Chrome behind a flag — so what is pinned here is the staleness bookkeeping
  * around it: a repaint redraws a *clone*, and the mirror must stop claiming it
  * can repaint the moment the real page changes in a way only a re-clone can
- * show. The draw calls themselves fail harmlessly on happy-dom's canvas, which
- * `paint()` tolerates by design.
+ * show. The software context below forwards draw calls to a test double.
  */
 
 const rejectIgnored = (el) => !el.hasAttribute("data-test-ignore");
@@ -64,17 +63,27 @@ describe("LiveContentSource staleness", () => {
   // Fake the two Chrome-only feature-detection points so `capture()` runs.
   // happy-dom registers no CanvasRenderingContext2D global, so supply one.
   let madeCtxClass = false;
+  let getContext;
   beforeAll(() => {
     if (typeof globalThis.CanvasRenderingContext2D === "undefined") {
       globalThis.CanvasRenderingContext2D = class CanvasRenderingContext2D {};
       madeCtxClass = true;
     }
-    globalThis.CanvasRenderingContext2D.prototype.drawElementImage = () => new DOMMatrix();
+    globalThis.CanvasRenderingContext2D.prototype.drawElementImage = () => {};
+    getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (...args) {
+      const ctx = getContext.apply(this, args);
+      if (ctx)
+        ctx.drawElementImage = (...params) =>
+          CanvasRenderingContext2D.prototype.drawElementImage(...params);
+      return ctx;
+    };
     HTMLCanvasElement.prototype.requestPaint = () => {};
     if (!("onpaint" in HTMLCanvasElement.prototype)) HTMLCanvasElement.prototype.onpaint = null;
   });
 
   afterAll(() => {
+    HTMLCanvasElement.prototype.getContext = getContext;
     delete globalThis.CanvasRenderingContext2D.prototype.drawElementImage;
     if (madeCtxClass) delete globalThis.CanvasRenderingContext2D;
     delete HTMLCanvasElement.prototype.requestPaint;
@@ -100,8 +109,22 @@ describe("LiveContentSource staleness", () => {
     return { ...page, source };
   }
 
+  test("unavailable paint records reject instead of returning a blank canvas", async () => {
+    const proto = CanvasRenderingContext2D.prototype;
+    const draw = proto.drawElementImage;
+    proto.drawElementImage = () => {
+      throw new Error("no record");
+    };
+    try {
+      await expect(capturedPage()).rejects.toThrow("Could not draw live capture");
+    } finally {
+      proto.drawElementImage = draw;
+    }
+  });
+
   test("a fresh capture can repaint", async () => {
     const { source } = await capturedPage();
+    expect(document.querySelector('canvas[content="drawable"] > [drawable]')).not.toBeNull();
     expect(source.canRepaint).toBe(true);
   });
 

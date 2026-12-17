@@ -126,7 +126,36 @@ const checks = [
     name: "the live DOM is captured into a destructible surface",
     async run(run) {
       const status = await run("__dd.engine.captureStatus");
-      // Chrome 157+ ships the live capture API, so "auto" mode may pick it.
+      console.log(`       capture mode: ${status}`);
+      if (await run("typeof CanvasRenderingContext2D.prototype.drawElementImage === 'function'")) {
+        assert(status === "live", `live capture fell back to ${status}`);
+        // A solid backdrop alone can pass the opacity test below. Check that
+        // changing the mounted mirror actually changes its rasterized pixels.
+        const drawn = await run(`(async () => {
+          const mirror = document.querySelector('canvas[content="drawable"] > [drawable]');
+          if (!mirror) return false;
+          const host = mirror.parentElement;
+          if (!host.requestPaint || !("onpaint" in host)) return true;
+          const ctx = host.getContext('2d');
+          const marker = document.createElement('div');
+          marker.style.cssText = 'position:absolute;inset:0;width:80px;height:80px;z-index:2147483647';
+          mirror.appendChild(marker);
+          try {
+            for (const color of ['#ff0000', '#00ff00']) {
+              marker.style.background = color;
+              host.requestPaint?.();
+              await __dd.frames(3);
+              const pixel = ctx.getImageData(32, 32, 1, 1).data;
+              const red = color === '#ff0000';
+              if (pixel[red ? 0 : 1] < 250 || pixel[red ? 1 : 0] > 5 || pixel[2] > 5) return false;
+            }
+            return true;
+          } finally {
+            marker.remove();
+          }
+        })()`);
+        assert(drawn, "drawable mirror did not repaint the test marker");
+      }
       assert(
         status === "snapshot" || status === "live",
         `capture status was "${status}", expected "snapshot" or "live"`,

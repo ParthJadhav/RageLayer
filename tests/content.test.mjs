@@ -288,3 +288,23 @@ describe("lifecycle", () => {
     }).not.toThrow();
   });
 });
+
+describe("scaled snapshot composition", () => {
+  test("a capped raster fills an inset root but leaves the backdrop outside", () => {
+    const target = new ContentLayer();
+    target.dpr = 1.5;
+    target.composeSnapshot(
+      makeCanvas(55, 164, "#ff0000"),
+      50,
+      125,
+      { x: 1, y: 1, width: 39, height: 115 },
+      "#0000ff",
+    );
+    const ctx = target.surface.getContext("2d");
+    const pixel = (x, y) => Array.from(ctx.getImageData(x, y, 1, 1).data);
+    expect(pixel(59, 173)).toEqual([255, 0, 0, 255]);
+    expect(pixel(60, 173)).toEqual([0, 0, 255, 255]);
+    expect(pixel(59, 174)).toEqual([0, 0, 255, 255]);
+    expect(pixel(1, 1)).toEqual([0, 0, 255, 255]);
+  });
+});
