@@ -93,8 +93,8 @@ describe("CaptureController", () => {
     controller.install(layer);
 
     expect(controller.content).toBe(layer);
-    const children = [...overlay.container.children];
-    expect(children.indexOf(layer.canvas)).toBeLessThan(children.indexOf(overlay.damageCanvas));
+    expect(overlay.container.contains(layer.canvas)).toBe(true);
+    expect(overlay.damageCanvas.previousElementSibling).toBe(layer.canvas);
     layer.dispose();
   });
 

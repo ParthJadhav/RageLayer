@@ -370,34 +370,83 @@ const checks = [
   {
     name: "a lost post-FX context presents the plain effects canvas",
     async run(run) {
-      await run("__dd.use('flamethrower', [500, 500], 12)");
-      await run(`(() => {
-        const dead = __dd.engine.postfx;
-        window.__ddFX = { dead, ext: dead.canvas.getContext('webgl').getExtension('WEBGL_lose_context') };
-        __ddFX.ext.loseContext();
+      // Auto quality can start on low on a two-core runner or drop under
+      // software GL load. Only high uses post-FX. Keep the demo adaptive.
+      await run(`(async () => {
+        const { RageLayerEngine, flamethrower } = await import('/dist/index.js');
+        // The main capture hides the body. Mount beside it to keep these effects visible.
+        const engine = new RageLayerEngine({
+          target: document.documentElement, quality: 'high', captureContent: false,
+        });
+        engine.registerTool(flamethrower);
+        window.__ddFX = { ...__dd, engine };
       })()`);
-      await run("__dd.frames(3)");
-      await run("__dd.use('flamethrower', [500, 500], 12)");
-      const state = await run(`({
-        dead: __ddFX.dead.canvas.isConnected,
-        plain: __dd.engine.overlay.fxCanvas.isConnected,
-        enabled: __dd.engine.postfxEnabled,
-        heat: __dd.engine.heatLevel,
-      })`);
-      assert(!state.dead && state.plain, `effects layer after loss ${JSON.stringify(state)}`);
+      try {
+        const fire = () => run("__ddFX.use('flamethrower', [300, 200], 12)");
+        await fire();
+        assert(
+          await run("__ddFX.engine.postfx?.canvas.isConnected"),
+          "the high-quality engine never presented post-FX",
+        );
+        await run(`(() => {
+          const dead = __ddFX.engine.postfx;
+          __ddFX.dead = dead;
+          __ddFX.ext = dead.canvas.getContext('webgl').getExtension('WEBGL_lose_context');
+          __ddFX.ext.loseContext();
+        })()`);
+        await until(run, "!__ddFX.dead.available", "the context loss event", 5000);
+        await fire();
+        const state = await run(`({
+          dead: __ddFX.dead.canvas.isConnected,
+          plain: __ddFX.engine.overlay.fxCanvas.isConnected &&
+            getComputedStyle(__ddFX.engine.overlay.fxCanvas).visibility === 'visible',
+          enabled: __ddFX.engine.postfxEnabled,
+          heat: __ddFX.engine.heatLevel,
+        })`);
+        assert(!state.dead && state.plain, `effects layer after loss ${JSON.stringify(state)}`);
+        assert(!state.enabled && state.heat === 0, "a lost chain still processes heat stamps");
 
-      assert(!state.enabled && state.heat === 0, "a lost chain still processes heat stamps");
-
-      await run("__ddFX.ext.restoreContext()");
-      await until(run, "__dd.engine.postfx !== __ddFX.dead", "the lost chain to be retired", 5000);
-      await run("__dd.use('flamethrower', [500, 500], 12)");
-      const back = await run(`(() => {
-        const next = __dd.engine.postfx;
-        const old = __ddFX.dead;
-        delete window.__ddFX;
-        return { rebuilt: Boolean(next?.available && __dd.engine.postfxEnabled), oldGone: !old.canvas.isConnected };
+        await run("__ddFX.ext.restoreContext()");
+        await until(
+          run,
+          "__ddFX.engine.postfx !== __ddFX.dead",
+          "the lost chain to be retired",
+          5000,
+        );
+        await fire();
+        const back = await run(`({
+          rebuilt: Boolean(__ddFX.engine.postfx?.available && __ddFX.engine.postfxEnabled),
+          shown: __ddFX.engine.postfx?.canvas.isConnected,
+          oldGone: !__ddFX.dead.canvas.isConnected,
+        })`);
+        assert(
+          back.rebuilt && back.shown && back.oldGone,
+          `post-FX after restore ${JSON.stringify(back)}`,
+        );
+      } finally {
+        await run("__ddFX.engine.dispose(); delete window.__ddFX");
+      }
+    },
+  },
+  {
+    name: "camera shake keeps the document size stable during a strike",
+    async run(run) {
+      const result = await run(`(async () => {
+        const engine = __dd.engine;
+        engine.clear();
+        await __dd.frames(2);
+        const root = document.documentElement;
+        const size = () => [root.clientWidth, root.clientHeight, root.scrollWidth, root.scrollHeight];
+        const before = size();
+        // Stack directional impulses so the kick exceeds the random jitter.
+        for (let i = 0; i < 3; i++) engine.shake(12, 1, 0);
+        await __dd.frames(1);
+        return { before, during: size() };
       })()`);
-      assert(back.rebuilt && back.oldGone, `post-FX after restore ${JSON.stringify(back)}`);
+      assert(
+        result.before.every((n, i) => n === result.during[i]),
+        `camera shake changed the layout: ${JSON.stringify(result)}`,
+      );
     },
   },
   {
@@ -889,7 +938,7 @@ try {
   await waitFor(
     browser.cdp,
     browser.sessionId,
-    "document.documentElement.dataset.ready === 'true'",
+    "location.pathname === '/examples/vanilla/index.html' && document.documentElement.dataset.ready === 'true'",
     { label: "the vanilla example to wire up" },
   );
 

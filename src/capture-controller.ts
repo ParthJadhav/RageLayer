@@ -137,8 +137,7 @@ export class CaptureController {
     this.layer = layer;
     if (!layer) return;
     layer.setPerfCounters(this.settings.perfCounters ?? null);
-    const overlay = this.host.overlay;
-    overlay.container.insertBefore(layer.canvas, overlay.damageCanvas);
+    this.host.overlay.damageCanvas.before(layer.canvas);
   }
 
   /** Rasterize the page and switch RageLayer onto the copy. */
@@ -169,8 +168,7 @@ export class CaptureController {
       this.applyTextMask(layer, geometry);
 
       // Content canvas sits between the void backdrop and the damage canvas.
-      const overlay = this.host.overlay;
-      overlay.container.insertBefore(layer.canvas, overlay.damageCanvas);
+      this.host.overlay.damageCanvas.before(layer.canvas);
       this.enterContentMode();
       this.host.onCaptureLanded();
       this.setStatus(live ? "live" : "snapshot");
