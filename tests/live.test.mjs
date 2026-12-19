@@ -122,6 +122,14 @@ describe("LiveContentSource staleness", () => {
     }
   });
 
+  test("the mirror is inert and hidden from assistive technology", async () => {
+    await capturedPage();
+    const host = document.querySelector('canvas[content="drawable"]');
+    expect(host?.hasAttribute("inert")).toBe(true);
+    expect(host?.getAttribute("aria-hidden")).toBe("true");
+    expect(document.body.hasAttribute("inert")).toBe(false);
+  });
+
   test("a fresh capture can repaint", async () => {
     const { source } = await capturedPage();
     expect(document.querySelector('canvas[content="drawable"] > [drawable]')).not.toBeNull();
