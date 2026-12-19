@@ -19,7 +19,7 @@
  *   page gets wrecked. Its own compositor layer, animating only `opacity`.
  *
  * The camera shake lives here too, because it is the same thing: a transform on
- * the container. The engine says how hard it was hit; this decides where the
+ * the inner layer stack. The engine says how hard it was hit; this decides where the
  * pixels end up.
  */
 
@@ -67,6 +67,7 @@ export interface OverlayOptions {
 
 export class Overlay {
   readonly container: HTMLDivElement;
+  private readonly layers = document.createElement("div");
   readonly voidLayer: HTMLDivElement;
   readonly damageCanvas: HTMLCanvasElement;
   readonly fxCanvas: HTMLCanvasElement;
@@ -128,6 +129,11 @@ export class Overlay {
       overflow: "hidden",
     } satisfies Partial<CSSStyleDeclaration>);
 
+    // Keep the document-sized clip still. Shaking the container itself can
+    // add scrollbars, triggering a resize and a fresh, undamaged capture.
+    Object.assign(this.layers.style, { position: "absolute", inset: "0" });
+    this.container.appendChild(this.layers);
+
     this.voidLayer = document.createElement("div");
     Object.assign(this.voidLayer.style, {
       position: "absolute",
@@ -137,7 +143,7 @@ export class Overlay {
         ([percent, color]) => `${color} ${percent}%`,
       ).join(", ")})`,
     } satisfies Partial<CSSStyleDeclaration>);
-    this.container.appendChild(this.voidLayer);
+    this.layers.appendChild(this.voidLayer);
 
     this.damageCanvas = document.createElement("canvas");
     Object.assign(this.damageCanvas.style, {
@@ -145,7 +151,7 @@ export class Overlay {
       top: "0",
       left: "0",
     } satisfies Partial<CSSStyleDeclaration>);
-    this.container.appendChild(this.damageCanvas);
+    this.layers.appendChild(this.damageCanvas);
     // Start at zero size rather than the 300×150 default — `ensureDamage`
     // gives it a backing store the first time anything draws.
     this.damageCanvas.width = 0;
@@ -162,7 +168,7 @@ export class Overlay {
       willChange: "transform",
       transformOrigin: "0 0",
     } satisfies Partial<CSSStyleDeclaration>);
-    this.container.appendChild(this.fxCanvas);
+    this.layers.appendChild(this.fxCanvas);
 
     this.vignette = document.createElement("div");
     Object.assign(this.vignette.style, {
@@ -177,7 +183,7 @@ export class Overlay {
       background:
         "radial-gradient(ellipse 76% 70% at 50% 50%, rgba(0,0,0,0) 32%, rgba(0,0,0,0.45) 74%, rgba(0,0,0,0.88) 100%)",
     } satisfies Partial<CSSStyleDeclaration>);
-    this.container.appendChild(this.vignette);
+    this.layers.appendChild(this.vignette);
 
     this.damageCtx = this.damageCanvas.getContext("2d")!;
     this.fxCtx = this.fxCanvas.getContext("2d", {
@@ -412,11 +418,11 @@ export class Overlay {
     );
   }
 
-  /** Advance the shake and write it to the container transform. */
+  /** Advance the shake and transform the clipped layers. */
   stepShake(dt: number, scrollY: number) {
     if (!this.isShaking) {
-      if (this.container.style.transform) {
-        this.container.style.transform = "";
+      if (this.layers.style.transform) {
+        this.layers.style.transform = "";
         this.shakeAmount = 0;
         this.kickX = this.kickY = this.shakeRoll = 0;
       }
@@ -433,9 +439,9 @@ export class Overlay {
     const originY = scrollY + this.viewportHeight * 0.5;
     if (originY !== this.shakeOriginY) {
       this.shakeOriginY = originY;
-      this.container.style.transformOrigin = `50% ${originY}px`;
+      this.layers.style.transformOrigin = `50% ${originY}px`;
     }
-    this.container.style.transform = `translate(${tx}px, ${ty}px) rotate(${roll}rad)`;
+    this.layers.style.transform = `translate(${tx}px, ${ty}px) rotate(${roll}rad)`;
     const decay = Math.exp(-dt * 14);
     this.shakeAmount *= decay;
     this.kickX *= decay;
@@ -471,6 +477,7 @@ export class Overlay {
     this.fxCanvas.height = 0;
     this.damaged = false;
     this.container.remove();
+    this.layers.replaceChildren();
     this.container.replaceChildren();
   }
 }

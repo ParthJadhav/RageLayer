@@ -108,11 +108,16 @@ try {
 
   let leak = null;
   if (leakCycles > 0) {
+    // Chrome can still count the removed overlay's layout objects until the next paint.
+    // Cross a frame boundary before collecting both the baseline and each batch.
+    const afterPaint =
+      "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))";
     // Warm all global sprite/shader caches before the baseline so the check
     // measures retained engines rather than deliberate one-time initialization.
     await evaluate("window.ddBenchmark.setupScenario('mixed')");
     await new Promise((resolveWait) => setTimeout(resolveWait, 120));
     const warmDisposeState = await evaluate("window.ddBenchmark.dispose()");
+    await evaluate(afterPaint);
     await cdp.send("HeapProfiler.collectGarbage", {}, sessionId);
     const baseline = memorySample(
       metricsObject((await cdp.send("Performance.getMetrics", {}, sessionId)).metrics),
@@ -124,6 +129,7 @@ try {
       const count = Math.min(20, leakCycles - completed);
       disposeState = await evaluate(`window.ddBenchmark.cycleScenario('mixed', ${count}, 80)`);
       completed += count;
+      await evaluate(afterPaint);
       await cdp.send("HeapProfiler.collectGarbage", {}, sessionId);
       samples.push({
         cycles: completed,

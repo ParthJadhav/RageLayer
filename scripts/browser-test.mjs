@@ -323,6 +323,150 @@ const checks = [
     },
   },
   {
+    name: "a lost surface context presents the 2D page, then recovers the shader",
+    async run(run) {
+      await run("__dd.engine.clear(); __dd.frames(2)");
+      assert(await run("__dd.engine.content.shaded"), "surface shading was not active");
+      await run(`(() => {
+        const gl = __dd.engine.content.canvas.getContext('webgl2');
+        const mask = __dd.engine.content.renderer.textMask ?? document.createElement('canvas');
+        __dd.engine.content.setTextMask(mask);
+        window.__ddGL = { gl, mask, canvas: gl.canvas, ext: gl.getExtension('WEBGL_lose_context'),
+          hasText() {
+            const program = gl.getParameter(gl.CURRENT_PROGRAM);
+            return gl.getUniform(program, gl.getUniformLocation(program, 'uHasText'));
+          }
+        };
+        __ddGL.ext.loseContext();
+      })()`);
+      await run("__dd.frames(3)");
+      await run("__dd.use('gun', [400, 400], 8)");
+      const lost = await run(`(() => {
+        const content = __dd.engine.content;
+        const shown = content.canvas;
+        const ctx = shown.getContext('2d');
+        const s = shown.width / content.width;
+        const alpha = (x, y) => ctx?.getImageData(x * s, y * s, 1, 1).data[3];
+        return { shaded: content.shaded, shown: shown.isConnected, dead: __ddGL.canvas.isConnected,
+          hole: alpha(400, 400), page: alpha(250, 250) };
+      })()`);
+      assert(!lost.shaded, "the renderer still claims to shade a lost context");
+      assert(lost.shown && !lost.dead, "the lost WebGL canvas is still the mounted page");
+      assert(lost.hole === 0 && lost.page === 255, `2D fallback pixels ${JSON.stringify(lost)}`);
+
+      await run("__dd.engine.content.setTextMask(null); __ddGL.ext.restoreContext()");
+      await until(run, "__dd.engine.content.shaded", "the surface shader to come back", 5000);
+      const back = await run(`(() => {
+        const { gl, canvas } = __ddGL;
+        const content = __dd.engine.content;
+        const s = canvas.width / content.width;
+        const alpha = (x, y) => {
+          const px = new Uint8Array(4);
+          gl.readPixels(x * s, canvas.height - 1 - y * s, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          return px[3];
+        };
+        return { shown: canvas.isConnected, fallback: content.surface.isConnected,
+          hole: alpha(400, 400), page: alpha(250, 250) };
+      })()`);
+      assert((await run("__ddGL.hasText()")) === 0, "restored a mask cleared during fallback");
+
+      // Install a replacement during a second loss and check the restored shader.
+      await run(
+        "__ddGL.ext = __ddGL.gl.getExtension('WEBGL_lose_context'); __ddGL.ext.loseContext()",
+      );
+      await until(run, "!__ddGL.canvas.isConnected", "the second surface loss", 5000);
+      await run("__dd.engine.content.setTextMask(__ddGL.mask); __ddGL.ext.restoreContext()");
+      await until(run, "__dd.engine.content.shaded", "the second surface restore", 5000);
+      assert((await run("__ddGL.hasText()")) === 1, "lost a mask installed during fallback");
+      await run("delete window.__ddGL");
+      assert(back.shown && !back.fallback, "the restored shader canvas was not remounted");
+      // A hole may show the slab's cut side (alpha 0.94), never intact page.
+      assert(back.hole < 250 && back.page === 255, `restored shader ${JSON.stringify(back)}`);
+    },
+  },
+  {
+    name: "a lost post-FX context presents the plain effects canvas",
+    async run(run) {
+      // Auto quality can start on low on a two-core runner or drop under
+      // software GL load. Only high uses post-FX. Keep the demo adaptive.
+      await run(`(async () => {
+        const { RageLayerEngine, flamethrower } = await import('/dist/index.js');
+        // The main capture hides the body. Mount beside it to keep these effects visible.
+        const engine = new RageLayerEngine({
+          target: document.documentElement, quality: 'high', captureContent: false,
+        });
+        engine.registerTool(flamethrower);
+        window.__ddFX = { ...__dd, engine };
+      })()`);
+      try {
+        const fire = () => run("__ddFX.use('flamethrower', [300, 200], 12)");
+        await fire();
+        assert(
+          await run("__ddFX.engine.postfx?.canvas.isConnected"),
+          "the high-quality engine never presented post-FX",
+        );
+        await run(`(() => {
+          const dead = __ddFX.engine.postfx;
+          __ddFX.dead = dead;
+          __ddFX.ext = dead.canvas.getContext('webgl').getExtension('WEBGL_lose_context');
+          __ddFX.ext.loseContext();
+        })()`);
+        await until(run, "!__ddFX.dead.available", "the context loss event", 5000);
+        await fire();
+        const state = await run(`({
+          dead: __ddFX.dead.canvas.isConnected,
+          plain: __ddFX.engine.overlay.fxCanvas.isConnected &&
+            getComputedStyle(__ddFX.engine.overlay.fxCanvas).visibility === 'visible',
+          enabled: __ddFX.engine.postfxEnabled,
+          heat: __ddFX.engine.heatLevel,
+        })`);
+        assert(!state.dead && state.plain, `effects layer after loss ${JSON.stringify(state)}`);
+        assert(!state.enabled && state.heat === 0, "a lost chain still processes heat stamps");
+
+        await run("__ddFX.ext.restoreContext()");
+        await until(
+          run,
+          "__ddFX.engine.postfx !== __ddFX.dead",
+          "the lost chain to be retired",
+          5000,
+        );
+        await fire();
+        const back = await run(`({
+          rebuilt: Boolean(__ddFX.engine.postfx?.available && __ddFX.engine.postfxEnabled),
+          shown: __ddFX.engine.postfx?.canvas.isConnected,
+          oldGone: !__ddFX.dead.canvas.isConnected,
+        })`);
+        assert(
+          back.rebuilt && back.shown && back.oldGone,
+          `post-FX after restore ${JSON.stringify(back)}`,
+        );
+      } finally {
+        await run("__ddFX.engine.dispose(); delete window.__ddFX");
+      }
+    },
+  },
+  {
+    name: "camera shake keeps the document size stable during a strike",
+    async run(run) {
+      const result = await run(`(async () => {
+        const engine = __dd.engine;
+        engine.clear();
+        await __dd.frames(2);
+        const root = document.documentElement;
+        const size = () => [root.clientWidth, root.clientHeight, root.scrollWidth, root.scrollHeight];
+        const before = size();
+        // Stack directional impulses so the kick exceeds the random jitter.
+        for (let i = 0; i < 3; i++) engine.shake(12, 1, 0);
+        await __dd.frames(1);
+        return { before, during: size() };
+      })()`);
+      assert(
+        result.before.every((n, i) => n === result.during[i]),
+        `camera shake changed the layout: ${JSON.stringify(result)}`,
+      );
+    },
+  },
+  {
     name: "a gunshot punches a hole clean through the page",
     async run(run) {
       await run("__dd.engine.clear(); __dd.frames(2)");
@@ -809,7 +953,7 @@ try {
   await waitFor(
     browser.cdp,
     browser.sessionId,
-    "document.documentElement.dataset.ready === 'true'",
+    "location.pathname === '/examples/vanilla/index.html' && document.documentElement.dataset.ready === 'true'",
     { label: "the vanilla example to wire up" },
   );
 

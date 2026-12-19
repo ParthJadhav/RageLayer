@@ -165,6 +165,20 @@ export class ContentLayer {
     // The visible surface stays GPU-friendly. Page-aware hit tests use the
     // compact CPU-side opacity map above instead of reading this canvas back.
     this.ctx = this.surface.getContext("2d")!;
+    this.renderer.onContextChange = () => this.swapPresented();
+  }
+
+  /**
+   * The shader's context was lost or restored. The 2D surface always holds the
+   * current page, so a loss just puts it back on screen; a restore re-shades
+   * the whole page first, so the swap back never shows an empty frame.
+   */
+  private swapPresented() {
+    if (!this.ready || this.disposed) return;
+    if (this.renderer.available) this.present();
+    const shown = this.canvas;
+    const hidden = shown === this.surface ? this.renderer.canvas : this.surface;
+    if (hidden.isConnected) hidden.replaceWith(shown);
   }
 
   /** The canvas to mount: the shaded output, or the raw surface as a fallback. */
