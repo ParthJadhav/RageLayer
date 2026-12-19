@@ -329,7 +329,14 @@ const checks = [
       assert(await run("__dd.engine.content.shaded"), "surface shading was not active");
       await run(`(() => {
         const gl = __dd.engine.content.canvas.getContext('webgl2');
-        window.__ddGL = { gl, canvas: gl.canvas, ext: gl.getExtension('WEBGL_lose_context') };
+        const mask = __dd.engine.content.renderer.textMask ?? document.createElement('canvas');
+        __dd.engine.content.setTextMask(mask);
+        window.__ddGL = { gl, mask, canvas: gl.canvas, ext: gl.getExtension('WEBGL_lose_context'),
+          hasText() {
+            const program = gl.getParameter(gl.CURRENT_PROGRAM);
+            return gl.getUniform(program, gl.getUniformLocation(program, 'uHasText'));
+          }
+        };
         __ddGL.ext.loseContext();
       })()`);
       await run("__dd.frames(3)");
@@ -347,7 +354,7 @@ const checks = [
       assert(lost.shown && !lost.dead, "the lost WebGL canvas is still the mounted page");
       assert(lost.hole === 0 && lost.page === 255, `2D fallback pixels ${JSON.stringify(lost)}`);
 
-      await run("__ddGL.ext.restoreContext()");
+      await run("__dd.engine.content.setTextMask(null); __ddGL.ext.restoreContext()");
       await until(run, "__dd.engine.content.shaded", "the surface shader to come back", 5000);
       const back = await run(`(() => {
         const { gl, canvas } = __ddGL;
@@ -361,6 +368,16 @@ const checks = [
         return { shown: canvas.isConnected, fallback: content.surface.isConnected,
           hole: alpha(400, 400), page: alpha(250, 250) };
       })()`);
+      assert((await run("__ddGL.hasText()")) === 0, "restored a mask cleared during fallback");
+
+      // Install a replacement during a second loss and check the restored shader.
+      await run(
+        "__ddGL.ext = __ddGL.gl.getExtension('WEBGL_lose_context'); __ddGL.ext.loseContext()",
+      );
+      await until(run, "!__ddGL.canvas.isConnected", "the second surface loss", 5000);
+      await run("__dd.engine.content.setTextMask(__ddGL.mask); __ddGL.ext.restoreContext()");
+      await until(run, "__dd.engine.content.shaded", "the second surface restore", 5000);
+      assert((await run("__ddGL.hasText()")) === 1, "lost a mask installed during fallback");
       await run("delete window.__ddGL");
       assert(back.shown && !back.fallback, "the restored shader canvas was not remounted");
       // A hole may show the slab's cut side (alpha 0.94), never intact page.

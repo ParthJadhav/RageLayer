@@ -302,7 +302,6 @@ export class SurfaceRenderer {
   private quad: WebGLBuffer | null = null;
   private contentTex: WebGLTexture | null = null;
   private textTex: WebGLTexture | null = null;
-  private hasText = false;
   /** Kept so a restored context can re-upload it. */
   private textMask: HTMLCanvasElement | null = null;
   private width = 0;
@@ -448,13 +447,14 @@ export class SurfaceRenderer {
 
   /** Install the text mask built at capture time. Null clears it. */
   setTextMask(mask: HTMLCanvasElement | null) {
-    const gl = this.gl;
-    if (!gl || !this.textTex) return;
+    // A replacement or clear during 2D fallback must survive context restoration.
     this.textMask = mask;
-    this.hasText = Boolean(mask);
-    if (!mask) return;
-    gl.bindTexture(gl.TEXTURE_2D, this.textTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, mask);
+    const gl = this.gl;
+    if (!this.available || !gl || !this.textTex) return;
+    if (mask) {
+      gl.bindTexture(gl.TEXTURE_2D, this.textTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, mask);
+    }
     this.markAllDirty();
   }
 
@@ -685,7 +685,7 @@ export class SurfaceRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.textTex);
     if (u.uText) gl.uniform1i(u.uText, 1);
     if (u.uTexel) gl.uniform2f(u.uTexel, 1 / this.width, 1 / this.height);
-    if (u.uHasText) gl.uniform1f(u.uHasText, this.hasText ? 1 : 0);
+    if (u.uHasText) gl.uniform1f(u.uHasText, this.textMask ? 1 : 0);
     const p = this.params;
     if (u.uEdge) gl.uniform1f(u.uEdge, p.edge);
     if (u.uRefract) gl.uniform1f(u.uRefract, p.refraction);
@@ -795,7 +795,6 @@ export class SurfaceRenderer {
     this.gl = null;
     this.width = 0;
     this.height = 0;
-    this.hasText = false;
     this.textMask = null;
     this.canvas.width = 0;
     this.canvas.height = 0;
