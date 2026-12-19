@@ -106,6 +106,24 @@ engine.performanceSnapshot;     // latest PerformanceSnapshot
 engine.onPerformance(cb);       // subscribe to telemetry; returns unsubscribe fn
 ```
 
+### Wait for capture
+
+Before a scripted strike or export, wait for the current capture to finish.
+
+```ts
+const mode = await engine.whenReady();
+if (mode === "snapshot" || mode === "live") {
+  engine.setTool("hammer"); // assumes the hammer is registered
+  engine.strike(200, 120);
+}
+```
+
+`whenReady(signal?: AbortSignal)` resolves immediately if capture has already settled.
+It returns `"idle"` for overlay-only mode, including when a capture fails. Call it again
+during a resize recapture to wait for that capture. It does not wait for future resizes
+or periodic live refreshes. Disposing the engine rejects pending and future waits with
+`AbortError`. Aborting a signal rejects only that wait with the signal's reason.
+
 ## Custom tools
 
 For stateful tools, prefer `defineTool()` from `ragelayer/sdk`; it returns a factory so

@@ -38,6 +38,59 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+describe("whenReady", () => {
+  test("overlay-only engines and failed captures resolve to idle", async () => {
+    const engine = makeEngine();
+    expect(await engine.whenReady()).toBe("idle");
+    // The test DOM has no rasterizer, so a real capture must fall back.
+    const errors = [];
+    engine.onError((error) => errors.push(error.scope));
+    const capture = engine.capture.capture();
+    expect(engine.captureStatus).toBe("capturing");
+    expect(await engine.whenReady()).toBe("idle");
+    await capture;
+    expect(errors).toEqual(["capture"]);
+    expect(engine.listeners.get("statuschange")?.size).toBe(0);
+  });
+
+  test("each wait follows the current capture and removes its listener", async () => {
+    const engine = makeEngine();
+    for (const mode of ["snapshot", "live"]) {
+      engine.capture.setStatus("capturing");
+      const first = engine.whenReady();
+      const second = engine.whenReady();
+      engine.capture.setStatus(mode);
+      expect(await Promise.all([first, second])).toEqual([mode, mode]);
+      expect(await engine.whenReady()).toBe(mode);
+      expect(engine.listeners.get("statuschange")?.size).toBe(0);
+    }
+  });
+
+  test("aborting one wait leaves the capture and other callers alone", async () => {
+    const engine = makeEngine();
+    engine.capture.setStatus("capturing");
+    const controller = new AbortController();
+    const cancelled = engine.whenReady(controller.signal);
+    const remaining = engine.whenReady();
+    const reason = new Error("cancelled");
+    controller.abort(reason);
+    await expect(cancelled).rejects.toBe(reason);
+    await expect(engine.whenReady(controller.signal)).rejects.toBe(reason);
+    expect(engine.listeners.get("statuschange")?.size).toBe(1);
+    engine.capture.setStatus("snapshot");
+    expect(await remaining).toBe("snapshot");
+  });
+
+  test("disposal rejects pending and future waits instead of reporting a usable overlay", async () => {
+    const engine = makeEngine();
+    engine.capture.setStatus("capturing");
+    const pending = engine.whenReady();
+    engine.dispose();
+    await expect(pending).rejects.toHaveProperty("name", "AbortError");
+    await expect(engine.whenReady()).rejects.toHaveProperty("name", "AbortError");
+  });
+});
+
 describe("engine lifecycle", () => {
   test("mounting attaches an inert, non-announced overlay", () => {
     const engine = makeEngine();

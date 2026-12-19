@@ -14,6 +14,8 @@ const options = {
 
 const selected: Tool[] = [hammer, broom, blackHole, rocketLauncher];
 const engine = new RageLayerEngine(options);
+const ready: Promise<"idle" | "snapshot" | "live"> = engine.whenReady(new AbortController().signal);
+void ready;
 engine.registerTools(selected);
 engine.unregisterTool("blackhole");
 engine.pause();
