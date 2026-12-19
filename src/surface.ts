@@ -292,6 +292,8 @@ export class SurfaceRenderer {
   params: SurfaceParams = { ...DEFAULT_SURFACE_PARAMS };
   /** Upload/GPU telemetry sink. Null (the default) records nothing. */
   counters: PerfCounterSink | null = null;
+  /** Called after the context is lost or restored; `available` says which. */
+  onContextChange: (() => void) | null = null;
 
   private gl: WebGL2RenderingContext | null = null;
   /** GPU pass timing; created with the context, no-op without the extension. */
@@ -301,6 +303,8 @@ export class SurfaceRenderer {
   private contentTex: WebGLTexture | null = null;
   private textTex: WebGLTexture | null = null;
   private hasText = false;
+  /** Kept so a restored context can re-upload it. */
+  private textMask: HTMLCanvasElement | null = null;
   private width = 0;
   private height = 0;
   /** Device pixels per CSS px in the source canvas, for CSS-px params. */
@@ -342,7 +346,35 @@ export class SurfaceRenderer {
       top: "0",
       left: "0",
     } satisfies Partial<CSSStyleDeclaration>);
+    this.canvas.addEventListener("webglcontextlost", this.onLost);
+    this.canvas.addEventListener("webglcontextrestored", this.onRestored);
   }
+
+  /**
+   * The GPU dropped the context (driver reset, too many contexts, a tab in the
+   * background). Every GL object is gone, so stop presenting at once and let
+   * the owner put the 2D surface back. `preventDefault` is what allows the
+   * browser to restore the context later; nothing retries until it does.
+   */
+  private readonly onLost = (event: Event) => {
+    if (!this.gl) return;
+    event.preventDefault();
+    this.available = false;
+    this.timer?.dispose();
+    this.timer = null;
+    this.program = null;
+    this.quad = null;
+    this.contentTex = null;
+    this.textTex = null;
+    this.onContextChange?.();
+  };
+
+  /** Rebuild on the restored context at the last size, with the last mask. */
+  private readonly onRestored = () => {
+    if (!this.gl || !this.init(this.width, this.height)) return;
+    if (this.textMask) this.setTextMask(this.textMask);
+    this.onContextChange?.();
+  };
 
   /**
    * Bring up the context for a page of `width`×`height` *device* px. Safe to
@@ -351,6 +383,11 @@ export class SurfaceRenderer {
   init(width: number, height: number): boolean {
     this.available = false;
     if (!this.enabled) return false;
+    // Recorded even on failure, so a context restored later rebuilds at the
+    // page's current size. A different size is a different page: drop its mask.
+    if (width !== this.width || height !== this.height) this.textMask = null;
+    this.width = width;
+    this.height = height;
     const gl =
       this.gl ??
       (this.canvas.getContext("webgl2", {
@@ -387,8 +424,6 @@ export class SurfaceRenderer {
       this.textTex = createTexture(gl);
     }
 
-    this.width = width;
-    this.height = height;
     this.canvas.width = width;
     this.canvas.height = height;
 
@@ -415,6 +450,7 @@ export class SurfaceRenderer {
   setTextMask(mask: HTMLCanvasElement | null) {
     const gl = this.gl;
     if (!gl || !this.textTex) return;
+    this.textMask = mask;
     this.hasText = Boolean(mask);
     if (!mask) return;
     gl.bindTexture(gl.TEXTURE_2D, this.textTex);
@@ -760,6 +796,7 @@ export class SurfaceRenderer {
     this.width = 0;
     this.height = 0;
     this.hasText = false;
+    this.textMask = null;
     this.canvas.width = 0;
     this.canvas.height = 0;
     this.canvas.remove();

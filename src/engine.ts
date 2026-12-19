@@ -1586,9 +1586,22 @@ export class RageLayerEngine implements RageLayerEngineApi {
     }
     this.postfx = postfx;
     postfx.counters = this.monitor;
+    postfx.onRestored = () => this.dropPostFX();
     this.heatCanvas = document.createElement("canvas");
     this.heatCtx = this.heatCanvas.getContext("2d", { willReadFrequently: false });
     this.fitPostFXToOverlay();
+  }
+
+  /**
+   * A restored context holds none of the chain's GL objects. Retire it; the
+   * next frame that wants post-FX builds a fresh one through `ensurePostFX`.
+   */
+  private dropPostFX() {
+    if (this.disposed) return;
+    this.setPostFXEnabled(false);
+    this.postfx?.dispose();
+    this.postfx = null;
+    this.postfxTried = false;
   }
 
   /** Match the post-FX chain and its heat field to the fx canvas geometry. */
@@ -2387,7 +2400,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
   private present(time: number): number {
     const startedAt = performance.now();
     const postfx = this.postfx;
-    if (!this.postfxEnabled || !postfx || !this.heatCanvas) {
+    if (!this.postfxEnabled || !postfx?.available || !this.heatCanvas) {
       this.setPostFXOutput(false);
       return 0;
     }

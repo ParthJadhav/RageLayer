@@ -323,6 +323,79 @@ const checks = [
     },
   },
   {
+    name: "a lost surface context presents the 2D page, then recovers the shader",
+    async run(run) {
+      await run("__dd.engine.clear(); __dd.frames(2)");
+      assert(await run("__dd.engine.content.shaded"), "surface shading was not active");
+      await run(`(() => {
+        const gl = __dd.engine.content.canvas.getContext('webgl2');
+        window.__ddGL = { gl, canvas: gl.canvas, ext: gl.getExtension('WEBGL_lose_context') };
+        __ddGL.ext.loseContext();
+      })()`);
+      await run("__dd.frames(3)");
+      await run("__dd.use('gun', [400, 400], 8)");
+      const lost = await run(`(() => {
+        const content = __dd.engine.content;
+        const shown = content.canvas;
+        const ctx = shown.getContext('2d');
+        const s = shown.width / content.width;
+        const alpha = (x, y) => ctx?.getImageData(x * s, y * s, 1, 1).data[3];
+        return { shaded: content.shaded, shown: shown.isConnected, dead: __ddGL.canvas.isConnected,
+          hole: alpha(400, 400), page: alpha(250, 250) };
+      })()`);
+      assert(!lost.shaded, "the renderer still claims to shade a lost context");
+      assert(lost.shown && !lost.dead, "the lost WebGL canvas is still the mounted page");
+      assert(lost.hole === 0 && lost.page === 255, `2D fallback pixels ${JSON.stringify(lost)}`);
+
+      await run("__ddGL.ext.restoreContext()");
+      await until(run, "__dd.engine.content.shaded", "the surface shader to come back", 5000);
+      const back = await run(`(() => {
+        const { gl, canvas } = __ddGL;
+        const content = __dd.engine.content;
+        const s = canvas.width / content.width;
+        const alpha = (x, y) => {
+          const px = new Uint8Array(4);
+          gl.readPixels(x * s, canvas.height - 1 - y * s, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+          return px[3];
+        };
+        return { shown: canvas.isConnected, fallback: content.surface.isConnected,
+          hole: alpha(400, 400), page: alpha(250, 250) };
+      })()`);
+      await run("delete window.__ddGL");
+      assert(back.shown && !back.fallback, "the restored shader canvas was not remounted");
+      // A hole may show the slab's cut side (alpha 0.94), never intact page.
+      assert(back.hole < 250 && back.page === 255, `restored shader ${JSON.stringify(back)}`);
+    },
+  },
+  {
+    name: "a lost post-FX context presents the plain effects canvas",
+    async run(run) {
+      await run(`(() => {
+        const dead = __dd.engine.postfx;
+        window.__ddFX = { dead, ext: dead.canvas.getContext('webgl').getExtension('WEBGL_lose_context') };
+        __ddFX.ext.loseContext();
+      })()`);
+      await run("__dd.frames(3)");
+      await run("__dd.use('flamethrower', [500, 500], 12)");
+      const state = await run(`({
+        dead: __ddFX.dead.canvas.isConnected,
+        plain: __dd.engine.overlay.fxCanvas.isConnected,
+      })`);
+      assert(!state.dead && state.plain, `effects layer after loss ${JSON.stringify(state)}`);
+
+      await run("__ddFX.ext.restoreContext()");
+      await until(run, "__dd.engine.postfx !== __ddFX.dead", "the lost chain to be retired", 5000);
+      await run("__dd.use('flamethrower', [500, 500], 12)");
+      const back = await run(`(() => {
+        const next = __dd.engine.postfx;
+        const old = __ddFX.dead;
+        delete window.__ddFX;
+        return { rebuilt: Boolean(next?.available), oldGone: !old.canvas.isConnected };
+      })()`);
+      assert(back.rebuilt && back.oldGone, `post-FX after restore ${JSON.stringify(back)}`);
+    },
+  },
+  {
     name: "a gunshot punches a hole clean through the page",
     async run(run) {
       await run("__dd.engine.clear(); __dd.frames(2)");
