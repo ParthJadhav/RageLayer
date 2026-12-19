@@ -129,6 +129,19 @@ const checks = [
       console.log(`       capture mode: ${status}`);
       if (await run("typeof CanvasRenderingContext2D.prototype.drawElementImage === 'function'")) {
         assert(status === "live", `live capture fell back to ${status}`);
+        const blockedFocus = await run(`(() => {
+          const mirror = document.querySelector('canvas[content="drawable"] > [drawable]');
+          if (!mirror) return false;
+          const button = document.createElement('button');
+          mirror.appendChild(button);
+          try {
+            button.focus({ preventScroll: true });
+            return document.activeElement !== button;
+          } finally {
+            button.remove();
+          }
+        })()`);
+        assert(blockedFocus, "the live mirror accepted keyboard focus");
         // A solid backdrop alone can pass the opacity test below. Check that
         // changing the mounted mirror actually changes its rasterized pixels.
         const drawn = await run(`(async () => {

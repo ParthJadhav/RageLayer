@@ -505,6 +505,10 @@ export class LiveContentSource {
     let host = this.host;
     if (!host) {
       host = document.createElement("canvas");
+      // The mirror sits outside the overlay. Keep cloned controls out of the
+      // tab order and accessibility tree without suppressing their paint.
+      host.setAttribute("inert", "");
+      host.setAttribute("aria-hidden", "true");
       host.setAttribute("content", "drawable");
       // Older experimental builds use layoutsubtree instead of content.
       if (!("content" in host)) host.setAttribute("layoutsubtree", "");
