@@ -1,5 +1,19 @@
 # RageLayer
 
+## 2.2.0
+
+### Minor Changes
+
+- [#44](https://github.com/ParthJadhav/RageLayer/pull/44) [`9ac29c3`](https://github.com/ParthJadhav/RageLayer/commit/9ac29c339ad43aaff028649bd1d0aa999a66dae2) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Use `await engine.whenReady()` to wait for page capture without polling. It returns the active capture mode or `"idle"` for overlay-only mode and supports cancellation with an AbortSignal.
+
+### Patch Changes
+
+- [#42](https://github.com/ParthJadhav/RageLayer/pull/42) [`c858ed4`](https://github.com/ParthJadhav/RageLayer/commit/c858ed4c83929f3c73e3654b328f1beefab9e440) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Keep the invisible live capture copy out of keyboard navigation and the accessibility tree.
+
+- [#43](https://github.com/ParthJadhav/RageLayer/pull/43) [`c26c6d9`](https://github.com/ParthJadhav/RageLayer/commit/c26c6d9100fa2cd8b16d182d56f1e1e2da0cbd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Keep the page and effects visible when the browser loses a WebGL context: the page falls back to its 2D surface, effects skip post-processing, and both shaders come back with the current damage once the context is restored.
+  
+  Keep camera shake inside the overlay so a strike cannot add scrollbars and trigger a fresh page capture that clears the damage.
+
 ## 2.1.3
 
 ### Patch Changes
