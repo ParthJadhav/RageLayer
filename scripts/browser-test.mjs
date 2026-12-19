@@ -631,12 +631,10 @@ const exampleChecks = [
         "the example engine to mount",
         CAPTURE_TIMEOUT_MS,
       );
-      await until(
-        run,
-        "['snapshot', 'live'].includes(window.__ddExampleEngine.captureStatus)",
-        "the example page capture to settle",
-        CAPTURE_TIMEOUT_MS,
+      const mode = await run(
+        `window.__ddExampleEngine.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS}))`,
       );
+      assert(mode === "snapshot" || mode === "live", `example capture settled in ${mode}`);
 
       // Digit shortcuts still reach the model without a pointer. The canvas
       // itself no longer has a keyboard route, so `strike` is what a host
