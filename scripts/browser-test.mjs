@@ -370,6 +370,7 @@ const checks = [
   {
     name: "a lost post-FX context presents the plain effects canvas",
     async run(run) {
+      await run("__dd.use('flamethrower', [500, 500], 12)");
       await run(`(() => {
         const dead = __dd.engine.postfx;
         window.__ddFX = { dead, ext: dead.canvas.getContext('webgl').getExtension('WEBGL_lose_context') };
@@ -380,8 +381,12 @@ const checks = [
       const state = await run(`({
         dead: __ddFX.dead.canvas.isConnected,
         plain: __dd.engine.overlay.fxCanvas.isConnected,
+        enabled: __dd.engine.postfxEnabled,
+        heat: __dd.engine.heatLevel,
       })`);
       assert(!state.dead && state.plain, `effects layer after loss ${JSON.stringify(state)}`);
+
+      assert(!state.enabled && state.heat === 0, "a lost chain still processes heat stamps");
 
       await run("__ddFX.ext.restoreContext()");
       await until(run, "__dd.engine.postfx !== __ddFX.dead", "the lost chain to be retired", 5000);
@@ -390,7 +395,7 @@ const checks = [
         const next = __dd.engine.postfx;
         const old = __ddFX.dead;
         delete window.__ddFX;
-        return { rebuilt: Boolean(next?.available), oldGone: !old.canvas.isConnected };
+        return { rebuilt: Boolean(next?.available && __dd.engine.postfxEnabled), oldGone: !old.canvas.isConnected };
       })()`);
       assert(back.rebuilt && back.oldGone, `post-FX after restore ${JSON.stringify(back)}`);
     },

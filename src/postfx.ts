@@ -201,6 +201,8 @@ export class PostFX {
   available = false;
   /** GPU-timing telemetry sink. Null (the default) records nothing. */
   counters: PerfCounterSink | null = null;
+  /** Show the plain effects canvas immediately, even when frames are paused. */
+  onLost: (() => void) | null = null;
   /** Called when a lost context comes back; the owner builds a fresh chain. */
   onRestored: (() => void) | null = null;
 
@@ -245,6 +247,7 @@ export class PostFX {
       if (!this.gl) return;
       event.preventDefault();
       this.available = false;
+      this.onLost?.();
     });
     this.canvas.addEventListener("webglcontextrestored", () => this.onRestored?.());
 
@@ -559,6 +562,8 @@ export class PostFX {
   }
 
   dispose() {
+    this.onLost = null;
+    this.onRestored = null;
     const gl = this.gl;
     this.timer?.dispose();
     this.timer = null;

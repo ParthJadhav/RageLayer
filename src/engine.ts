@@ -1586,6 +1586,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
     }
     this.postfx = postfx;
     postfx.counters = this.monitor;
+    postfx.onLost = () => this.setPostFXEnabled(false);
     postfx.onRestored = () => this.dropPostFX();
     this.heatCanvas = document.createElement("canvas");
     this.heatCtx = this.heatCanvas.getContext("2d", { willReadFrequently: false });
@@ -1623,7 +1624,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
 
   private setPostFXEnabled(enabled: boolean) {
     if (enabled) this.ensurePostFX();
-    const next = enabled && !!this.postfx;
+    const next = enabled && this.postfx?.available === true;
     if (next === this.postfxEnabled) return;
     this.postfxEnabled = next;
     if (!next) this.setPostFXOutput(false);
