@@ -591,6 +591,36 @@ export class RageLayerEngine implements RageLayerEngineApi {
     return this.capture.captureStatus;
   }
 
+  /**
+   * Wait for the current page capture. Overlay-only mode (including a failed
+   * capture) resolves to "idle". Disposal rejects all pending waits. An
+   * AbortSignal cancels just this wait and leaves the capture running.
+   */
+  async whenReady(signal?: AbortSignal): Promise<Exclude<CaptureStatus, "capturing">> {
+    const disposed = () => new DOMException("RageLayer has been disposed", "AbortError");
+    if (signal?.aborted) throw signal.reason;
+    if (this.disposed) throw disposed();
+    const status = this.captureStatus;
+    if (status !== "capturing") return status;
+
+    return new Promise((resolve, reject) => {
+      const abort = () => {
+        unsubscribe();
+        reject(signal?.reason);
+      };
+      const unsubscribe = this.on("statuschange", () => {
+        const next = this.captureStatus;
+        if (next === "capturing") return;
+        unsubscribe();
+        signal?.removeEventListener("abort", abort);
+        // CaptureController returns to idle during disposal, too.
+        if (this.disposed) reject(disposed());
+        else resolve(next);
+      });
+      signal?.addEventListener("abort", abort, { once: true });
+    });
+  }
+
   /** Live mode was requested but the experimental API isn't available. */
   get liveUnavailable(): boolean {
     return this.capture.liveUnavailable;
