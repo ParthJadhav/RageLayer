@@ -193,8 +193,6 @@ export class RageLayerEngine implements RageLayerEngineApi {
   private lastRenderedAt = 0;
   private monitor: PerformanceMonitor;
   private qualityTier: PerformanceQualityTier;
-  /** Resolved once at mount from the explicit option or the OS preference. */
-  private reducedMotion = false;
   /**
    * 0..1 running total of how wrecked the page is, fed by every `shake()` (which
    * every destructive tool already calls, scaled by how hard it hit). Drives the
@@ -273,10 +271,6 @@ export class RageLayerEngine implements RageLayerEngineApi {
       options.history === undefined || options.history === false
         ? null
         : new DestructionHistory(typeof options.history === "object" ? options.history : undefined);
-    this.reducedMotion =
-      options.reducedMotion === true ||
-      (options.reducedMotion !== false &&
-        (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false));
     const qualityMode = options.quality ?? "auto";
     this.qualityTier = detectInitialQuality(qualityMode);
     this.monitor = new PerformanceMonitor(
@@ -300,7 +294,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
 
     this.overlay = new Overlay({
       zIndex: this.opts.zIndex,
-      reducedMotion: this.reducedMotion,
+      reducedMotion: options.reducedMotion ?? "system",
       desynchronizedFx: !this.opts.postFX,
     });
     this.overlay.mount(options.target ?? document.body);
