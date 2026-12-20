@@ -55,7 +55,7 @@ export interface FxView {
 export interface OverlayOptions {
   zIndex: number;
   /** Suppress camera shake and the vignette's fade transition. */
-  reducedMotion: boolean;
+  reducedMotion: boolean | "system";
   /**
    * `desynchronized` on the fx context. It helps when that canvas is presented
    * directly, but is actively harmful when post-FX uploads it into WebGL:
@@ -110,11 +110,10 @@ export class Overlay {
   private kickX = 0;
   private kickY = 0;
   private shakeRoll = 0;
-  private readonly reducedMotion: boolean;
+  private reducedMotion = false;
+  private readonly motionQuery?: MediaQueryList;
 
   constructor(options: OverlayOptions) {
-    this.reducedMotion = options.reducedMotion;
-
     this.container = document.createElement("div");
     this.container.setAttribute(RAGELAYER_IGNORE_ATTR, "");
     // Pure visual overlay: keep the canvases out of the accessibility tree.
@@ -179,11 +178,17 @@ export class Overlay {
       pointerEvents: "none",
       transformOrigin: "0 0",
       willChange: "opacity, transform",
-      transition: options.reducedMotion ? "none" : "opacity 0.6s ease-out",
       background:
         "radial-gradient(ellipse 76% 70% at 50% 50%, rgba(0,0,0,0) 32%, rgba(0,0,0,0.45) 74%, rgba(0,0,0,0.88) 100%)",
     } satisfies Partial<CSSStyleDeclaration>);
     this.layers.appendChild(this.vignette);
+    if (options.reducedMotion === "system") {
+      this.motionQuery = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+      this.motionQuery?.addEventListener?.("change", this.onMotionChange);
+      this.setReducedMotion(this.motionQuery?.matches ?? false);
+    } else {
+      this.setReducedMotion(options.reducedMotion);
+    }
 
     this.damageCtx = this.damageCanvas.getContext("2d")!;
     this.fxCtx = this.fxCanvas.getContext("2d", {
@@ -390,6 +395,22 @@ export class Overlay {
     this.vignette.style.opacity = target.toFixed(3);
   }
 
+  private onMotionChange = (event: MediaQueryListEvent) => {
+    this.setReducedMotion(event.matches);
+  };
+
+  private setReducedMotion(reduce: boolean) {
+    this.reducedMotion = reduce;
+    this.vignette.style.transition = reduce ? "none" : "opacity 0.6s ease-out";
+    // A paused session may never get another frame to clear a displaced camera.
+    if (reduce) this.resetShake();
+  }
+
+  private resetShake() {
+    this.layers.style.transform = "";
+    this.shakeAmount = this.kickX = this.kickY = this.shakeRoll = 0;
+  }
+
   /**
    * Kick the camera. `dirX`/`dirY` add a directional lurch on top of the
    * omnidirectional rattle — an impact should shove the page away from the
@@ -421,11 +442,7 @@ export class Overlay {
   /** Advance the shake and transform the clipped layers. */
   stepShake(dt: number, scrollY: number) {
     if (!this.isShaking) {
-      if (this.layers.style.transform) {
-        this.layers.style.transform = "";
-        this.shakeAmount = 0;
-        this.kickX = this.kickY = this.shakeRoll = 0;
-      }
+      if (this.layers.style.transform) this.resetShake();
       return;
     }
     const s = this.shakeAmount;
@@ -471,6 +488,7 @@ export class Overlay {
    * elements are about to be dropped.
    */
   dispose() {
+    this.motionQuery?.removeEventListener?.("change", this.onMotionChange);
     this.damageCanvas.width = 0;
     this.damageCanvas.height = 0;
     this.fxCanvas.width = 0;

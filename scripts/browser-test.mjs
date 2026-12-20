@@ -446,6 +446,47 @@ const checks = [
     },
   },
   {
+    name: "live reduced motion stops a paused camera and only resumes on a new hit",
+    async run(run) {
+      const motion = (value) =>
+        browser.cdp.send(
+          "Emulation.setEmulatedMedia",
+          { features: value ? [{ name: "prefers-reduced-motion", value }] : [] },
+          browser.sessionId,
+        );
+      try {
+        await motion("no-preference");
+        await run(`(async () => {
+          const { RageLayerEngine } = await import('/dist/index.js');
+          const engine = new RageLayerEngine({ captureContent: false });
+          engine.pause();
+          window.__motion = engine;
+          engine.shake(12, 1, 0);
+          engine.overlay.stepShake(0, 0);
+        })()`);
+        const moving = "__motion.overlay.isShaking";
+        const transform = "__motion.container.firstElementChild.style.transform";
+        assert(await run(`${moving} && !!${transform}`), "expected an initial camera kick");
+        await motion("reduce");
+        await run("__dd.frames(3)");
+        assert(
+          await run(`!${moving} && !${transform}`),
+          "camera stayed displaced after Reduce Motion",
+        );
+        await run("__motion.shake(12)");
+        assert(!(await run(moving)), "hit moved the reduced-motion camera");
+        await motion("no-preference");
+        await run("__dd.frames(3)");
+        assert(!(await run(moving)), "old kick replayed after leaving reduced motion");
+        await run("__motion.shake(12)");
+        assert(await run(moving), "new hit did not move the camera");
+      } finally {
+        await run("window.__motion?.dispose(); delete window.__motion");
+        await motion(null);
+      }
+    },
+  },
+  {
     name: "camera shake keeps the document size stable during a strike",
     async run(run) {
       const result = await run(`(async () => {

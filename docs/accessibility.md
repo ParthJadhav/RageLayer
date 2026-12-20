@@ -50,7 +50,9 @@ by tool id. See [Toolbars, i18n & keyboard](./toolbar.md#translating-and-rewordi
 ## Reduced motion
 
 `reducedMotion: "system"` is the default. It follows `prefers-reduced-motion` and disables camera
-shake plus nonessential toolbar/vignette transitions. Tool, particle, and physics motion remain:
+shake plus nonessential toolbar/vignette transitions. Changing the system setting during a session
+stops an active camera shake immediately, even while paused. Turning motion back on restores the
+vignette fade and allows new hits to shake the camera. Tool, particle, and physics motion remain:
 motion is the core output of this package rather than decorative navigation feedback.
 
 ```ts

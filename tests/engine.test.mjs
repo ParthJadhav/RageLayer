@@ -594,6 +594,42 @@ describe("reduced motion", () => {
     expect(engine.overlay.vignette.style.transition).toBe("none");
   });
 
+  test("only system sessions subscribe, and disposal detaches the listener", () => {
+    const original = window.matchMedia;
+    const listeners = new Set();
+    const query = {
+      matches: false,
+      addEventListener(type, cb) {
+        if (type === "change") listeners.add(cb);
+      },
+      removeEventListener(type, cb) {
+        if (type === "change") listeners.delete(cb);
+      },
+    };
+    window.matchMedia = (name) => (name === QUERY ? query : original(name));
+    try {
+      const first = makeEngine();
+      const second = makeEngine({ reducedMotion: "system" });
+      const full = makeEngine({ reducedMotion: false });
+      const reduced = makeEngine({ reducedMotion: true });
+      expect(listeners.size).toBe(2);
+      first.shake(10);
+      for (const cb of listeners) cb({ matches: true });
+      expect(first.overlay.isShaking).toBe(false);
+      expect(first.overlay.vignette.style.transition).toBe("none");
+      expect(full.overlay.vignette.style.transition).not.toBe("none");
+      first.dispose();
+      expect(listeners.size).toBe(1);
+      for (const cb of listeners) cb({ matches: false });
+      expect(second.overlay.vignette.style.transition).not.toBe("none");
+      expect(reduced.overlay.vignette.style.transition).toBe("none");
+      second.dispose();
+      expect(listeners.size).toBe(0);
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
   test("an explicit false keeps full motion even when the system asks to reduce", () => {
     setMediaMatch(QUERY, true);
     const engine = makeEngine({ reducedMotion: false });
