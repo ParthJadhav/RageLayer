@@ -216,7 +216,7 @@ function isTransparent(color: string): boolean {
 }
 
 export interface PageBackdrop {
-  /** Opaque colour the browser paints behind the page, if any. */
+  /** Opaque colour the browser paints behind the page. */
   color?: string;
   /**
    * Background *image* (gradient/texture) that belongs to the viewport canvas
@@ -262,7 +262,23 @@ export function resolvePageBackdrop(root: HTMLElement): PageBackdrop {
     }
     if (backdrop.color && backdrop.image) break;
   }
+  backdrop.color ??= defaultPageColor(doc);
   return backdrop;
+}
+
+/**
+ * A page that sets no background still is not see-through: the browser paints
+ * its `Canvas` colour, white or, for a page that supports dark mode, near
+ * black. Only an element in the page resolves it for the page's colour scheme.
+ */
+function defaultPageColor(doc: Document): string {
+  const probe = doc.createElement("div");
+  probe.setAttribute(RAGELAYER_IGNORE_ATTR, "");
+  probe.style.cssText = "display:none!important;background-color:Canvas!important";
+  doc.documentElement.append(probe);
+  const color = getComputedStyle(probe).backgroundColor;
+  probe.remove();
+  return isTransparent(color) ? "#fff" : color;
 }
 
 export interface CaptureGeometry {

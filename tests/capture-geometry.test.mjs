@@ -156,11 +156,14 @@ describe("resolvePageBackdrop", () => {
     expect(resolvePageBackdrop(root).color).toBe("rgb(10, 20, 30)");
   });
 
-  test("a fully transparent page reports no backdrop", () => {
+  test("a page without a background has the browser's own page colour", () => {
     const root = document.createElement("main");
     document.body.appendChild(root);
+    const children = document.documentElement.children.length;
 
-    expect(resolvePageBackdrop(root).color).toBeUndefined();
+    // Without one the page would be see-through and show the void everywhere.
+    expect(resolvePageBackdrop(root).color).toBeTruthy();
+    expect(document.documentElement.children).toHaveLength(children);
   });
 
   test("an ancestor background image is carried across, but not the root's own", () => {
