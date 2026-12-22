@@ -1,4 +1,4 @@
-# Nuxt 3
+# Nuxt
 
 ```sh
 bun run build      # from the repository root, to produce dist/
