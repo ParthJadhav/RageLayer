@@ -832,6 +832,47 @@ const checks = [
     },
   },
   {
+    name: "a page without a background keeps the browser's own page colour",
+    async run(run) {
+      const pages = await run(`(async () => {
+        const read = async (head) => {
+          const frame = document.createElement('iframe');
+          frame.style.cssText = 'position:fixed;inset:0;width:400px;height:300px';
+          frame.srcdoc = '<!doctype html><html><head>' + head + '</head><body>Hello</body></html>';
+          document.documentElement.append(frame);
+          try {
+            await new Promise((resolve) => (frame.onload = resolve));
+            const doc = frame.contentDocument;
+            const script = doc.createElement('script');
+            script.type = 'module';
+            script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
+              "window.engine = mountRageLayer({ initialTool: null }); await engine.whenReady(); window.done = true;";
+            doc.head.append(script);
+            const deadline = performance.now() + 10000;
+            while (!frame.contentWindow.done && performance.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            const { contentLayer } = frame.contentWindow.engine;
+            const { data } = contentLayer.ctx.getImageData(200 * contentLayer.dpr, 150 * contentLayer.dpr, 1, 1);
+            frame.contentWindow.engine.dispose();
+            return [...data];
+          } finally {
+            frame.remove();
+          }
+        };
+        return { plain: await read(''), dark: await read('<meta name="color-scheme" content="dark">') };
+      })()`);
+      assert(
+        pages.plain.join() === "255,255,255,255",
+        `a plain page came out as rgba(${pages.plain}) instead of white`,
+      );
+      assert(
+        pages.dark[3] === 255 && pages.dark[0] < 40,
+        `a dark page came out as rgba(${pages.dark})`,
+      );
+    },
+  },
+  {
     name: "disposing puts the real page back and leaves nothing behind",
     async run(run) {
       await run("__dd.engine.dispose()");
