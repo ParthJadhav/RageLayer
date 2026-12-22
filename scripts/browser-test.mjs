@@ -156,11 +156,16 @@ const checks = [
           try {
             for (const color of ['#ff0000', '#00ff00']) {
               marker.style.background = color;
-              host.requestPaint?.();
-              await __dd.frames(3);
-              const pixel = ctx.getImageData(32, 32, 1, 1).data;
               const red = color === '#ff0000';
-              if (pixel[red ? 0 : 1] < 250 || pixel[red ? 1 : 0] > 5 || pixel[2] > 5) return false;
+              // A cold page can take longer than a few frames to paint once.
+              const deadline = performance.now() + 5000;
+              for (;;) {
+                host.requestPaint?.();
+                await __dd.frames(3);
+                const pixel = ctx.getImageData(32, 32, 1, 1).data;
+                if (pixel[red ? 0 : 1] >= 250 && pixel[red ? 1 : 0] <= 5 && pixel[2] <= 5) break;
+                if (performance.now() > deadline) return false;
+              }
             }
             return true;
           } finally {
@@ -192,6 +197,27 @@ const checks = [
       assert(
         await run("document.documentElement.scrollHeight > window.innerHeight"),
         "the document collapsed when the page was hidden",
+      );
+    },
+  },
+  {
+    name: "returning with Back keeps the real page behind the wreckage hidden",
+    async run(run) {
+      const state = await run(`(() => {
+        const read = () => ({
+          page: getComputedStyle(document.querySelector('main')).visibility,
+          backdrop: getComputedStyle(__dd.engine.overlay.voidLayer).display,
+        });
+        const before = read();
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+        const away = read();
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        return { before, away, back: read() };
+      })()`);
+      assert(state.away.page === "visible", "leaving did not put the real page back");
+      assert(
+        JSON.stringify(state.back) === JSON.stringify(state.before),
+        `the session came back as ${JSON.stringify(state.back)}`,
       );
     },
   },

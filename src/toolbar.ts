@@ -183,6 +183,9 @@ export class ToolbarModel {
    * view knows whether to `preventDefault()`.
    */
   handleKeyDown(event: KeyboardEvent): boolean {
+    // Fields keep every key, Cmd/Ctrl+Z included. The composed path reaches
+    // inside web components, where `target` is only the component itself.
+    if (isTypingTarget(event.composedPath()[0] ?? event.target)) return false;
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "z") {
       // Undo is only bound when history is actually enabled, so Cmd/Ctrl+Z
       // keeps its normal meaning on a page that never opted in.
@@ -192,10 +195,8 @@ export class ToolbarModel {
       return true;
     }
     if (event.metaKey || event.ctrlKey || event.altKey) return false;
-    // No single-key shortcuts while the visitor is typing, mid-IME
-    // composition, or holding a key down — otherwise "r" in a search box
-    // repairs the page.
-    if (event.isComposing || event.repeat || isTypingTarget(event.target)) return false;
+    // No single-key shortcuts mid-IME composition or while a key is held down.
+    if (event.isComposing || event.repeat) return false;
 
     if (event.key === "Escape") {
       if (this.engine.tool) this.selectTool(null);

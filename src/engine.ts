@@ -339,6 +339,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
     // DOM is hidden behind the destroyed copy, put its visibility back so a
     // restored document is never blank.
     window.addEventListener("pagehide", this.onPageHide);
+    window.addEventListener("pageshow", this.onPageShow);
     document.addEventListener("visibilitychange", this.onVisibilityChange);
 
     if (typeof ResizeObserver !== "undefined") {
@@ -903,6 +904,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
     window.removeEventListener("resize", this.onWindowResize);
     window.removeEventListener("scroll", this.onScroll);
     window.removeEventListener("pagehide", this.onPageHide);
+    window.removeEventListener("pageshow", this.onPageShow);
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     this.pointerInput.dispose();
     this.resizeObserver?.disconnect();
@@ -1712,6 +1714,11 @@ export class RageLayerEngine implements RageLayerEngineApi {
    */
   private onPageHide = () => {
     this.capture.exitContentMode();
+  };
+
+  /** Back/Forward restored this page with the session still open: hide the real DOM again. */
+  private onPageShow = (event: PageTransitionEvent) => {
+    if (event.persisted) this.capture.enterContentMode();
   };
 
   private onVisibilityChange = () => {

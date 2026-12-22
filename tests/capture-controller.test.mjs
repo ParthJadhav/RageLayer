@@ -187,6 +187,36 @@ describe("CaptureController", () => {
     expect(events.statuses[0]).toBe("capturing");
   });
 
+  test("a resize during the capture is captured again before it lands", async () => {
+    const { controller, host, events } = makeController();
+    const widths = [];
+    controller.rasterize = async (layer, geometry) => {
+      widths.push(geometry.width);
+      if (widths.length === 1) host.docSize = () => ({ width: WIDTH / 2, height: HEIGHT });
+      layer.adopt(makeCanvas(geometry.width, HEIGHT, "#3d6fb5"), geometry.width, HEIGHT);
+      return false;
+    };
+    await controller.capture();
+
+    expect(widths).toEqual([WIDTH, WIDTH / 2]);
+    expect(controller.content.width).toBe(WIDTH / 2);
+    // Anyone awaiting readiness hears about the finished capture only.
+    expect(events.statuses).toEqual(["capturing", "snapshot"]);
+    expect(events.landed).toBe(1);
+  });
+
+  test("a page that never stops resizing still opens", async () => {
+    const { controller, host } = makeController();
+    let height = HEIGHT;
+    host.docSize = () => ({ width: WIDTH, height: height++ });
+    controller.rasterize = async (layer, geometry) => {
+      layer.adopt(makeCanvas(WIDTH, geometry.height, "#3d6fb5"), WIDTH, geometry.height);
+      return false;
+    };
+    await controller.capture();
+    expect(controller.captureStatus).toBe("snapshot");
+  });
+
   test("dispose stops everything and reports idle", async () => {
     const { controller, events } = makeController();
     controller.install(makeLayer());
