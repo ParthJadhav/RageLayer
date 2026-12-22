@@ -98,6 +98,24 @@ describe("measureCapture", () => {
     expect(geometry.source.height).toBe(620);
   });
 
+  test("a child margin that collapsed through <body> is part of the raster", () => {
+    // `<body><h1>` with browser defaults: the body has an 8px margin but starts
+    // 21px down. Blitting at 21 - 8 would show the page 13px too low.
+    document.body.style.margin = "8px";
+    const restore = document.body.getBoundingClientRect;
+    stubRect(document.body, { x: 8, y: 21, width: 984, height: 700 });
+    try {
+      const { source } = measureCapture(document.body, 1000, 800, 12000);
+      expect(source).toMatchObject({ x: 0, y: 0, width: 1000, height: 729 });
+
+      // Centred by its parent, not pushed by a margin: keep the offset.
+      document.documentElement.style.display = "grid";
+      expect(measureCapture(document.body, 1000, 800, 12000).source.y).toBe(13);
+    } finally {
+      document.body.getBoundingClientRect = restore;
+    }
+  });
+
   test("the layer grows to contain a root that overflows it", () => {
     const element = root({ x: 0, y: 200, width: 1000, height: 900 });
 
