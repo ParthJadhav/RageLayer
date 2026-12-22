@@ -177,6 +177,33 @@ describe("keyboard shortcuts", () => {
     expect(engine.tool?.id).toBe("hammer");
   });
 
+  test("undo in a field stays with the field", () => {
+    const { engine, model } = makeToolbar();
+    engine.checkpoint("test");
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+
+    const event = keyEvent("z", { metaKey: true });
+    Object.defineProperty(event, "target", { value: input });
+
+    expect(model.handleKeyDown(event)).toBe(false);
+    expect(engine.historyState.canUndo).toBe(true);
+  });
+
+  test("a field inside a web component counts as typing", () => {
+    // At `window`, `target` is the component. Only the composed path has the field.
+    const { engine, model } = makeToolbar();
+    engine.setTool("hammer");
+    const component = document.createElement("div");
+    const input = document.createElement("input");
+    const event = keyEvent("1");
+    Object.defineProperty(event, "target", { value: component });
+    event.composedPath = () => [input, component, document.body];
+
+    expect(model.handleKeyDown(event)).toBe(false);
+    expect(engine.tool?.id).toBe("hammer");
+  });
+
   test("shortcuts ignore held keys and IME composition", () => {
     const { model } = makeToolbar();
 

@@ -71,6 +71,12 @@ export interface CaptureHost {
   onCaptureSettled(durationMs: number): void;
 }
 
+/**
+ * How often a capture starts over because the page was resized under it. A
+ * page that never stops changing size still opens, one resize behind.
+ */
+const MAX_RESIZE_RETRIES = 3;
+
 export class CaptureController {
   /** Non-null once a capture has been attempted; `ready` once one succeeded. */
   private layer: ContentLayer | null = null;
@@ -152,15 +158,24 @@ export class CaptureController {
       // has to be known by then rather than applied to it afterwards.
       layer.shadingEnabled = this.shading;
       layer.setPerfCounters(this.settings.perfCounters ?? null);
-      // Match the overlay's own geometry so the destructible surface, the void
-      // and the fx canvas share one coordinate space.
-      const doc = this.host.docSize();
-      const geometry = measureCapture(this.root, doc.width, doc.height, MAX_CAPTURE_HEIGHT);
-      const backdrop = resolvePageBackdrop(this.root);
-      this.harvest();
+      let geometry: ReturnType<typeof measureCapture>;
+      let live: boolean;
+      for (let retries = 0; ; retries++) {
+        // Match the overlay's own geometry so the destructible surface, the void
+        // and the fx canvas share one coordinate space.
+        const doc = this.host.docSize();
+        geometry = measureCapture(this.root, doc.width, doc.height, MAX_CAPTURE_HEIGHT);
+        const backdrop = resolvePageBackdrop(this.root);
+        this.harvest();
 
-      const live = await this.rasterize(layer, geometry, backdrop);
-      if (this.disposed) return;
+        live = await this.rasterize(layer, geometry, backdrop);
+        if (this.disposed) return;
+        // Rotating a phone mid-capture leaves a raster of the old layout, and
+        // the resize handler only replaces captures that have landed.
+        const now = this.host.docSize();
+        const resized = now.width !== doc.width || now.height !== doc.height;
+        if (!resized || retries === MAX_RESIZE_RETRIES) break;
+      }
 
       // The renderer is (re-)created by `adopt`, so its settings are re-applied
       // here rather than once at construction.
@@ -371,8 +386,8 @@ export class CaptureController {
     }
   }
 
-  /** Hide the real DOM but keep its layout (scrollbars, page height). */
-  private enterContentMode() {
+  /** Hide the real DOM but keep its layout (scrollbars, page height). Safe to repeat. */
+  enterContentMode() {
     if (!this.root || !this.layer?.ready) return;
     if (this.previousRootVisibility === null) {
       this.previousRootVisibility = this.root.style.visibility;
