@@ -1,5 +1,27 @@
 # RageLayer
 
+## 2.2.0
+
+### Minor Changes
+
+- [#44](https://github.com/ParthJadhav/RageLayer/pull/44) [`9ac29c3`](https://github.com/ParthJadhav/RageLayer/commit/9ac29c339ad43aaff028649bd1d0aa999a66dae2) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Use `await engine.whenReady()` to wait for page capture without polling. It returns the active capture mode or `"idle"` for overlay-only mode and supports cancellation with an AbortSignal.
+
+### Patch Changes
+
+- [#46](https://github.com/ParthJadhav/RageLayer/pull/46) [`7246ada`](https://github.com/ParthJadhav/RageLayer/commit/7246adadf316cb2caf7cd9e8a1fbc45d8e946939) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Saved snapshots now include fire, smoke, sparks and debris while post-processing is active. Opening the layer no longer shifts a page down when its first element's top margin collapses through `<body>`.
+
+- [#49](https://github.com/ParthJadhav/RageLayer/pull/49) [`9de7c55`](https://github.com/ParthJadhav/RageLayer/commit/9de7c556b1aeb883a4460467a100e61f31173eb1) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Pages that set no background keep the browser's own page colour, white or near black in dark mode, instead of showing the dark void everywhere as soon as the layer opens.
+
+- [#42](https://github.com/ParthJadhav/RageLayer/pull/42) [`c858ed4`](https://github.com/ParthJadhav/RageLayer/commit/c858ed4c83929f3c73e3654b328f1beefab9e440) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Keep the invisible live capture copy out of keyboard navigation and the accessibility tree.
+
+- [#45](https://github.com/ParthJadhav/RageLayer/pull/45) [`c745bf7`](https://github.com/ParthJadhav/RageLayer/commit/c745bf78be5536b2d3690541ff9c83f173e17ad0) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Follow changes to Reduce Motion while a session is open. Enabling it stops camera shake immediately, even when paused, and removes the vignette fade. Explicit boolean overrides stay fixed.
+
+- [#47](https://github.com/ParthJadhav/RageLayer/pull/47) [`42a116f`](https://github.com/ParthJadhav/RageLayer/commit/42a116f1fd56994c75572cdc10d2ddd899327b54) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Keep a session intact when it is interrupted. Resizing or rotating while the page is being captured no longer leaves the old layout on screen, and returning with Back or Forward keeps the real page hidden behind the damage. Fields, including those inside web components, keep Cmd/Ctrl+Z and every other shortcut key.
+
+- [#43](https://github.com/ParthJadhav/RageLayer/pull/43) [`c26c6d9`](https://github.com/ParthJadhav/RageLayer/commit/c26c6d9100fa2cd8b16d182d56f1e1e2da0cbd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Keep the page and effects visible when the browser loses a WebGL context: the page falls back to its 2D surface, effects skip post-processing, and both shaders come back with the current damage once the context is restored.
+  
+  Keep camera shake inside the overlay so a strike cannot add scrollbars and trigger a fresh page capture that clears the damage.
+
 ## 2.1.3
 
 ### Patch Changes
