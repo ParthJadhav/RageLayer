@@ -858,7 +858,10 @@ export class RageLayerEngine implements RageLayerEngineApi {
     }
     this.overlay.drawDamageInto(ctx, sx, sy, w, h);
     // The effects layer is viewport-parked, so its source rect is relative to
-    // wherever `positionFx` last left it.
+    // wherever `positionFx` last left it. The post-FX canvas does not preserve
+    // its drawing buffer, so after the frame that drew it the copy would be
+    // blank. Draw it again in this task.
+    if (this.postfxActive && this.fxPainted) this.present(this.lastTime / 1000);
     const presented = this.postfxActive ? this.postfx!.canvas : this.overlay.fxCanvas;
     if (this.fxPainted && presented.width > 0) {
       const d = this.overlay.fxDpr;

@@ -739,6 +739,73 @@ const checks = [
     },
   },
   {
+    name: "a snapshot taken after the frame still contains the fire",
+    async run(run) {
+      const hot = await run(`(async () => {
+        const { RageLayerEngine, flamethrower } = await import('/dist/index.js');
+        const engine = new RageLayerEngine({
+          target: document.documentElement, quality: 'high', captureContent: false,
+        });
+        try {
+          engine.registerTool(flamethrower);
+          await { ...__dd, engine }.use('flamethrower', [300, 200], 12);
+          engine.pause();
+          // A click or key press arrives in a later task than the last frame.
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          const image = await createImageBitmap(await engine.snapshot());
+          const ctx = new OffscreenCanvas(image.width, image.height).getContext('2d');
+          ctx.drawImage(image, 0, 0);
+          const { data } = ctx.getImageData(0, 0, image.width, image.height);
+          let pixels = 0;
+          for (let i = 0; i < data.length; i += 4) if (data[i] > 180 && data[i + 3] > 0) pixels++;
+          return { active: engine.postfxActive, pixels };
+        } finally {
+          engine.dispose();
+        }
+      })()`);
+      assert(hot.active, "post-FX was not presenting, so this checked nothing");
+      assert(hot.pixels > 200, `only ${hot.pixels} flame pixels were saved`);
+    },
+  },
+  {
+    name: "opening does not move a page whose first margin collapses through the body",
+    async run(run) {
+      const top = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;inset:0;width:800px;height:600px';
+        frame.srcdoc = '<!doctype html><html style="background:#fff"><h1>Title</h1>' +
+          '<div id="mark" style="height:40px;background:#f00"></div></html>';
+        document.documentElement.append(frame);
+        try {
+          await new Promise((resolve) => (frame.onload = resolve));
+          const doc = frame.contentDocument;
+          const script = doc.createElement('script');
+          script.type = 'module';
+          script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
+            "window.engine = mountRageLayer({ initialTool: null }); await engine.whenReady(); window.done = true;";
+          const real = doc.querySelector('#mark').getBoundingClientRect().top;
+          doc.head.append(script);
+          const deadline = performance.now() + 30000;
+          while (!frame.contentWindow.done && performance.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          const { contentLayer } = frame.contentWindow.engine;
+          const { data } = contentLayer.ctx.getImageData(100 * contentLayer.dpr, 0, 1, 400);
+          let copy = 0;
+          while (copy < 400 && !(data[copy * 4] > 240 && data[copy * 4 + 1] < 20)) copy++;
+          frame.contentWindow.engine.dispose();
+          return { real, copy: copy / contentLayer.dpr };
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      assert(
+        Math.abs(top.real - top.copy) <= 1,
+        `the page moved from ${top.real} to ${top.copy}px`,
+      );
+    },
+  },
+  {
     name: "disposing puts the real page back and leaves nothing behind",
     async run(run) {
       await run("__dd.engine.dispose()");

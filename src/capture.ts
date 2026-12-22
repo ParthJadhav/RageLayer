@@ -285,6 +285,22 @@ export interface CaptureGeometry {
 }
 
 /**
+ * A first child's top margin collapses through `<body>`: the body box moves
+ * down although its own `margin-top` has not changed. The clone collapses the
+ * same margin again inside the raster, so it has to count as the root's own.
+ * Only block layout collapses margins; a flex or grid `<html>` that centres
+ * the body offsets it for a reason the clone does not repeat.
+ */
+function usedTopMargin(root: HTMLElement, rootTop: number, ownMargin: number): number {
+  const html = root.ownerDocument.documentElement;
+  if (root !== root.ownerDocument.body) return ownMargin;
+  const style = getComputedStyle(html);
+  if (style.display !== "block") return ownMargin;
+  const inset = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.borderTopWidth) || 0);
+  return Math.max(ownMargin, rootTop - html.getBoundingClientRect().top - inset);
+}
+
+/**
  * Measure the capture root against the document so the raster can be blitted
  * exactly where the browser painted it. Measuring the root itself (instead of
  * assuming it fills `documentElement.clientWidth` from x=0) is what removes
@@ -301,7 +317,7 @@ export function measureCapture(
   const style = getComputedStyle(root);
   const px = (value: string) => parseFloat(value) || 0;
   const [top, right, bottom, left] = [
-    px(style.marginTop),
+    usedTopMargin(root, rect.top, px(style.marginTop)),
     px(style.marginRight),
     px(style.marginBottom),
     px(style.marginLeft),
