@@ -7,7 +7,7 @@ this checkout so changes under review are exercised too.
 | Example | Stack | Shows |
 | --- | --- | --- |
 | [`nextjs`](./nextjs) | Next.js App Router | The React component behind a client-side trigger |
-| [`nuxt`](./nuxt) | Nuxt 3 | The Vue component and the headless composable |
+| [`nuxt`](./nuxt) | Nuxt | The Vue component and the headless composable |
 | [`sveltekit`](./sveltekit) | SvelteKit | The custom element, with no framework wrapper |
 | [`vanilla`](./vanilla) | No framework | `createRageLayer` plus a custom toolbar |
 
