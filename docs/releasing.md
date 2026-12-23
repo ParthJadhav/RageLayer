@@ -44,6 +44,15 @@ Do not edit `CHANGELOG.md` or the package version manually; Changesets owns both
 
 Re-running the workflow is safe: `changeset publish` skips versions already present on npm.
 
+If publishing succeeded but attaching the tarball failed, re-running does not attach it: nothing new
+is published, so the download and attach steps are skipped. Once npm serves the version, attach the
+registry tarball manually. Never substitute a locally built one.
+
+```sh
+npm pack ragelayer@<version> --ignore-scripts
+gh release upload v<version> ragelayer-<version>.tgz --clobber
+```
+
 Trusted publishing requires the exact repository and workflow filename configured on npm. Keep
 `id-token: write`, use npm 11.5.1 or newer, and do not add `NODE_AUTH_TOKEN` or an `NPM_TOKEN`
 repository secret. npm generates provenance automatically when the source repository is public;

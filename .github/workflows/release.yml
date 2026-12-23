@@ -15,7 +15,7 @@ jobs:
   release:
     name: Version or publish
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: write
       pull-requests: write
@@ -57,20 +57,7 @@ jobs:
 
       - name: Download published registry artifact
         if: steps.changesets.outputs.published == 'true'
-        run: |
-          version="$(jq -r .version package.json)"
-          for attempt in {1..6}; do
-            if npm pack "ragelayer@${version}" --ignore-scripts; then
-              exit 0
-            fi
-
-            if [ "$attempt" -eq 6 ]; then
-              echo "ragelayer@${version} did not become available from the registry in time" >&2
-              exit 1
-            fi
-
-            sleep $((attempt * 5))
-          done
+        run: node scripts/download-published.mjs
 
       - name: Attach tarball to GitHub release
         if: steps.changesets.outputs.published == 'true'
