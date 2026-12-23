@@ -116,7 +116,19 @@ export function defaultCaptureFilter(node: Node): boolean {
  * wipe longhands the page set inline itself. Margins need no override at all:
  * whatever they shift the box by is absorbed by the re-measure in pass 2.
  */
-const PIN_PROPS = ["position", "left", "top", "right", "bottom", "transition-property"];
+const PIN_PROPS = ["position", "left", "top", "right", "bottom", "z-index", "transition-property"];
+
+/**
+ * The exception to longhands only: an inline `inset: var(--i)` leaves `top` and
+ * the rest reading empty, so the shorthand is the only thing there is to save.
+ */
+const PIN_SHORTHANDS: Record<string, string> = {
+  left: "inset",
+  top: "inset",
+  right: "inset",
+  bottom: "inset",
+  "transition-property": "transition",
+};
 
 /** Overwritten on fixed elements only: a sticky one keeps its size in the flow. */
 const PIN_SIZE_PROPS = ["box-sizing", "width", "height"];
@@ -171,7 +183,7 @@ function sticksToCopiedScroller(el: HTMLElement, root: HTMLElement): boolean {
  * `::before { position: fixed }` full-page grain or vignette can't be measured
  * or styled per-element, so it still rasterizes against the whole document.
  */
-type PinnedDecl = [property: string, value: string, priority: string];
+type PinnedDecl = [property: string, savedAs: string, value: string, priority: string];
 
 export function pinFixedDescendants(root: HTMLElement): () => void {
   const pinned: { el: HTMLElement; fixed: boolean; prev: PinnedDecl[]; rect: DOMRect }[] = [];
@@ -187,9 +199,15 @@ export function pinFixedDescendants(root: HTMLElement): () => void {
     if (!fixed && sticksToCopiedScroller(el, root)) continue;
     // Only the declarations we are about to overwrite are remembered, so a
     // framework that writes its own inline styles mid-capture keeps them.
-    const prev = [...PIN_PROPS, ...(fixed ? PIN_SIZE_PROPS : [])].map(
-      (p) => [p, el.style.getPropertyValue(p), el.style.getPropertyPriority(p)] as PinnedDecl,
-    );
+    const prev = [...PIN_PROPS, ...(fixed ? PIN_SIZE_PROPS : [])].map((p): PinnedDecl => {
+      const savedAs = el.style.getPropertyValue(p) ? p : (PIN_SHORTHANDS[p] ?? p);
+      return [
+        p,
+        savedAs,
+        el.style.getPropertyValue(savedAs),
+        el.style.getPropertyPriority(savedAs),
+      ];
+    });
     pinned.push({ el, fixed, prev, rect: el.getBoundingClientRect() });
   }
   if (pinned.length === 0) return () => {};
@@ -208,6 +226,10 @@ export function pinFixedDescendants(root: HTMLElement): () => void {
     el.style.setProperty("top", "0px", "important");
     el.style.setProperty("right", "auto", "important");
     el.style.setProperty("bottom", "auto", "important");
+    // Fixed and sticky always form a stacking context, absolute and relative
+    // only with a z-index. Without one, a `z-index: -1` background inside the
+    // element would be copied behind the page's own.
+    if (getComputedStyle(el).zIndex === "auto") el.style.setProperty("z-index", "0", "important");
     if (!fixed) continue;
     el.style.setProperty("box-sizing", "border-box", "important");
     el.style.setProperty("width", `${width}px`, "important");
@@ -223,10 +245,10 @@ export function pinFixedDescendants(root: HTMLElement): () => void {
 
   const putBack = (transitions: boolean) => {
     for (const { el, prev } of pinned) {
-      for (const [prop, value, priority] of prev) {
+      for (const [prop, savedAs, value, priority] of prev) {
         if ((prop === "transition-property") !== transitions) continue;
         el.style.removeProperty(prop);
-        if (value) el.style.setProperty(prop, value, priority);
+        if (value) el.style.setProperty(savedAs, value, priority);
       }
     }
   };

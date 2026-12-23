@@ -838,9 +838,12 @@ const checks = [
         const frame = document.createElement('iframe');
         frame.style.cssText = 'position:fixed;inset:0;width:800px;height:600px';
         frame.srcdoc = '<!doctype html><html><head><style>' +
-          'body{margin:0;background:#fff}' +
-          'header{position:sticky;top:0;height:40px;background:#f00;transition:all 1s}' +
-          '</style></head><body><div style="height:120px"></div><header></header>' +
+          ':root{--inset:0 auto auto;--slide:all 1s}body{margin:0;background:#fff}' +
+          'header{position:sticky;height:40px}' +
+          // Behind the header's content, but in front of the page.
+          'header::before{content:"";position:absolute;inset:0;z-index:-1;background:#f00}' +
+          '</style></head><body><div style="height:120px"></div>' +
+          '<header style="inset:var(--inset);transition:var(--slide)"></header>' +
           '<div style="height:3000px"></div></body></html>';
         document.documentElement.append(frame);
         try {
@@ -850,6 +853,7 @@ const checks = [
           const header = doc.querySelector('header');
           view.scrollTo(0, 900);
           const real = header.getBoundingClientRect().top + view.scrollY;
+          const inline = header.style.cssText;
           const script = doc.createElement('script');
           script.type = 'module';
           script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
@@ -869,7 +873,8 @@ const checks = [
             below: pixel(real + 60),
             natural: pixel(140),
             after: header.getBoundingClientRect().top + view.scrollY,
-            inline: header.getAttribute('style') ?? '',
+            inline,
+            inlineAfter: header.style.cssText,
           };
           view.engine.dispose();
           return result;
@@ -887,8 +892,8 @@ const checks = [
         `the header was also drawn elsewhere: rgba(${header.below}), rgba(${header.natural})`,
       );
       assert(
-        header.after === 900 && header.inline === "",
-        `the real header was left at ${header.after}px with style "${header.inline}"`,
+        header.after === 900 && header.inlineAfter === header.inline,
+        `the real header was left at ${header.after}px with style "${header.inlineAfter}", not "${header.inline}"`,
       );
     },
   },

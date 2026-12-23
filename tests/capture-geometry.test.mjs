@@ -256,6 +256,67 @@ describe("pinFixedDescendants", () => {
     }
   });
 
+  test("a pinned element still keeps its negative layers above the page", () => {
+    // Fixed and sticky always form a stacking context. Without one, a header's
+    // `::before { z-index: -1 }` background is copied behind the page's own.
+    for (const position of ["sticky", "fixed"]) {
+      const element = stickyBox(document.body, { stuck: 0, natural: 0 });
+      element.style.position = position;
+      element.style.zIndex = "auto";
+      const layered = stickyBox(document.body, { stuck: 0, natural: 0 });
+      layered.style.position = position;
+      layered.style.zIndex = "5";
+
+      const release = pinFixedDescendants(document.body);
+      expect(element.style.zIndex).toBe("0");
+      expect(layered.style.zIndex).toBe("5");
+
+      release();
+      expect(element.style.zIndex).toBe("auto");
+      expect(element.style.getPropertyPriority("z-index")).toBe("");
+      expect(layered.style.zIndex).toBe("5");
+    }
+  });
+
+  /**
+   * happy-dom stores a shorthand whole. A browser stores its longhands, so
+   * writing or removing one of them breaks up `inset: var(--i)` for good.
+   */
+  function splitShorthands(style) {
+    const shorthands = { "transition-property": "transition" };
+    for (const side of ["left", "top", "right", "bottom"]) shorthands[side] = "inset";
+    const remove = style.removeProperty.bind(style);
+    for (const method of ["setProperty", "removeProperty"]) {
+      const original = style[method].bind(style);
+      style[method] = (name, ...rest) => {
+        if (shorthands[name]) remove(shorthands[name]);
+        return original(name, ...rest);
+      };
+    }
+  }
+
+  test("inline shorthands that use a variable are put back whole", () => {
+    // Their longhands read as empty, so saving those alone would lose them.
+    for (const position of ["sticky", "fixed"]) {
+      const element = stickyBox(document.body, { stuck: 0, natural: -780 });
+      element.style.position = position;
+      element.style.setProperty("inset", "var(--i)", "important");
+      element.style.setProperty("transition", "var(--t)");
+      splitShorthands(element.style);
+
+      const release = pinFixedDescendants(document.body);
+      expect(element.style.getPropertyValue("inset")).toBe("");
+      expect(element.style.getPropertyValue("transition")).toBe("");
+
+      release();
+      expect(element.style.getPropertyValue("inset")).toBe("var(--i)");
+      expect(element.style.getPropertyPriority("inset")).toBe("important");
+      expect(element.style.getPropertyValue("transition")).toBe("var(--t)");
+      expect(element.style.getPropertyPriority("transition")).toBe("");
+      expect(element.style.position).toBe(position);
+    }
+  });
+
   test("a sticky element inside its own scroller is left to the browser", () => {
     // The copy starts every inner scroller at the top, where sticky already
     // resolves correctly; the on-screen offset belongs to a scrolled list.
