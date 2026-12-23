@@ -13,27 +13,33 @@ import { pathToFileURL } from "node:url";
 const RETRY_MS = 15_000;
 const TIMEOUT_MS = 10 * 60_000;
 
-function npmPack(version) {
-  const result = spawnSync("npm", ["pack", `ragelayer@${version}`, "--ignore-scripts"], {
+/** Run one download attempt, killing npm if it is still going after `timeoutMs`. */
+export function npmPack(version, timeoutMs, spawn = spawnSync) {
+  const result = spawn("npm", ["pack", `ragelayer@${version}`, "--ignore-scripts"], {
     stdio: "inherit",
+    timeout: timeoutMs,
+    killSignal: "SIGKILL",
   });
-  if (result.error) throw result.error;
+  if (result.error && result.error.code !== "ETIMEDOUT") throw result.error;
   return result.status === 0;
 }
 
-/** `pack` returns whether the download succeeded; it, `sleep` and `now` are injectable for tests. */
+/**
+ * `pack` gets the version and the time left, and returns whether the download
+ * succeeded; it, `sleep` and `now` are injectable for tests.
+ */
 export async function downloadPublished(
   version,
   { pack = npmPack, sleep = delay, now = Date.now } = {},
 ) {
-  const startedAt = now();
-  while (!(await pack(version))) {
-    if (now() - startedAt >= TIMEOUT_MS) {
-      throw new Error(`ragelayer@${version} did not become available from the registry in time`);
-    }
+  const deadline = now() + TIMEOUT_MS;
+  for (let remaining = TIMEOUT_MS; remaining > 0; remaining = deadline - now()) {
+    if (await pack(version, remaining)) return;
+    if (now() >= deadline) break;
     console.log(`ragelayer@${version} is not available yet; retrying in ${RETRY_MS / 1000}s`);
     await sleep(RETRY_MS);
   }
+  throw new Error(`ragelayer@${version} did not become available from the registry in time`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
