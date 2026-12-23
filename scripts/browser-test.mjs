@@ -844,9 +844,7 @@ const checks = [
           'header::before{content:"";position:absolute;inset:0;z-index:-1;background:#f00}' +
           '</style></head><body><div style="height:120px"></div>' +
           '<header style="inset:var(--inset);transition:var(--slide)"></header>' +
-          // Overriding one longhand leaves the others set but unreadable.
-          '<aside style="position:sticky;inset:var(--inset);top:0;width:40px;height:40px;' +
-          'background:#0f0;transition:var(--slide);transition-delay:0.1s"></aside>' +
+          '<aside style="width:40px;height:40px"></aside>' +
           '<div style="height:1000px"></div>' +
           // Sticks to a scroller in the shadow root, which the copy starts at 0.
           '<my-panel style="display:block"><template shadowrootmode="open">' +
@@ -868,8 +866,9 @@ const checks = [
           const readInline = () => ['position', 'inset', 'z-index', 'transition'].map((name) =>
             [name, header.style.getPropertyValue(name), header.style.getPropertyPriority(name)].join(' ')).join(';');
           const inline = readInline();
+          // Overriding one longhand leaves the others set but unreadable.
           const aside = doc.querySelector('aside');
-          const mixed = aside.getAttribute('style');
+          Object.assign(aside.style, { position: 'sticky', inset: 'var(--inset)', left: '0px' });
           const script = doc.createElement('script');
           script.type = 'module';
           script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
@@ -881,8 +880,8 @@ const checks = [
             await new Promise((resolve) => setTimeout(resolve, 50));
           }
           const { contentLayer } = view.engine;
-          const pixel = (y, x = 400) => [...contentLayer.ctx.getImageData(
-            Math.round(x * contentLayer.dpr), Math.round(y * contentLayer.dpr), 1, 1).data].join();
+          const pixel = (y) => [...contentLayer.ctx.getImageData(
+            Math.round(400 * contentLayer.dpr), Math.round(y * contentLayer.dpr), 1, 1).data].join();
           const result = {
             real,
             stuck: pixel(real + 20),
@@ -892,10 +891,9 @@ const checks = [
             after: header.getBoundingClientRect().top + view.scrollY,
             inline,
             inlineAfter: readInline(),
-            aside: pixel(real + 20, 20),
-            mixed,
-            mixedAfter: aside.getAttribute('style'),
           };
+          doc.documentElement.style.setProperty('--inset', '30px auto auto');
+          result.aside = aside.getBoundingClientRect().top;
           view.engine.dispose();
           return result;
         } finally {
@@ -920,8 +918,8 @@ const checks = [
         `the real header was left at ${header.after}px with style "${header.inlineAfter}", not "${header.inline}"`,
       );
       assert(
-        header.aside === "0,255,0,255" && header.mixedAfter === header.mixed,
-        `the copy has rgba(${header.aside}) where the box is, left with style "${header.mixedAfter}"`,
+        header.aside === 30,
+        `the box is stuck at ${header.aside}px, not at the 30px its variable changed to`,
       );
     },
   },

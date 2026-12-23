@@ -334,78 +334,70 @@ describe("pinFixedDescendants", () => {
   });
 
   describe("a variable shorthand with one of its longhands overridden", () => {
-    const mixed =
-      "position:sticky; inset:var(--i) !important; top:4px !important; transition:var(--t); transition-delay:.1s";
-    const resolved = {
-      left: "10px",
-      right: "20px",
-      bottom: "30px",
-      "transition-property": "color",
-    };
+    const inset = "inset:var(--i) !important; top:4px !important";
+    const transition = "transition:var(--t); transition-delay:.1s";
 
-    function mixedBox() {
+    function mixedBox(style) {
       const element = stickyBox(document.body, { stuck: 0, natural: -780 });
-      element.setAttribute("style", mixed);
+      element.setAttribute("style", style);
       splitShorthands(element.style);
       return element;
     }
 
-    /** happy-dom resolves neither shorthand, so the used values are supplied. */
-    function pin() {
+    test("leaves a sticky element alone, as it could not be put back", () => {
+      // The page may change the variable later, at a breakpoint for example, so
+      // a copy of what it resolves to now is not the same declaration.
+      for (const mixed of [inset, transition]) {
+        for (const scripted of [false, true]) {
+          const element = mixedBox(`position:sticky; ${mixed}`);
+          // A script's write replaces the attribute with generated text.
+          if (scripted) element.setAttribute("style", element.style.cssText);
+          const before = element.getAttribute("style");
+
+          const release = pinFixedDescendants(document.body);
+          expect(element.getAttribute("style")).toBe(before);
+          element.style.setProperty("opacity", "0.5");
+          const written = element.getAttribute("style");
+
+          release();
+          expect(element.getAttribute("style")).toBe(written);
+          element.remove();
+        }
+      }
+    });
+
+    test("leaves a fixed element with the offsets in use and its own transition", () => {
+      // It has to be pinned regardless, or it lands elsewhere in the copy.
+      const element = mixedBox(`position:fixed; ${inset}; ${transition}`);
+      const resolved = { left: "10px", right: "20px", bottom: "30px" };
+      // happy-dom does not resolve the variable, so the used values are supplied.
       const original = globalThis.getComputedStyle;
-      globalThis.getComputedStyle = (element) => {
-        const style = original(element);
+      globalThis.getComputedStyle = (target) => {
+        const style = original(target);
         const read = style.getPropertyValue.bind(style);
         style.getPropertyValue = (name) => resolved[name] ?? read(name);
         return style;
       };
+      let release;
       try {
-        return pinFixedDescendants(document.body);
+        release = pinFixedDescendants(document.body);
       } finally {
         globalThis.getComputedStyle = original;
       }
-    }
-
-    function expectResolved(style) {
-      for (const property in resolved) {
-        expect(style.getPropertyValue(property)).toBe(resolved[property]);
-        const priority = property === "transition-property" ? "" : "important";
-        expect(style.getPropertyPriority(property)).toBe(priority);
-      }
-      expect(style.position).toBe("sticky");
-      expect(style.top).toBe("4px");
-      expect(style.getPropertyValue("transition-delay")).toBe(".1s");
-    }
-
-    test("gets the page's own attribute back", () => {
-      const element = mixedBox();
-
-      const release = pin();
-      expect(element.style.position).toBe("relative");
-      expect(element.style.top).toBe("780px");
-
-      release();
-      expect(element.getAttribute("style")).toBe(mixed);
-    });
-
-    test("keeps what the page writes during the capture", () => {
-      const element = mixedBox();
-
-      const release = pin();
+      expect(element.style.position).toBe("absolute");
+      expect(element.style.getPropertyValue("transition-property")).toBe("");
       element.style.setProperty("opacity", "0.5");
 
       release();
+      for (const property in resolved) {
+        expect(element.style.getPropertyValue(property)).toBe(resolved[property]);
+        expect(element.style.getPropertyPriority(property)).toBe("important");
+      }
+      expect(element.style.position).toBe("fixed");
+      expect(element.style.top).toBe("4px");
+      expect(element.style.cssText).toContain("transition: var(--t)");
+      expect(element.style.getPropertyValue("transition-delay")).toBe(".1s");
       expect(element.style.getPropertyValue("opacity")).toBe("0.5");
-      expectResolved(element.style);
-    });
-
-    test("keeps the values in use when a script wrote the style", () => {
-      // The attribute is then generated, with blanks for the same longhands.
-      const element = mixedBox();
-      element.setAttribute("style", element.style.cssText);
-
-      pin()();
-      expectResolved(element.style);
     });
   });
 

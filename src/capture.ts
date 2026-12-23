@@ -140,10 +140,6 @@ interface Pinned {
   fixed: boolean;
   prev: PinnedDecl[];
   rect: DOMRect;
-  /** The `style` attribute to put back whole, where `prev` can't be exact. */
-  attribute: string | null;
-  /** The inline style once pinned, to notice the page writing to it since. */
-  pinnedCss: string;
 }
 
 /**
@@ -221,22 +217,27 @@ export function pinFixedDescendants(root: HTMLElement): () => void {
     if (!fixed && sticksToCopiedScroller(el, root)) continue;
     // Only the declarations we are about to overwrite are remembered, so a
     // framework that writes its own inline styles mid-capture keeps them.
-    let attribute: string | null = null;
-    const prev = [...PIN_PROPS, ...(fixed ? PIN_SIZE_PROPS : [])].map((p): PinnedDecl => {
+    const set = Array.from(el.style);
+    const prev: PinnedDecl[] = [];
+    let exact = true;
+    for (const p of [...PIN_PROPS, ...(fixed ? PIN_SIZE_PROPS : [])]) {
       const savedAs = el.style.getPropertyValue(p) ? p : (PIN_SHORTHANDS[p] ?? p);
       const value = el.style.getPropertyValue(savedAs);
-      if (!value && Array.from(el.style).includes(p)) {
-        // `inset: var(--i); top: 0` sets `left` too, but it reads empty under
-        // both names. Only the attribute still has it, and not once a script
-        // wrote the style: the text is then generated, with blanks as well.
-        // What the variable resolved to is the closest there is in that case.
-        const text = el.getAttribute("style");
-        if (text !== el.style.cssText) attribute = text;
-        return [p, p, computed.getPropertyValue(p), el.style.getPropertyPriority(p)];
+      if (value || !set.includes(p)) {
+        prev.push([p, savedAs, value, el.style.getPropertyPriority(savedAs)]);
+        continue;
       }
-      return [p, savedAs, value, el.style.getPropertyPriority(savedAs)];
-    });
-    pinned.push({ el, fixed, prev, rect: el.getBoundingClientRect(), attribute, pinnedCss: "" });
+      // `inset: var(--i); top: 0` sets `left` too, but it reads empty under both
+      // names, and overwriting it would lose the variable for good. A fixed
+      // element has to move all the same: what the variable resolved to is the
+      // closest there is to put back, and its transition stays as it is.
+      exact = false;
+      if (p === "transition-property") continue;
+      prev.push([p, p, computed.getPropertyValue(p), el.style.getPropertyPriority(p)]);
+    }
+    // Better a sticky element out of place in the copy than a changed page.
+    if (!fixed && !exact) continue;
+    pinned.push({ el, fixed, prev, rect: el.getBoundingClientRect() });
   }
   if (pinned.length === 0) return () => {};
 
@@ -244,11 +245,13 @@ export function pinFixedDescendants(root: HTMLElement): () => void {
   // border-box size — `right`/`bottom` anchoring is about to be dropped, and
   // without an explicit size an `inset: 0` backdrop would shrink to fit. Sticky
   // goes to its natural place in the flow, which sizes it as before.
-  for (const { el, fixed } of pinned) {
+  for (const { el, fixed, prev } of pinned) {
     const width = el.offsetWidth;
     const height = el.offsetHeight;
     // A `transition: all` header would be copied at the start of its slide.
-    el.style.setProperty("transition-property", "none", "important");
+    if (prev.some(([p]) => p === "transition-property")) {
+      el.style.setProperty("transition-property", "none", "important");
+    }
     el.style.setProperty("position", fixed ? "absolute" : "relative", "important");
     el.style.setProperty("left", "0px", "important");
     el.style.setProperty("top", "0px", "important");
@@ -265,21 +268,14 @@ export function pinFixedDescendants(root: HTMLElement): () => void {
   }
   // Pass 2: correct by however far that moved it. In document order, so a pin
   // inside another one is measured after its ancestor is back in place.
-  for (const pin of pinned) {
-    const { el, rect } = pin;
+  for (const { el, rect } of pinned) {
     const now = el.getBoundingClientRect();
     el.style.setProperty("left", `${rect.left - now.left}px`, "important");
     el.style.setProperty("top", `${rect.top - now.top}px`, "important");
-    pin.pinnedCss = el.style.cssText;
   }
 
   const putBack = (transitions: boolean) => {
-    for (const { el, prev, attribute } of pinned) {
-      if (attribute !== null) {
-        el.setAttribute("style", attribute);
-        if (!transitions) el.style.setProperty("transition-property", "none", "important");
-        continue;
-      }
+    for (const { el, prev } of pinned) {
       for (const [prop, savedAs, value, priority] of prev) {
         if ((prop === "transition-property") !== transitions) continue;
         el.style.removeProperty(prop);
@@ -288,9 +284,6 @@ export function pinFixedDescendants(root: HTMLElement): () => void {
     }
   };
   return () => {
-    for (const pin of pinned) {
-      if (pin.el.style.cssText !== pin.pinnedCss) pin.attribute = null;
-    }
     putBack(false);
     // Settle the layout first, or the real elements would slide back into place.
     root.getBoundingClientRect();
