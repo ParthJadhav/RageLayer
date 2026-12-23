@@ -201,6 +201,90 @@ describe("pinFixedDescendants", () => {
     expect(nav.style.position).toBe("fixed");
   });
 
+  /**
+   * A sticky box as a browser lays it out: held at `stuck` while sticky, and at
+   * its natural place plus its own offsets once it is relative.
+   */
+  function stickyBox(parent, { stuck, natural }) {
+    const element = document.createElement("header");
+    element.style.position = "sticky";
+    parent.appendChild(element);
+    stubRect(element, { x: 0, y: stuck, width: 1000, height: 40 });
+    element.getBoundingClientRect = () => {
+      const { position, left, top } = element.style;
+      const relative = position === "relative";
+      return new DOMRect(
+        relative ? Number.parseFloat(left) : 0,
+        relative ? natural + Number.parseFloat(top) : stuck,
+        1000,
+        40,
+      );
+    };
+    return element;
+  }
+
+  test("a stuck header keeps its place on screen and its space in the layout", () => {
+    const root = document.createElement("main");
+    document.body.appendChild(root);
+    // 120px down the document, on a page scrolled by 900px.
+    const header = stickyBox(root, { stuck: 0, natural: -780 });
+    header.style.setProperty("top", "0px", "important");
+    header.style.setProperty("width", "50%");
+    header.style.setProperty("transition-property", "all");
+
+    const release = pinFixedDescendants(root);
+
+    expect(header.style.position).toBe("relative");
+    expect(header.style.top).toBe("780px");
+    expect(header.style.left).toBe("0px");
+    expect(header.style.width).toBe("50%");
+    expect(header.style.height).toBe("");
+    // Otherwise the copy is taken at the start of a slide to the new offset.
+    expect(header.style.getPropertyValue("transition-property")).toBe("none");
+    expect(header.getBoundingClientRect().top).toBe(0);
+
+    release();
+
+    expect(header.style.position).toBe("sticky");
+    expect(header.style.top).toBe("0px");
+    expect(header.style.getPropertyPriority("top")).toBe("important");
+    expect(header.style.getPropertyPriority("position")).toBe("");
+    expect(header.style.width).toBe("50%");
+    expect(header.style.getPropertyValue("transition-property")).toBe("all");
+    for (const property of ["left", "right", "bottom"]) {
+      expect(header.style.getPropertyValue(property)).toBe("");
+    }
+  });
+
+  test("a sticky element inside its own scroller is left to the browser", () => {
+    // The copy starts every inner scroller at the top, where sticky already
+    // resolves correctly; the on-screen offset belongs to a scrolled list.
+    const scroller = document.createElement("div");
+    scroller.style.overflow = "auto";
+    document.body.appendChild(scroller);
+    const heading = stickyBox(scroller, { stuck: 200, natural: -100 });
+
+    pinFixedDescendants(document.body);
+
+    expect(heading.style.position).toBe("sticky");
+    expect(heading.style.top).toBe("");
+  });
+
+  test("the body's own overflow only counts when the body is what scrolls", () => {
+    // `overflow` on <body> alone scrolls the page. With one on <html> too, the
+    // body is a scroller of its own, and the copy starts it at the top.
+    document.body.style.overflow = "auto";
+    const header = stickyBox(document.body, { stuck: 0, natural: -780 });
+
+    const release = pinFixedDescendants(document.body);
+    expect(header.style.top).toBe("780px");
+    release();
+
+    document.documentElement.style.overflow = "hidden";
+    pinFixedDescendants(document.body);
+    expect(header.style.position).toBe("sticky");
+  });
+
   test("a page with nothing fixed is left alone", () => {
     const root = document.createElement("main");
     root.innerHTML = "<p>text</p>";

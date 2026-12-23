@@ -24,8 +24,9 @@
  *    document-sized box with no viewport of its own, so viewport-anchored
  *    elements resolve against *that* box instead: a fixed nav is baked at the
  *    top of the document rather than at the top of the screen, and
- *    `bottom`/`right`-anchored chrome is baked far below the fold.
- *    `pinFixedDescendants` re-anchors them first.
+ *    `bottom`/`right`-anchored chrome is baked far below the fold. It has no
+ *    scroll position either, so a stuck `position: sticky` header falls back
+ *    to its natural place. `pinFixedDescendants` re-anchors both first.
  */
 
 /** Marker attribute: nodes carrying it are excluded from the page capture. */
@@ -115,11 +116,30 @@ export function defaultCaptureFilter(node: Node): boolean {
  * wipe longhands the page set inline itself. Margins need no override at all:
  * whatever they shift the box by is absorbed by the re-measure in pass 2.
  */
-const PIN_PROPS = ["position", "left", "top", "right", "bottom", "box-sizing", "width", "height"];
+const PIN_PROPS = ["position", "left", "top", "right", "bottom", "transition-property"];
+
+/** Overwritten on fixed elements only: a sticky one keeps its size in the flow. */
+const PIN_SIZE_PROPS = ["box-sizing", "width", "height"];
 
 /**
- * Re-anchor every `position: fixed` descendant of `root` to the document, so a
- * rasterizer that has no viewport puts it where the user currently sees it.
+ * Whether a sticky element sticks to a scroller that is part of the copy rather
+ * than to the page. The copy starts such a scroller at the top, where sticky
+ * already resolves correctly.
+ */
+function sticksToCopiedScroller(el: HTMLElement, root: HTMLElement): boolean {
+  const { body, documentElement } = el.ownerDocument;
+  for (let box = el.parentElement; box; box = box === root ? null : box.parentElement) {
+    // `overflow` on <body> scrolls the page itself, unless <html> sets one too.
+    if (box === body && getComputedStyle(documentElement).overflow === "visible") continue;
+    if (/auto|scroll|hidden/.test(getComputedStyle(box).overflow)) return true;
+  }
+  return false;
+}
+
+/**
+ * Re-anchor every `position: fixed` or stuck `position: sticky` descendant of
+ * `root` to the document, so a rasterizer that has no viewport and no scroll
+ * position puts it where the user currently sees it.
  *
  * html-to-image rasterizes into a foreignObject the size of the whole document,
  * and a fixed box resolves against *that* rather than against the viewport. So a
@@ -142,63 +162,79 @@ const PIN_PROPS = ["position", "left", "top", "right", "bottom", "box-sizing", "
  * did while pinned — the live page is visually untouched — while the raster
  * finally sees it at the right document offset.
  *
- * Returns a restore function; call it as soon as the raster (or the clone) is
- * taken. Two things are deliberately out of scope:
+ * Sticky elements get the same treatment with `relative` instead of `absolute`:
+ * unlike fixed they are *in-flow*, and taking them out of it would collapse the
+ * layout around them.
  *
- * - `position: sticky`, which unlike fixed is *in-flow* — taking it out of flow
- *   would collapse the layout around it.
- * - Pseudo-elements. A `::before { position: fixed }` full-page grain or
- *   vignette can't be measured or styled per-element, so it still rasterizes
- *   against the whole document.
+ * Returns a restore function; call it as soon as the raster (or the clone) is
+ * taken. Pseudo-elements are deliberately out of scope: a
+ * `::before { position: fixed }` full-page grain or vignette can't be measured
+ * or styled per-element, so it still rasterizes against the whole document.
  */
 type PinnedDecl = [property: string, value: string, priority: string];
 
 export function pinFixedDescendants(root: HTMLElement): () => void {
-  const pinned: { el: HTMLElement; prev: PinnedDecl[]; rect: DOMRect }[] = [];
+  const pinned: { el: HTMLElement; fixed: boolean; prev: PinnedDecl[]; rect: DOMRect }[] = [];
   for (const el of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
-    if (getComputedStyle(el).position !== "fixed") continue;
+    const { position } = getComputedStyle(el);
+    const fixed = position === "fixed";
+    if (!fixed && position !== "sticky") continue;
     // Our own overlay and toolbar are fixed too, and are excluded from the
     // capture anyway — moving them would only make them jump on screen.
     if (el.closest(`[${RAGELAYER_IGNORE_ATTR}]`)) continue;
     // Zero-size boxes (display:none subtrees, empty portals) contribute nothing.
     if (!el.offsetWidth && !el.offsetHeight) continue;
+    if (!fixed && sticksToCopiedScroller(el, root)) continue;
     // Only the declarations we are about to overwrite are remembered, so a
     // framework that writes its own inline styles mid-capture keeps them.
-    const prev = PIN_PROPS.map(
+    const prev = [...PIN_PROPS, ...(fixed ? PIN_SIZE_PROPS : [])].map(
       (p) => [p, el.style.getPropertyValue(p), el.style.getPropertyPriority(p)] as PinnedDecl,
-    ).filter(([, value]) => value !== "");
-    pinned.push({ el, prev, rect: el.getBoundingClientRect() });
+    );
+    pinned.push({ el, fixed, prev, rect: el.getBoundingClientRect() });
   }
   if (pinned.length === 0) return () => {};
 
   // Pass 1: go absolute at the containing block's origin, keeping the used
   // border-box size — `right`/`bottom` anchoring is about to be dropped, and
-  // without an explicit size an `inset: 0` backdrop would shrink to fit.
-  for (const { el } of pinned) {
+  // without an explicit size an `inset: 0` backdrop would shrink to fit. Sticky
+  // goes to its natural place in the flow, which sizes it as before.
+  for (const { el, fixed } of pinned) {
     const width = el.offsetWidth;
     const height = el.offsetHeight;
-    el.style.setProperty("position", "absolute", "important");
+    // A `transition: all` header would be copied at the start of its slide.
+    el.style.setProperty("transition-property", "none", "important");
+    el.style.setProperty("position", fixed ? "absolute" : "relative", "important");
     el.style.setProperty("left", "0px", "important");
     el.style.setProperty("top", "0px", "important");
     el.style.setProperty("right", "auto", "important");
     el.style.setProperty("bottom", "auto", "important");
+    if (!fixed) continue;
     el.style.setProperty("box-sizing", "border-box", "important");
     el.style.setProperty("width", `${width}px`, "important");
     el.style.setProperty("height", `${height}px`, "important");
   }
-  // Pass 2: correct by however far that moved it. Split from pass 1 so the
-  // whole batch costs one forced layout rather than one per element.
+  // Pass 2: correct by however far that moved it. In document order, so a pin
+  // inside another one is measured after its ancestor is back in place.
   for (const { el, rect } of pinned) {
     const now = el.getBoundingClientRect();
     el.style.setProperty("left", `${rect.left - now.left}px`, "important");
     el.style.setProperty("top", `${rect.top - now.top}px`, "important");
   }
 
-  return () => {
+  const putBack = (transitions: boolean) => {
     for (const { el, prev } of pinned) {
-      for (const prop of PIN_PROPS) el.style.removeProperty(prop);
-      for (const [prop, value, priority] of prev) el.style.setProperty(prop, value, priority);
+      for (const [prop, value, priority] of prev) {
+        if ((prop === "transition-property") !== transitions) continue;
+        el.style.removeProperty(prop);
+        if (value) el.style.setProperty(prop, value, priority);
+      }
     }
+  };
+  return () => {
+    putBack(false);
+    // Settle the layout first, or the real elements would slide back into place.
+    root.getBoundingClientRect();
+    putBack(true);
   };
 }
 

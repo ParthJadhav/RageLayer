@@ -832,6 +832,67 @@ const checks = [
     },
   },
   {
+    name: "a stuck header is captured where it is on screen",
+    async run(run) {
+      const header = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;inset:0;width:800px;height:600px';
+        frame.srcdoc = '<!doctype html><html><head><style>' +
+          'body{margin:0;background:#fff}' +
+          'header{position:sticky;top:0;height:40px;background:#f00;transition:all 1s}' +
+          '</style></head><body><div style="height:120px"></div><header></header>' +
+          '<div style="height:3000px"></div></body></html>';
+        document.documentElement.append(frame);
+        try {
+          await new Promise((resolve) => (frame.onload = resolve));
+          const view = frame.contentWindow;
+          const doc = frame.contentDocument;
+          const header = doc.querySelector('header');
+          view.scrollTo(0, 900);
+          const real = header.getBoundingClientRect().top + view.scrollY;
+          const script = doc.createElement('script');
+          script.type = 'module';
+          script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
+            "window.engine = mountRageLayer({ initialTool: null, captureMode: 'snapshot' });" +
+            "await engine.whenReady(); window.done = true;";
+          doc.head.append(script);
+          const deadline = performance.now() + 30000;
+          while (!view.done && performance.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          const { contentLayer } = view.engine;
+          const pixel = (y) => [...contentLayer.ctx.getImageData(
+            Math.round(400 * contentLayer.dpr), Math.round(y * contentLayer.dpr), 1, 1).data].join();
+          const result = {
+            real,
+            stuck: pixel(real + 20),
+            below: pixel(real + 60),
+            natural: pixel(140),
+            after: header.getBoundingClientRect().top + view.scrollY,
+            inline: header.getAttribute('style') ?? '',
+          };
+          view.engine.dispose();
+          return result;
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      assert(header.real === 900, `the header was at ${header.real}px, not stuck at 900px`);
+      assert(
+        header.stuck === "255,0,0,255",
+        `the copy has rgba(${header.stuck}) where the header is on screen`,
+      );
+      assert(
+        header.below === "255,255,255,255" && header.natural === "255,255,255,255",
+        `the header was also drawn elsewhere: rgba(${header.below}), rgba(${header.natural})`,
+      );
+      assert(
+        header.after === 900 && header.inline === "",
+        `the real header was left at ${header.after}px with style "${header.inline}"`,
+      );
+    },
+  },
+  {
     name: "a page without a background keeps the browser's own page colour",
     async run(run) {
       const pages = await run(`(async () => {
