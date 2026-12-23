@@ -331,6 +331,37 @@ describe("pinFixedDescendants", () => {
     expect(heading.style.top).toBe("");
   });
 
+  test("a scroller around the slot of a web component counts as well", () => {
+    // The element's parent is the component; the scroller is in its shadow
+    // root, which the copy includes. Here the slot is passed on to a second
+    // component, with one scroller inside that one and one around it.
+    const panel = document.createElement("my-panel");
+    panel.attachShadow({ mode: "open" }).innerHTML =
+      "<div><my-list><section><slot></slot></section></my-list></div>";
+    const list = panel.shadowRoot.querySelector("my-list");
+    list.attachShadow({ mode: "open" }).innerHTML = "<div><slot></slot></div>";
+    document.body.appendChild(panel);
+    const heading = stickyBox(panel, { stuck: 200, natural: -100 });
+    // happy-dom assigns nodes to slots but has no `assignedSlot`.
+    heading.assignedSlot = list.querySelector("slot");
+    list.querySelector("section").assignedSlot = list.shadowRoot.querySelector("slot");
+
+    // With no scroller in there it is stuck to the page like any other.
+    const release = pinFixedDescendants(document.body);
+    expect(heading.style.top).toBe("300px");
+    release();
+
+    for (const { shadowRoot } of [panel, list]) {
+      const scroller = shadowRoot.querySelector("div");
+      scroller.style.overflow = "auto";
+      const release = pinFixedDescendants(document.body);
+      expect(heading.style.position).toBe("sticky");
+      expect(heading.style.top).toBe("");
+      release();
+      scroller.style.overflow = "";
+    }
+  });
+
   test("the body's own overflow only counts when the body is what scrolls", () => {
     // `overflow` on <body> alone scrolls the page. With one on <html> too, the
     // body is a scroller of its own, and the copy starts it at the top.

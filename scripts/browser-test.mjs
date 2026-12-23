@@ -844,14 +844,22 @@ const checks = [
           'header::before{content:"";position:absolute;inset:0;z-index:-1;background:#f00}' +
           '</style></head><body><div style="height:120px"></div>' +
           '<header style="inset:var(--inset);transition:var(--slide)"></header>' +
-          '<div style="height:3000px"></div></body></html>';
+          '<div style="height:1000px"></div>' +
+          // Sticks to a scroller in the shadow root, which the copy starts at 0.
+          '<my-panel style="display:block"><template shadowrootmode="open">' +
+          '<div style="height:200px;overflow:auto"><slot></slot></div></template>' +
+          '<nav style="position:sticky;top:0;height:40px;background:#00f"></nav>' +
+          '<div style="height:1000px"></div></my-panel>' +
+          '<div style="height:2000px"></div></body></html>';
         document.documentElement.append(frame);
         try {
           await new Promise((resolve) => (frame.onload = resolve));
           const view = frame.contentWindow;
           const doc = frame.contentDocument;
           const header = doc.querySelector('header');
+          doc.querySelector('my-panel').shadowRoot.querySelector('div').scrollTop = 100;
           view.scrollTo(0, 900);
+          const slotted = doc.querySelector('nav').getBoundingClientRect().top + view.scrollY;
           const real = header.getBoundingClientRect().top + view.scrollY;
           const inline = header.style.cssText;
           const script = doc.createElement('script');
@@ -872,6 +880,7 @@ const checks = [
             stuck: pixel(real + 20),
             below: pixel(real + 60),
             natural: pixel(140),
+            slotted: pixel(slotted + 20),
             after: header.getBoundingClientRect().top + view.scrollY,
             inline,
             inlineAfter: header.style.cssText,
@@ -890,6 +899,10 @@ const checks = [
       assert(
         header.below === "255,255,255,255" && header.natural === "255,255,255,255",
         `the header was also drawn elsewhere: rgba(${header.below}), rgba(${header.natural})`,
+      );
+      assert(
+        header.slotted === "0,0,255,255",
+        `the copy has rgba(${header.slotted}) where the panel's own header is on screen`,
       );
       assert(
         header.after === 900 && header.inlineAfter === header.inline,

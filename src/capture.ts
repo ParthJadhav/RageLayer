@@ -134,13 +134,23 @@ const PIN_SHORTHANDS: Record<string, string> = {
 const PIN_SIZE_PROPS = ["box-sizing", "width", "height"];
 
 /**
+ * The parent an element is laid out in, which is also where the copy puts it:
+ * slotted content sits in its slot, inside the web component's shadow root.
+ */
+function layoutParent(el: Element): Element | null {
+  return (
+    el.assignedSlot ?? el.parentElement ?? (el.getRootNode() as Partial<ShadowRoot>).host ?? null
+  );
+}
+
+/**
  * Whether a sticky element sticks to a scroller that is part of the copy rather
  * than to the page. The copy starts such a scroller at the top, where sticky
  * already resolves correctly.
  */
 function sticksToCopiedScroller(el: HTMLElement, root: HTMLElement): boolean {
   const { body, documentElement } = el.ownerDocument;
-  for (let box = el.parentElement; box; box = box === root ? null : box.parentElement) {
+  for (let box = layoutParent(el); box; box = box === root ? null : layoutParent(box)) {
     // `overflow` on <body> scrolls the page itself, unless <html> sets one too.
     if (box === body && getComputedStyle(documentElement).overflow === "visible") continue;
     if (/auto|scroll|hidden/.test(getComputedStyle(box).overflow)) return true;
