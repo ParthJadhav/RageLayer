@@ -844,6 +844,9 @@ const checks = [
           'header::before{content:"";position:absolute;inset:0;z-index:-1;background:#f00}' +
           '</style></head><body><div style="height:120px"></div>' +
           '<header style="inset:var(--inset);transition:var(--slide)"></header>' +
+          // Overriding one longhand leaves the others set but unreadable.
+          '<aside style="position:sticky;inset:var(--inset);top:0;width:40px;height:40px;' +
+          'background:#0f0;transition:var(--slide);transition-delay:0.1s"></aside>' +
           '<div style="height:1000px"></div>' +
           // Sticks to a scroller in the shadow root, which the copy starts at 0.
           '<my-panel style="display:block"><template shadowrootmode="open">' +
@@ -861,7 +864,12 @@ const checks = [
           view.scrollTo(0, 900);
           const slotted = doc.querySelector('nav').getBoundingClientRect().top + view.scrollY;
           const real = header.getBoundingClientRect().top + view.scrollY;
-          const inline = header.style.cssText;
+          // By value: putting a declaration back can move it within the text.
+          const readInline = () => ['position', 'inset', 'z-index', 'transition'].map((name) =>
+            [name, header.style.getPropertyValue(name), header.style.getPropertyPriority(name)].join(' ')).join(';');
+          const inline = readInline();
+          const aside = doc.querySelector('aside');
+          const mixed = aside.getAttribute('style');
           const script = doc.createElement('script');
           script.type = 'module';
           script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
@@ -873,8 +881,8 @@ const checks = [
             await new Promise((resolve) => setTimeout(resolve, 50));
           }
           const { contentLayer } = view.engine;
-          const pixel = (y) => [...contentLayer.ctx.getImageData(
-            Math.round(400 * contentLayer.dpr), Math.round(y * contentLayer.dpr), 1, 1).data].join();
+          const pixel = (y, x = 400) => [...contentLayer.ctx.getImageData(
+            Math.round(x * contentLayer.dpr), Math.round(y * contentLayer.dpr), 1, 1).data].join();
           const result = {
             real,
             stuck: pixel(real + 20),
@@ -883,7 +891,10 @@ const checks = [
             slotted: pixel(slotted + 20),
             after: header.getBoundingClientRect().top + view.scrollY,
             inline,
-            inlineAfter: header.style.cssText,
+            inlineAfter: readInline(),
+            aside: pixel(real + 20, 20),
+            mixed,
+            mixedAfter: aside.getAttribute('style'),
           };
           view.engine.dispose();
           return result;
@@ -907,6 +918,10 @@ const checks = [
       assert(
         header.after === 900 && header.inlineAfter === header.inline,
         `the real header was left at ${header.after}px with style "${header.inlineAfter}", not "${header.inline}"`,
+      );
+      assert(
+        header.aside === "0,255,0,255" && header.mixedAfter === header.mixed,
+        `the copy has rgba(${header.aside}) where the box is, left with style "${header.mixedAfter}"`,
       );
     },
   },

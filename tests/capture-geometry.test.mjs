@@ -280,16 +280,32 @@ describe("pinFixedDescendants", () => {
 
   /**
    * happy-dom stores a shorthand whole. A browser stores its longhands, so
-   * writing or removing one of them breaks up `inset: var(--i)` for good.
+   * writing or removing one of them breaks up `inset: var(--i)` for good. When
+   * the page has overridden one itself, the rest are still listed with their
+   * priority, but read empty under both names.
    */
   function splitShorthands(style) {
-    const shorthands = { "transition-property": "transition" };
-    for (const side of ["left", "top", "right", "bottom"]) shorthands[side] = "inset";
+    const longhands = {
+      inset: ["top", "right", "bottom", "left"],
+      transition: ["transition-property", "transition-duration", "transition-delay"],
+    };
+    const list = () => Array.prototype.slice.call(style);
+    const read = style.getPropertyValue.bind(style);
+    const priority = style.getPropertyPriority.bind(style);
     const remove = style.removeProperty.bind(style);
+    style[Symbol.iterator] = () =>
+      new Set(list().flatMap((name) => longhands[name] ?? name)).values();
+    style.getPropertyValue = (name) =>
+      longhands[name]?.some((longhand) => read(longhand)) ? "" : read(name);
+    style.getPropertyPriority = (name) =>
+      priority(name) ||
+      priority(Object.keys(longhands).find((key) => longhands[key].includes(name)) ?? name);
     for (const method of ["setProperty", "removeProperty"]) {
       const original = style[method].bind(style);
       style[method] = (name, ...rest) => {
-        if (shorthands[name]) remove(shorthands[name]);
+        for (const shorthand in longhands) {
+          if (longhands[shorthand].includes(name)) remove(shorthand);
+        }
         return original(name, ...rest);
       };
     }
@@ -315,6 +331,82 @@ describe("pinFixedDescendants", () => {
       expect(element.style.getPropertyPriority("transition")).toBe("");
       expect(element.style.position).toBe(position);
     }
+  });
+
+  describe("a variable shorthand with one of its longhands overridden", () => {
+    const mixed =
+      "position:sticky; inset:var(--i) !important; top:4px !important; transition:var(--t); transition-delay:.1s";
+    const resolved = {
+      left: "10px",
+      right: "20px",
+      bottom: "30px",
+      "transition-property": "color",
+    };
+
+    function mixedBox() {
+      const element = stickyBox(document.body, { stuck: 0, natural: -780 });
+      element.setAttribute("style", mixed);
+      splitShorthands(element.style);
+      return element;
+    }
+
+    /** happy-dom resolves neither shorthand, so the used values are supplied. */
+    function pin() {
+      const original = globalThis.getComputedStyle;
+      globalThis.getComputedStyle = (element) => {
+        const style = original(element);
+        const read = style.getPropertyValue.bind(style);
+        style.getPropertyValue = (name) => resolved[name] ?? read(name);
+        return style;
+      };
+      try {
+        return pinFixedDescendants(document.body);
+      } finally {
+        globalThis.getComputedStyle = original;
+      }
+    }
+
+    function expectResolved(style) {
+      for (const property in resolved) {
+        expect(style.getPropertyValue(property)).toBe(resolved[property]);
+        const priority = property === "transition-property" ? "" : "important";
+        expect(style.getPropertyPriority(property)).toBe(priority);
+      }
+      expect(style.position).toBe("sticky");
+      expect(style.top).toBe("4px");
+      expect(style.getPropertyValue("transition-delay")).toBe(".1s");
+    }
+
+    test("gets the page's own attribute back", () => {
+      const element = mixedBox();
+
+      const release = pin();
+      expect(element.style.position).toBe("relative");
+      expect(element.style.top).toBe("780px");
+
+      release();
+      expect(element.getAttribute("style")).toBe(mixed);
+    });
+
+    test("keeps what the page writes during the capture", () => {
+      const element = mixedBox();
+
+      const release = pin();
+      element.style.setProperty("opacity", "0.5");
+
+      release();
+      expect(element.style.getPropertyValue("opacity")).toBe("0.5");
+      expectResolved(element.style);
+    });
+
+    test("keeps the values in use when a script wrote the style", () => {
+      // The attribute is then generated, with blanks for the same longhands.
+      const element = mixedBox();
+      element.setAttribute("style", element.style.cssText);
+
+      pin()();
+      expectResolved(element.style);
+    });
   });
 
   test("a sticky element inside its own scroller is left to the browser", () => {
