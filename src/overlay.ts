@@ -44,6 +44,16 @@ export function paintVoid(ctx: CanvasRenderingContext2D, w: number, h: number) {
   ctx.fillRect(0, 0, w, h);
 }
 
+/**
+ * `clientWidth` is rounded, and in a zoomed window that can be a fraction wider
+ * than the window is: enough for a box of that width to add a scrollbar.
+ */
+function unroundedWidth(clientWidth: number): number {
+  const { width } = document.documentElement.getBoundingClientRect();
+  // Another width altogether when the page gives <html> one of its own.
+  return Math.abs(width - clientWidth) < 1 ? width : clientWidth;
+}
+
 /** The document band the fx canvas currently covers. */
 export interface FxView {
   left: number;
@@ -218,16 +228,44 @@ export class Overlay {
   }
 
   /**
-   * Put the container's corner on the document's. Its `left` and `top` count
-   * from its containing block, which is the body (or `target`) rather than the
+   * Put the container on the document. Its `left`, `top` and `width` count from
+   * its containing block, which is the body (or `target`) rather than the
    * document when that is positioned. The shake moves the inner layers, so it
-   * does not show up in this rect.
+   * does not show up in these rects.
    */
-  private place() {
-    const { style } = this.container;
-    const { left, top } = this.measureWithout(() => this.container.getBoundingClientRect());
-    style.left = `${Number.parseFloat(style.left) - left - window.scrollX}px`;
-    style.top = `${Number.parseFloat(style.top) - top - window.scrollY}px`;
+  private place(documentWidth: number) {
+    const { container } = this;
+    const { style } = container;
+    const { height } = style;
+    const put = (x: number, y: number, width: string) =>
+      Object.assign(style, { left: `${-x}px`, top: `${-y}px`, width });
+    const measure = () => {
+      const { left, top, width } = container.getBoundingClientRect();
+      return { x: left + window.scrollX, y: top + window.scrollY, width };
+    };
+
+    // Collapsed, so that it can't add a scrollbar while it is measured.
+    style.height = "0";
+    put(0, 0, "100%");
+    const block = measure();
+    const full = `${unroundedWidth(documentWidth)}px`;
+    put(block.x, block.y, Math.abs(block.width - documentWidth) < 1 ? "100%" : full);
+
+    // In a block that is turned, flipped or scaled, a distance on screen moves
+    // it somewhere else. Go by where that block was laid out instead, which
+    // browsers report as 0 for the body.
+    const placed = measure();
+    if (Math.abs(placed.x) > 1 || Math.abs(placed.y) > 1) {
+      let x = 0;
+      let y = 0;
+      let box = container.offsetParent as HTMLElement | null;
+      for (; box; box = box.offsetParent as HTMLElement | null) {
+        x += box.offsetLeft;
+        y += box.offsetTop;
+      }
+      put(x, y, x || y ? full : "100%");
+    }
+    style.height = height;
   }
 
   /**
@@ -237,7 +275,7 @@ export class Overlay {
   resize(width: number, height: number, effectsPixelRatio: number): boolean {
     if (width === 0 || height === 0) return false;
     // Even at an unchanged size: the body can move without resizing the document.
-    this.place();
+    this.place(width);
     const dpr = pickPixelRatio(width, height);
     if (width === this.width && height === this.height && dpr === this.dpr) {
       this.resizeFx(effectsPixelRatio);
@@ -259,7 +297,6 @@ export class Overlay {
     this.width = width;
     this.height = height;
     this.dpr = dpr;
-    this.container.style.width = `${width}px`;
     this.container.style.height = `${height}px`;
     this.resizeFx(effectsPixelRatio);
 

@@ -1133,6 +1133,97 @@ const checks = [
     },
   },
   {
+    name: "a zoomed window gets no scrollbar from the overlay",
+    async run(run) {
+      const pages = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        // 1000 screen pixels at 150%: 666.67px, which clientWidth calls 667.
+        frame.style.cssText = 'position:fixed;top:0;left:0;border:0;width:666.6667px;height:400px;zoom:1.5';
+        const pages = {};
+        try {
+          for (const [name, body] of Object.entries({
+            static: 'margin:8px',
+            positioned: 'position:relative;margin:8px',
+            centred: 'position:relative;max-width:500px;margin:0 auto',
+          })) {
+            const loaded = new Promise((resolve) => (frame.onload = resolve));
+            frame.srcdoc = '<!doctype html><style>body{' + body + '}</style><div style="height:300px"></div>';
+            if (!frame.isConnected) document.documentElement.append(frame);
+            await loaded;
+            const root = frame.contentDocument.documentElement;
+            const size = () => [root.clientWidth, root.clientHeight, root.scrollWidth, root.scrollHeight];
+            const page = size();
+            const script = frame.contentDocument.createElement('script');
+            script.type = 'module';
+            script.textContent = "import { RageLayerEngine } from '/dist/index.js';" +
+              "window.engine = new RageLayerEngine({ captureContent: false });";
+            frame.contentDocument.head.append(script);
+            const deadline = performance.now() + 30000;
+            while (!frame.contentWindow.engine && performance.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            const { engine } = frame.contentWindow;
+            const { left, width } = engine.container.getBoundingClientRect();
+            const open = size();
+            frame.contentWindow.scrollTo(100, 0);
+            pages[name] = { page, open, left, width, scrolled: frame.contentWindow.scrollX };
+            engine.dispose();
+          }
+          return pages;
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      for (const [name, { page, open, left, width, scrolled }] of Object.entries(pages)) {
+        const detail = `${name}: ${JSON.stringify({ page, open, left, width, scrolled })}`;
+        assert(open.join() === page.join(), `opening resized the document, ${detail}`);
+        assert(scrolled === 0, `the page now scrolls sideways, ${detail}`);
+        assert(
+          Math.abs(left) < 0.05 && Math.abs(width - 666.6667) < 0.05,
+          `the overlay does not cover the window, ${detail}`,
+        );
+      }
+    },
+  },
+  {
+    name: "the overlay stays over a body that is turned or flipped",
+    async run(run) {
+      const pages = await run(`(async () => {
+        const pages = {};
+        for (const transform of ['rotate(180deg)', 'scaleX(-1)', 'scaleY(-1)']) {
+          const frame = document.createElement('iframe');
+          frame.style.cssText = 'position:fixed;top:0;left:0;border:0;width:800px;height:400px';
+          frame.srcdoc = '<!doctype html><style>body{margin:0;transform:' + transform + '}</style>' +
+            '<div style="height:1000px"></div>';
+          document.documentElement.append(frame);
+          try {
+            await new Promise((resolve) => (frame.onload = resolve));
+            const script = frame.contentDocument.createElement('script');
+            script.type = 'module';
+            script.textContent = "import { RageLayerEngine } from '/dist/index.js';" +
+              "window.engine = new RageLayerEngine({ captureContent: false });";
+            frame.contentDocument.head.append(script);
+            const deadline = performance.now() + 30000;
+            while (!frame.contentWindow.engine && performance.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            const { engine } = frame.contentWindow;
+            for (let i = 0; i < 3; i++) frame.contentWindow.dispatchEvent(new Event('resize'));
+            const { left, top, right, bottom } = engine.container.getBoundingClientRect();
+            pages[transform] = [left, top, right, bottom].map(Math.round);
+            engine.dispose();
+          } finally {
+            frame.remove();
+          }
+        }
+        return pages;
+      })()`);
+      for (const [transform, edges] of Object.entries(pages)) {
+        assert(edges.join() === "0,0,800,1000", `${transform} left the overlay at ${edges}`);
+      }
+    },
+  },
+  {
     name: "disposing puts the real page back and leaves nothing behind",
     async run(run) {
       await run("__dd.engine.dispose()");

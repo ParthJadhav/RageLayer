@@ -846,16 +846,25 @@ describe("layout tracking", () => {
      * Lay the overlay out from the corner of a positioned box at `left`/`top`
      * in the document, the way a browser would. Returned so a test can move it.
      */
-    function positionedBody(left, top) {
-      const block = { left, top };
+    function positionedBody(left, top, width = 800) {
+      const block = { left, top, width };
       Element.prototype.getBoundingClientRect = function () {
         if (this.parentElement !== document.body) return measure.call(this);
+        const { style } = this;
         return {
-          left: block.left + Number.parseFloat(this.style.left) - window.scrollX,
-          top: block.top + Number.parseFloat(this.style.top) - window.scrollY,
+          left: block.left + Number.parseFloat(style.left) - window.scrollX,
+          top: block.top + Number.parseFloat(style.top) - window.scrollY,
+          width:
+            Number.parseFloat(style.width) * (style.width.endsWith("%") ? block.width / 100 : 1),
         };
       };
       return block;
+    }
+
+    /** A window `width` wide, which `clientWidth` rounds. */
+    function setFractionalViewport(width) {
+      setViewport(Math.round(width), 768, 2000);
+      stubRect(document.documentElement, { x: 0, y: 0, width, height: 2000 });
     }
 
     /** Where the overlay's corner is in the document. */
@@ -933,6 +942,81 @@ describe("layout tracking", () => {
         { x: 300, y: 200 },
         { x: 300, y: 700 },
       ]);
+    });
+
+    // A window can be 1000 screen pixels wide at 150%: `clientWidth` says 667,
+    // and an overlay that wide would add a horizontal scrollbar.
+    test("it is exactly as wide as a window that ends between two pixels", () => {
+      positionedBody(8, 8, 650.6875);
+      setFractionalViewport(666.6875);
+      const engine = makeEngine();
+      expect(engine.container.style.width).toBe("666.6875px");
+
+      // One screen pixel wider still rounds to 667.
+      setFractionalViewport(667.3125);
+      window.dispatchEvent(new Event("resize"));
+      expect(engine.container.style.width).toBe("667.3125px");
+    });
+
+    test("a page that narrows <html> itself does not narrow the overlay", () => {
+      positionedBody(112, 8);
+      stubRect(document.documentElement, { x: 112, y: 0, width: 800, height: 2000 });
+
+      expect(makeEngine().container.style.width).toBe("1024px");
+    });
+
+    test("a body as wide as the window leaves the width to the browser", () => {
+      positionedBody(0, 0, 666.6875);
+      setFractionalViewport(666.6875);
+      const engine = makeEngine();
+
+      expect(corner(engine)).toEqual({ x: 0, y: 0 });
+      expect(engine.container.style.width).toBe("100%");
+    });
+
+    test("in a tilted target it counts from where the target is laid out", () => {
+      positionedBody(212, 95);
+      const straight = Element.prototype.getBoundingClientRect;
+      // Moving it left inside the target takes it down the screen.
+      Element.prototype.getBoundingClientRect = function () {
+        const rect = straight.call(this);
+        if (this.parentElement !== document.body) return rect;
+        return { ...rect, top: rect.top - Number.parseFloat(this.style.left) };
+      };
+      Object.defineProperty(HTMLElement.prototype, "offsetParent", {
+        configurable: true,
+        get() {
+          return this.parentElement === document.body
+            ? { offsetLeft: 200, offsetTop: 100, offsetParent: null }
+            : null;
+        },
+      });
+
+      try {
+        const { style } = makeEngine().container;
+        expect([style.left, style.top, style.width]).toEqual(["-200px", "-100px", "1024px"]);
+      } finally {
+        Reflect.deleteProperty(HTMLElement.prototype, "offsetParent");
+      }
+    });
+
+    test("it stays over a body that is turned upside down", () => {
+      setViewport(1000, 768, 2000);
+      Element.prototype.getBoundingClientRect = function () {
+        if (this.parentElement !== document.body) return measure.call(this);
+        const [x, y, w, h] = ["left", "top", "width", "height"].map((side) =>
+          Number.parseFloat(this.style[side]),
+        );
+        const width = this.style.width.endsWith("%") ? w * 10 : w;
+        return { left: 1000 - x - width, top: 2000 - y - h - window.scrollY, width };
+      };
+      const engine = makeEngine();
+
+      for (let i = 0; i < 3; i++) {
+        expect(corner(engine)).toEqual({ x: 0, y: 0 });
+        expect(engine.container.getBoundingClientRect().width).toBe(1000);
+        window.dispatchEvent(new Event("resize"));
+      }
     });
   });
 
