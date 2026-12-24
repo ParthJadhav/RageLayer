@@ -304,15 +304,10 @@ export class RageLayerEngine implements RageLayerEngineApi {
     // putting them on the engine would widen its public API.
     const captureHost: CaptureHost = {
       overlay: this.overlay,
-      docSize: () => {
-        // Something out of the flow, such as an open menu, can change the
-        // document's height without a resize that the listeners below hear.
-        // An empty size never fits the overlay, so it would ask forever.
-        const size = this.docSize();
-        const fits = size.width === this.width && size.height === this.height;
-        if (!fits && size.width > 0 && size.height > 0) this.onWindowResize();
-        return size;
-      },
+      // Something out of the flow, such as an open menu, can change the
+      // document's height without a resize that the listeners below hear, so a
+      // capture brings the overlay along to the size it is taken at.
+      docSize: () => (this.captureStatus === "capturing" ? this.resize() : this.docSize()),
       refreshBand: () => this.refreshBand(),
       onElements: (elements) => {
         this.pageElements = elements;
@@ -1711,12 +1706,13 @@ export class RageLayerEngine implements RageLayerEngineApi {
 
   /**
    * Re-measure the overlay against the document and push the new fx geometry
-   * into the post-processing chain.
+   * into the post-processing chain. Returns the document's size.
    */
   private resize() {
-    const { width, height } = this.docSize();
-    this.overlay.resize(width, height, this.opts.effectsPixelRatio);
+    const size = this.docSize();
+    this.overlay.resize(size.width, size.height, this.opts.effectsPixelRatio);
     this.fitPostFXToOverlay();
+    return size;
   }
 
   private onScroll = () => {

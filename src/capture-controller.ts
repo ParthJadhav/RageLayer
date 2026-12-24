@@ -77,6 +77,9 @@ export interface CaptureHost {
  */
 const MAX_RESIZE_RETRIES = 3;
 
+/** How long a shorter document has to hold its size before it is captured again. */
+const SHRINK_SETTLE_MS = 350;
+
 export class CaptureController {
   /** Non-null once a capture has been attempted; `ready` once one succeeded. */
   private layer: ContentLayer | null = null;
@@ -91,6 +94,9 @@ export class CaptureController {
   private capturing = false;
   private refreshing = false;
   private refreshTimer = 0;
+  private shrinkTimer = 0;
+  /** Lowest height `followShrink` has captured since the last real reflow. */
+  private shrunkTo = Number.POSITIVE_INFINITY;
   /** Extra delay before the next live refresh after a failure; 0 when healthy. */
   private backoffMs = 0;
   private status: CaptureStatus = "idle";
@@ -217,7 +223,12 @@ export class CaptureController {
       const doc = this.host.docSize();
       const geometry = measureCapture(this.root, doc.width, doc.height, MAX_CAPTURE_HEIGHT);
       // A reflow invalidates the whole capture; the resize handler owns that.
-      if (geometry.width !== layer.width || geometry.height !== layer.height) return;
+      if (geometry.width !== layer.width || geometry.height !== layer.height) {
+        // A taller page is left to wait: that is often a toast or a menu that
+        // will go again, and a new capture would cost every wound.
+        if (geometry.height < layer.height) this.followShrink(doc);
+        return;
+      }
 
       // Fast path: the mirror is already mounted and its animations run in step
       // with the page's, so a refresh is one draw call rather than a clone of
@@ -277,14 +288,36 @@ export class CaptureController {
     const next = this.host.docSize();
     if (this.layer.width === next.width && this.layer.height === next.height) return;
     clearTimeout(this.refreshTimer);
+    clearTimeout(this.shrinkTimer);
+    this.shrinkTimer = 0;
+    this.shrunkTo = Number.POSITIVE_INFINITY;
     this.exitContentMode();
     this.layer.ready = false;
     void this.capture();
   }
 
+  /**
+   * Closing an out-of-flow menu makes the document shorter without a resize
+   * anyone hears, which would leave live mode on an old picture for good.
+   * Capture again once the new size has held still, and only once per height:
+   * an animated page may come back to it on every lap.
+   */
+  private followShrink(seen: { width: number; height: number }) {
+    // A hidden iframe measures as empty, and has nothing to capture.
+    if (this.shrinkTimer || seen.height === 0 || seen.height >= this.shrunkTo) return;
+    this.shrinkTimer = window.setTimeout(() => {
+      this.shrinkTimer = 0;
+      const now = this.host.docSize();
+      if (now.width !== seen.width || now.height !== seen.height) return;
+      this.recaptureAfterReflow();
+      this.shrunkTo = now.height;
+    }, SHRINK_SETTLE_MS);
+  }
+
   dispose() {
     this.disposed = true;
     clearTimeout(this.refreshTimer);
+    clearTimeout(this.shrinkTimer);
     this.refreshTimer = 0;
     this.exitContentMode();
     this.layer?.dispose();
