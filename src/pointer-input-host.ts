@@ -23,4 +23,6 @@ export interface PointerInputController {
   end(event?: PointerEvent): void;
   cancel(): void;
   strike(x: number, y: number, holdMs?: number): boolean;
+  /** Keep `pointer` under a still mouse after the page scrolled. */
+  followScroll(): void;
 }

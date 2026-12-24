@@ -19,6 +19,8 @@ const POINTER_RING_CAP = 32;
 export function createPointerInput(host: PointerInputHost): PointerInputController {
   const pointer: Vec2 = { x: PARKED_POINTER, y: PARKED_POINTER };
   const previous: Vec2 = { x: PARKED_POINTER, y: PARKED_POINTER };
+  /** Where `pointer` sits in the window; parked when no real pointer put it there. */
+  const client: Vec2 = { x: PARKED_POINTER, y: PARKED_POINTER };
   const pendingMoves: { x: number; y: number; buttons: number }[] = [];
   const moveScratch: ToolPointerEvent = { x: 0, y: 0, dx: 0, dy: 0, buttons: 0 };
   let pendingMoveCount = 0;
@@ -43,6 +45,7 @@ export function createPointerInput(host: PointerInputHost): PointerInputControll
     end,
     cancel,
     strike,
+    followScroll,
   };
 
   const { container } = host;
@@ -125,6 +128,7 @@ export function createPointerInput(host: PointerInputHost): PointerInputControll
     const event: ToolPointerEvent = { x, y, dx: 0, dy: 0, buttons: 1 };
     pointer.x = previous.x = x;
     pointer.y = previous.y = y;
+    client.x = client.y = PARKED_POINTER;
     artDownAt = host.nowSeconds();
     held = true;
     tool.onDown?.(host.engine, event);
@@ -142,6 +146,17 @@ export function createPointerInput(host: PointerInputHost): PointerInputControll
     return true;
   }
 
+  /**
+   * Browsers send no pointer event when the page scrolls under a still mouse.
+   * `previous` stays put, so the next real move reports the whole distance.
+   */
+  function followScroll() {
+    if (isParked(client)) return;
+    const { scrollX, scrollY, originX, originY } = host.coordinates();
+    pointer.x = client.x + scrollX - originX;
+    pointer.y = client.y + scrollY - originY;
+  }
+
   function toToolEvent(event: PointerEvent): ToolPointerEvent {
     const { scrollX, scrollY, originX, originY } = host.coordinates();
     const x = event.clientX + scrollX - originX;
@@ -157,6 +172,8 @@ export function createPointerInput(host: PointerInputHost): PointerInputControll
     previous.y = y;
     pointer.x = x;
     pointer.y = y;
+    client.x = event.clientX;
+    client.y = event.clientY;
     return toolEvent;
   }
 
@@ -190,6 +207,8 @@ export function createPointerInput(host: PointerInputHost): PointerInputControll
     const y = event.clientY + scrollY - originY;
     pointer.x = x;
     pointer.y = y;
+    client.x = event.clientX;
+    client.y = event.clientY;
     const at = pendingMoveCount < POINTER_RING_CAP ? pendingMoveCount++ : POINTER_RING_CAP - 1;
     let slot = pendingMoves[at];
     if (!slot) {
@@ -216,6 +235,7 @@ export function createPointerInput(host: PointerInputHost): PointerInputControll
     if (held) return;
     pointer.x = pointer.y = PARKED_POINTER;
     previous.x = previous.y = PARKED_POINTER;
+    client.x = client.y = PARKED_POINTER;
     host.requestFrame();
   }
 
