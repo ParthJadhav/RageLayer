@@ -304,10 +304,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
     // putting them on the engine would widen its public API.
     const captureHost: CaptureHost = {
       overlay: this.overlay,
-      // Something out of the flow, such as an open menu, can change the
-      // document's height without a resize that the listeners below hear, so a
-      // capture brings the overlay along to the size it is taken at.
-      docSize: () => (this.captureStatus === "capturing" ? this.resize() : this.docSize()),
+      docSize: () => this.docSize(),
       refreshBand: () => this.refreshBand(),
       onElements: (elements) => {
         this.pageElements = elements;
@@ -1689,11 +1686,10 @@ export class RageLayerEngine implements RageLayerEngineApi {
   }
 
   private docSize() {
-    // The width too: the overlay can be all that is keeping a scrollbar there.
-    const { width, height } = this.overlay.measureWithout(() => {
-      const { clientWidth, clientHeight, scrollHeight } = document.documentElement;
-      return { width: clientWidth, height: Math.max(scrollHeight, clientHeight) };
-    });
+    const height = Math.max(
+      document.documentElement.scrollHeight,
+      document.documentElement.clientHeight,
+    );
     if (height > MAX_CAPTURE_HEIGHT && !this.captureHeightWarned) {
       this.captureHeightWarned = true;
       this.reportError(
@@ -1701,18 +1697,20 @@ export class RageLayerEngine implements RageLayerEngineApi {
         `document is ${Math.round(height)}px tall; the destructible surface is capped at ${MAX_CAPTURE_HEIGHT}px, so content below that stays intact`,
       );
     }
-    return { width, height: Math.min(height, MAX_CAPTURE_HEIGHT) };
+    return {
+      width: document.documentElement.clientWidth,
+      height: Math.min(height, MAX_CAPTURE_HEIGHT),
+    };
   }
 
   /**
    * Re-measure the overlay against the document and push the new fx geometry
-   * into the post-processing chain. Returns the document's size.
+   * into the post-processing chain.
    */
   private resize() {
-    const size = this.docSize();
-    this.overlay.resize(size.width, size.height, this.opts.effectsPixelRatio);
+    const { width, height } = this.overlay.measureWithout(() => this.docSize());
+    this.overlay.resize(width, height, this.opts.effectsPixelRatio);
     this.fitPostFXToOverlay();
-    return size;
   }
 
   private onScroll = () => {
@@ -1757,7 +1755,10 @@ export class RageLayerEngine implements RageLayerEngineApi {
     if (this.contentLayer?.ready) {
       clearTimeout(this.resizeTimer);
       this.resizeTimer = window.setTimeout(() => {
-        if (!this.disposed) this.capture.recaptureAfterReflow();
+        if (this.disposed) return;
+        // The page may have settled at another height since the last event.
+        this.resize();
+        this.capture.recaptureAfterReflow();
       }, 350);
     }
   };

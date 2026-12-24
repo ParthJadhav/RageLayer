@@ -210,9 +210,10 @@ export class Overlay {
 
   /**
    * Run `read` with the container collapsed, so the document measures as the
-   * page alone. The container is part of the document's scrollable area, and
-   * would otherwise hold it at the last height it was given. Collapsed by
-   * height, because `display: none` would cancel the vignette's fade.
+   * page alone. The container is part of the document's scrollable area: it
+   * would hold the document at the last height it was given, and can be all
+   * that is keeping a scrollbar there. Collapsed by height, because
+   * `display: none` would cancel the vignette's fade.
    */
   measureWithout<T>(read: () => T): T {
     const { style } = this.container;

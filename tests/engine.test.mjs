@@ -648,26 +648,30 @@ describe("layout tracking", () => {
     window.dispatchEvent(new Event("resize"));
   }
 
-  /** Stand in for the browser-only rasterizers, and count the full captures. */
+  /** Stand in for the browser-only rasterizers, and record what they are asked for. */
   function stubCapture(engine, { live }) {
     const adopt = (layer, { width, height }) => {
       layer.live = live;
       layer.adopt(makeCanvas(width, height, "#3d6fb5"), width, height);
     };
     const captures = [];
+    const repaints = [];
     engine.capture.rasterize = async (layer, geometry) => {
       captures.push(geometry.height);
       adopt(layer, geometry);
       return live;
     };
+    const layer = new ContentLayer();
     if (live) {
-      const repaint = () => makeCanvas(engine.width, engine.height, "#3d6fb5");
+      const repaint = () => {
+        repaints.push(layer.height);
+        return makeCanvas(layer.width, layer.height, "#3d6fb5");
+      };
       engine.capture.liveSource = { repaint, dispose() {} };
     }
-    const layer = new ContentLayer();
     adopt(layer, engine);
     engine.capture.install(layer);
-    return captures;
+    return { captures, repaints };
   }
 
   test("a page that reflows shorter takes the overlay with it", () => {
@@ -693,35 +697,57 @@ describe("layout tracking", () => {
     expect(engine.container.style.height).toBe("500px");
   });
 
-  // An open menu that is positioned out of the flow makes the document taller,
-  // but closing it resizes neither the window nor an observed box.
+  /** Longer than a recapture waits for the page to settle. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 450));
+
+  test("a page that goes on reflowing after the resize is measured once it settles", async () => {
+    const engine = makeEngine();
+    resizeTo(engine, { width: 400, height: 768, page: 3000 });
+    const { captures } = stubCapture(engine, { live: false });
+
+    // A masonry grid, say, that lays itself out again a moment after the event.
+    resizeTo(engine, { width: 1024, height: 768, page: 2000 });
+    layOut(engine, { width: 1024, height: 768, page: 1200 });
+    await settle();
+
+    expect(captures).toEqual([1200]);
+    expect(engine.content.height).toBe(1200);
+    expect(engine.container.style.height).toBe("1200px");
+  });
+
+  // Something positioned out of the flow, such as an open menu or a decoration
+  // that moves, can change the document's height without resizing the window or
+  // an observed box. Nothing is captured again for that: it would cost every
+  // wound.
   const menuOpen = { width: 1024, height: 768, page: 900 };
   const menuClosed = { width: 1024, height: 768, page: 300 };
 
-  test("a live refresh captures again when only the document got shorter", async () => {
-    const engine = makeEngine({ captureMode: "live", liveRefreshMs: 0 });
+  test("a menu that closes on a live page costs no damage and does not freeze it", async () => {
+    const engine = makeEngine({ captureMode: "live", liveRefreshMs: 0, history: true });
     resizeTo(engine, menuOpen);
-    const captures = stubCapture(engine, { live: true });
-    expect(engine.content.height).toBe(900);
+    const { captures, repaints } = stubCapture(engine, { live: true });
+    engine.checkpoint();
 
     layOut(engine, menuClosed);
-    // Refreshing faster than the recapture's debounce must not hold it off.
-    for (let i = 0; i < 10; i++) {
-      await engine.refreshContent();
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
+    await engine.refreshContent();
+    await settle();
+    await engine.refreshContent();
 
-    expect(engine.container.style.height).toBe("768px");
+    expect(repaints).toEqual([900, 900]);
+    expect(captures).toEqual([]);
+    expect(engine.historyState.canUndo).toBe(true);
+
+    // The next resize that is heard brings everything to the page's own size.
+    window.dispatchEvent(new Event("resize"));
+    await settle();
     expect(captures).toEqual([768]);
-    expect(engine.content.width).toBe(1024);
-    expect(engine.content.height).toBe(768);
-    expect(engine.captureStatus).toBe("live");
+    expect(engine.container.style.height).toBe("768px");
   });
 
-  test("the overlay follows a document that got shorter during the capture", async () => {
+  test("the overlay and the copy agree when a menu closes during the capture", async () => {
     const engine = makeEngine();
     resizeTo(engine, menuOpen);
-    const captures = stubCapture(engine, { live: false });
+    const { captures } = stubCapture(engine, { live: false });
     const rasterize = engine.capture.rasterize;
     engine.capture.rasterize = (...args) => {
       layOut(engine, menuClosed);
@@ -730,19 +756,50 @@ describe("layout tracking", () => {
 
     await engine.capture.capture();
 
-    expect(captures).toEqual([900, 768]);
-    expect(engine.content.height).toBe(768);
-    expect(engine.container.style.height).toBe("768px");
+    expect(captures).toEqual([900]);
+    expect(engine.container.style.height).toBe(`${engine.content.height}px`);
   });
 
-  /** Longer than any recapture waits for the page to settle. */
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 450));
+  test("a live page whose end keeps moving is repainted on every refresh", async () => {
+    const engine = makeEngine({ captureMode: "live", liveRefreshMs: 0, history: true });
+    const page = { width: 1024, height: 768, page: 2020 };
+    resizeTo(engine, page);
+    const { captures, repaints } = stubCapture(engine, { live: true });
+    engine.checkpoint();
+
+    for (const height of [2013, 2000, 2007, 2020]) {
+      layOut(engine, { ...page, page: height });
+      await engine.refreshContent();
+    }
+    await settle();
+
+    expect(repaints).toEqual([2020, 2020, 2020, 2020]);
+    expect(captures).toEqual([]);
+    expect(engine.historyState.canUndo).toBe(true);
+  });
+
+  test("a live page is still repainted while observed resizes hold off its recapture", async () => {
+    const engine = makeEngine({ captureMode: "live", liveRefreshMs: 0 });
+    const page = { width: 1024, height: 768, page: 2020 };
+    resizeTo(engine, page);
+    const { captures, repaints } = stubCapture(engine, { live: true });
+
+    for (const height of [2013, 2000, 2007]) {
+      layOut(engine, { ...page, page: height });
+      flushResizeObservers();
+      await engine.refreshContent();
+    }
+    expect(repaints).toEqual([2020, 2020, 2020]);
+    expect(captures).toEqual([]);
+
+    await settle();
+    expect(captures).toEqual([2007]);
+    expect(engine.container.style.height).toBe("2007px");
+  });
 
   test("a page that keeps changing height is not captured over and over", async () => {
-    // An animated decoration below the fold: the document's height moves, but
-    // neither the window nor an observed box does.
     const engine = makeEngine({ history: true });
-    const captures = stubCapture(engine, { live: false });
+    const { captures } = stubCapture(engine, { live: false });
     const rasterize = engine.capture.rasterize;
     engine.capture.rasterize = (...args) => {
       layOut(engine, { width: 1024, height: 768, page: 2000 + (captures.length % 2) * 20 });
@@ -763,60 +820,19 @@ describe("layout tracking", () => {
     const engine = makeEngine({ captureMode: "live", liveRefreshMs: 0, history: true });
     const page = { width: 1024, height: 768, page: 2000 };
     resizeTo(engine, page);
-    const captures = stubCapture(engine, { live: true });
+    const { captures, repaints } = stubCapture(engine, { live: true });
     engine.checkpoint();
 
-    for (const height of [2100, 2000]) {
-      layOut(engine, { ...page, page: height });
-      await engine.refreshContent();
-      await settle();
-      await engine.refreshContent();
-    }
+    layOut(engine, { ...page, page: 2100 });
+    await engine.refreshContent();
+    await settle();
+    layOut(engine, page);
+    await engine.refreshContent();
 
     expect(captures).toEqual([]);
+    expect(repaints).toEqual([2000]);
     expect(engine.container.style.height).toBe("2000px");
     expect(engine.historyState.canUndo).toBe(true);
-  });
-
-  test("a live page is captured again only once its shorter height holds still", async () => {
-    const engine = makeEngine({ captureMode: "live", liveRefreshMs: 0 });
-    const page = { width: 1024, height: 768, page: 2000 };
-    resizeTo(engine, page);
-    const captures = stubCapture(engine, { live: true });
-
-    layOut(engine, { ...page, page: 1900 });
-    await engine.refreshContent();
-    layOut(engine, { ...page, page: 1800 });
-    await settle();
-    expect(captures).toEqual([]);
-
-    // One refresh is enough: a host that refreshes by hand may not ask twice.
-    await engine.refreshContent();
-    await settle();
-    expect(captures).toEqual([1800]);
-    expect(engine.container.style.height).toBe("1800px");
-  });
-
-  test("a live page that will not stay short is captured again only once", async () => {
-    // An easing animation rests at its lowest point for a moment on every lap.
-    const engine = makeEngine({ captureMode: "live", liveRefreshMs: 0 });
-    const page = { width: 1024, height: 768, page: 2020 };
-    resizeTo(engine, page);
-    const captures = stubCapture(engine, { live: true });
-    const rasterize = engine.capture.rasterize;
-    engine.capture.rasterize = (...args) => {
-      layOut(engine, page);
-      return rasterize(...args);
-    };
-
-    for (let lap = 0; lap < 3; lap++) {
-      layOut(engine, { ...page, page: 2000 });
-      await engine.refreshContent();
-      await settle();
-    }
-
-    expect(captures).toEqual([2000, 2020]);
-    expect(engine.captureStatus).toBe("live");
   });
 });
 
