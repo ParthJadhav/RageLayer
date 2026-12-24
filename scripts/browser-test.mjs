@@ -1097,6 +1097,9 @@ const checks = [
         // Mounted outside the body, so its transform only applies to the copy.
         const transformed = (css) => open('max-width:500px;margin:0;' + css,
           "captureMode: 'snapshot', target: document.documentElement");
+        // The first thing in the body has a margin, which collapses through it.
+        const headed = '#mark{margin-top:21px}';
+        const snapshot = "captureMode: 'snapshot'";
         return {
           centred: await open('max-width:500px;margin:20px auto'),
           'default margin': await open('margin:8px'),
@@ -1107,6 +1110,12 @@ const checks = [
           'moved by translate': await transformed('translate:30px 40px'),
           'scaled from its corner': await transformed('transform:scale(.8);transform-origin:0 0'),
           'scaled from its top': await transformed('scale:.8;transform-origin:50% 0'),
+          'hiding its overflow': await open('margin:0;overflow-x:hidden;' + headed),
+          'hiding its overflow, snapshot': await open('margin:0;overflow-x:hidden;' + headed, snapshot),
+          'default margin, hiding its overflow': await open('margin:8px;overflow-x:hidden;' + headed, snapshot),
+          'static, hiding its overflow': await open('position:static;margin:0;overflow-x:hidden;' + headed),
+          'scrolling inside the page': await open(
+            'margin:0;overflow:hidden;' + headed + '}html{overflow-x:hidden', snapshot),
         };
       })()`);
       for (const [name, page] of Object.entries(pages)) {

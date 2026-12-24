@@ -152,16 +152,20 @@ function layoutParent(el: Element): Element | null {
   );
 }
 
+/** `overflow` on <body> scrolls the page itself, unless <html> sets one too. */
+function bodyScrollsPage({ documentElement }: Document): boolean {
+  return getComputedStyle(documentElement).overflow === "visible";
+}
+
 /**
  * Whether a sticky element sticks to a scroller that is part of the copy rather
  * than to the page. The copy starts such a scroller at the top, where sticky
  * already resolves correctly.
  */
 function sticksToCopiedScroller(el: HTMLElement, root: HTMLElement): boolean {
-  const { body, documentElement } = el.ownerDocument;
+  const { body } = el.ownerDocument;
   for (let box = layoutParent(el); box; box = box === root ? null : layoutParent(box)) {
-    // `overflow` on <body> scrolls the page itself, unless <html> sets one too.
-    if (box === body && getComputedStyle(documentElement).overflow === "visible") continue;
+    if (box === body && bodyScrollsPage(el.ownerDocument)) continue;
     if (/auto|scroll|hidden/.test(getComputedStyle(box).overflow)) return true;
   }
   return false;
@@ -417,6 +421,10 @@ export interface CaptureGeometry {
    * what the page resolved percentages against. Chrome can also report an
    * `auto` margin on a positioned body as 0px here and as its real width once
    * the page is cloned.
+   *
+   * `overflow` is set for a body whose own is the page's: the clone has no
+   * viewport to pass it on to, and keeping it would stop its first child's
+   * margin collapsing through it.
    */
   rootSize: Record<
     | "width"
@@ -429,7 +437,7 @@ export interface CaptureGeometry {
     | "marginRight",
     string
   > &
-    Partial<Record<"transform" | "transformOrigin" | "translate", string>>;
+    Partial<Record<"overflow" | "transform" | "transformOrigin" | "translate", string>>;
 }
 
 /**
@@ -511,6 +519,8 @@ export function measureCapture(
       marginTop: `${top}px`,
       marginLeft: style.marginLeft,
       marginRight: style.marginRight,
+      ...(root === root.ownerDocument.body &&
+        bodyScrollsPage(root.ownerDocument) && { overflow: "visible" }),
       ...transformInPlace(root, rect, style),
     },
   };

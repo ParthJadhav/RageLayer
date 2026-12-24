@@ -171,6 +171,29 @@ describe("measureCapture", () => {
     }
   });
 
+  test("a body whose overflow scrolls the page does not clip its copy", () => {
+    // An overflow kept on the clone would stop a heading's margin collapsing
+    // through it, on top of the margin measured with that already done.
+    document.body.style.cssText = "margin: 0; overflow-x: hidden; overflow-y: auto";
+    stubRect(document.body, { x: 0, y: 21, width: 1024, height: 700 });
+    try {
+      const measure = () => measureCapture(document.body, 1024, 800, 12000).rootSize;
+      expect(measure()).toMatchObject({ marginTop: "21px", overflow: "visible" });
+
+      // With one on <html> too, the body is a scroller of its own.
+      document.documentElement.style.overflow = "hidden";
+      expect(measure()).not.toHaveProperty("overflow");
+    } finally {
+      delete document.body.getBoundingClientRect;
+    }
+  });
+
+  test("any other root keeps its own overflow", () => {
+    const element = root({ x: 0, y: 0, width: 1000, height: 800 }, { overflow: "hidden" });
+
+    expect(measureCapture(element, 1000, 800, 12000).rootSize).not.toHaveProperty("overflow");
+  });
+
   describe("a transformed body", () => {
     afterEach(() => {
       delete document.body.getBoundingClientRect;

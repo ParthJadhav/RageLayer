@@ -160,7 +160,7 @@ describe("LiveContentSource staleness", () => {
     proto.drawElementImage = (...args) => draws.push(args);
     const page = document.createElement("style");
     page.textContent =
-      "body { position: fixed; top: -300px; left: 40px; margin: 5% 10%; padding: 0 10%; max-width: 60% }";
+      "body { position: fixed; top: -300px; left: 40px; margin: 5% 10%; padding: 0 10%; max-width: 60%; overflow: hidden auto }";
     document.head.append(page);
     try {
       const { root } = makePage();
@@ -177,6 +177,7 @@ describe("LiveContentSource staleness", () => {
         marginRight: "100px",
         padding: "0px 100px",
         maxWidth: "none",
+        overflow: "visible",
       };
       await source.capture(root, 1000, 600, 1, {
         source: { x: 0, y: 0, width: 800, height: 614 },
@@ -194,6 +195,8 @@ describe("LiveContentSource staleness", () => {
       expect(style.paddingLeft).toBe("100px");
       expect(style.maxWidth).toBe("none");
       expect(style.inset).toBe("auto");
+      // Or a first child's margin would push the page down again.
+      expect(style.overflow).toBe("visible");
       expect([style.transform, style.translate]).toEqual(["none", "none"]);
       // A stylesheet's own `!important` must not win over the measurement.
       expect(style.getPropertyPriority("margin-left")).toBe("important");
