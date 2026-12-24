@@ -116,7 +116,7 @@ export function defaultCaptureFilter(node: Node): boolean {
  * wipe longhands the page set inline itself. Margins need no override at all:
  * whatever they shift the box by is absorbed by the re-measure in pass 2.
  */
-const PIN_PROPS = ["position", "left", "top", "right", "bottom", "z-index"];
+const PIN_PROPS = ["position", "left", "top", "right", "bottom"];
 
 /**
  * The exception to longhands only: an inline `inset: var(--i)` leaves `top` and
@@ -137,6 +137,7 @@ type PinnedDecl = [property: string, savedAs: string, value: string, priority: s
 interface Pinned {
   el: HTMLElement;
   fixed: boolean;
+  needsZIndex: boolean;
   prev: PinnedDecl[];
   rect: DOMRect;
 }
@@ -166,10 +167,15 @@ function sticksToCopiedScroller(el: HTMLElement, root: HTMLElement): boolean {
   return false;
 }
 
-function putBack({ el, prev }: Pinned) {
-  for (const [prop, savedAs, value, priority] of prev) {
-    el.style.removeProperty(prop);
-    if (value) el.style.setProperty(savedAs, value, priority);
+function putBack(pin: Pinned) {
+  const { style } = pin.el;
+  // A z-index the page has written since is no longer ours to restore.
+  if (style.getPropertyValue("z-index") !== "0" || !style.getPropertyPriority("z-index")) {
+    pin.prev = pin.prev.filter(([prop]) => prop !== "z-index");
+  }
+  for (const [prop, savedAs, value, priority] of pin.prev) {
+    style.removeProperty(prop);
+    if (value) style.setProperty(savedAs, value, priority);
   }
 }
 
@@ -235,10 +241,16 @@ export function pinFixedDescendants(root: HTMLElement): () => void {
     if (!fixed && sticksToCopiedScroller(el, root)) continue;
     // Only the declarations we are about to overwrite are remembered, so a
     // framework that writes its own inline styles mid-capture keeps them.
+    const props = [...PIN_PROPS, ...(fixed ? PIN_SIZE_PROPS : [])];
+    // Fixed and sticky always form a stacking context, absolute and relative
+    // only with a z-index. Without one, a `z-index: -1` background inside the
+    // element would be copied behind the page's own.
+    const needsZIndex = computed.zIndex === "auto";
+    if (needsZIndex) props.push("z-index");
     const set = Array.from(el.style);
     const prev: PinnedDecl[] = [];
     let exact = true;
-    for (const p of [...PIN_PROPS, ...(fixed ? PIN_SIZE_PROPS : [])]) {
+    for (const p of props) {
       const savedAs = el.style.getPropertyValue(p) ? p : (PIN_SHORTHANDS[p] ?? p);
       const value = el.style.getPropertyValue(savedAs);
       if (value || !set.includes(p)) {
@@ -254,7 +266,7 @@ export function pinFixedDescendants(root: HTMLElement): () => void {
     }
     // Better a sticky element out of place in the copy than a changed page.
     if (!fixed && !exact) continue;
-    pinned.push({ el, fixed, prev, rect: el.getBoundingClientRect() });
+    pinned.push({ el, fixed, needsZIndex, prev, rect: el.getBoundingClientRect() });
   }
   if (pinned.length === 0) return () => {};
 
@@ -262,7 +274,7 @@ export function pinFixedDescendants(root: HTMLElement): () => void {
   // border-box size — `right`/`bottom` anchoring is about to be dropped, and
   // without an explicit size an `inset: 0` backdrop would shrink to fit. Sticky
   // goes to its natural place in the flow, which sizes it as before.
-  for (const { el, fixed } of pinned) {
+  for (const { el, fixed, needsZIndex } of pinned) {
     const width = el.offsetWidth;
     const height = el.offsetHeight;
     el.style.setProperty("position", fixed ? "absolute" : "relative", "important");
@@ -270,10 +282,7 @@ export function pinFixedDescendants(root: HTMLElement): () => void {
     el.style.setProperty("top", "0px", "important");
     el.style.setProperty("right", "auto", "important");
     el.style.setProperty("bottom", "auto", "important");
-    // Fixed and sticky always form a stacking context, absolute and relative
-    // only with a z-index. Without one, a `z-index: -1` background inside the
-    // element would be copied behind the page's own.
-    if (getComputedStyle(el).zIndex === "auto") el.style.setProperty("z-index", "0", "important");
+    if (needsZIndex) el.style.setProperty("z-index", "0", "important");
     if (!fixed) continue;
     el.style.setProperty("box-sizing", "border-box", "important");
     el.style.setProperty("width", `${width}px`, "important");

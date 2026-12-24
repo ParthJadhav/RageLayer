@@ -846,7 +846,7 @@ const checks = [
           '<header style="inset:var(--inset);transition:var(--slide)"></header>' +
           '<aside style="width:40px;height:40px"></aside>' +
           '<output style="position:fixed;bottom:0;left:380px;width:40px;height:40px;' +
-          'background:#00f;transition:opacity 1000s linear"></output>' +
+          'background:#00f;z-index:1;transition:opacity 1000s linear,z-index 0s 1000s"></output>' +
           '<div style="height:1000px"></div>' +
           // Sticks to a scroller in the shadow root, which the copy starts at 0.
           '<my-panel style="display:block"><template shadowrootmode="open">' +
@@ -871,11 +871,11 @@ const checks = [
           // Overriding one longhand leaves the others set but unreadable.
           const aside = doc.querySelector('aside');
           Object.assign(aside.style, { position: 'sticky', inset: 'var(--inset)', left: '0px' });
-          // A toast that has only just begun to fade out.
+          // A toast that has only just begun to fade out, and then goes behind the page.
           const toast = doc.querySelector('output');
           const opacity = () => Number(view.getComputedStyle(toast).opacity);
           opacity();
-          toast.style.opacity = '0';
+          Object.assign(toast.style, { opacity: '0', zIndex: '-1' });
           const script = doc.createElement('script');
           script.type = 'module';
           script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
@@ -891,6 +891,7 @@ const checks = [
             Math.round(400 * contentLayer.dpr), Math.round(y * contentLayer.dpr), 1, 1).data].join();
           const result = {
             toast: opacity(),
+            toastLayer: view.getComputedStyle(toast).zIndex,
             toastCopy: pixel(real + 580),
             real,
             stuck: pixel(real + 20),
@@ -929,6 +930,10 @@ const checks = [
       assert(
         header.toast > 0.9 && parseInt(header.toastCopy, 10) < 30,
         `the toast's fade was cut short: opacity ${header.toast}, copied as rgba(${header.toastCopy})`,
+      );
+      assert(
+        header.toastLayer === "1",
+        `the toast moved to z-index ${header.toastLayer} before it had faded out`,
       );
       assert(
         header.aside === 30,

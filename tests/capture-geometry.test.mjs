@@ -284,7 +284,7 @@ describe("pinFixedDescendants", () => {
     // A keyframe animation has no `transitionProperty`, and is the page's own.
     const keyframes = { cancel: () => running.clear() };
     element.getAnimations = () => [keyframes, ...running.values()];
-    return { used, running: () => [...running.keys()] };
+    return { used, start, running: () => [...running.keys()] };
   }
 
   test("only the transitions that pinning starts are stopped", () => {
@@ -355,6 +355,51 @@ describe("pinFixedDescendants", () => {
       expect(element.style.zIndex).toBe("auto");
       expect(element.style.getPropertyPriority("z-index")).toBe("");
       expect(layered.style.zIndex).toBe("5");
+    }
+  });
+
+  test("a z-index the element already has is not touched, nor is its transition", () => {
+    // A menu closing with `transition: opacity .3s, z-index 0s .3s` must not
+    // drop behind the page before it has faded out.
+    for (const position of ["sticky", "fixed"]) {
+      const menu = stickyBox(document.body, { stuck: 0, natural: 0 });
+      menu.style.position = position;
+      menu.style.zIndex = "1000";
+      const { running } = runTransitions(menu, "opacity", "z-index");
+
+      const release = pinFixedDescendants(document.body);
+      expect(running()).toEqual(["opacity", "z-index"]);
+
+      release();
+      expect(running()).toEqual(["opacity", "z-index"]);
+      expect(menu.style.zIndex).toBe("1000");
+      menu.remove();
+    }
+  });
+
+  test("a z-index the page writes during the capture is kept", () => {
+    // A timed popup that opens meanwhile would otherwise end up behind the page.
+    for (const position of ["sticky", "fixed"]) {
+      for (const zIndex of ["-1", "auto"]) {
+        const sheet = document.createElement("style");
+        sheet.textContent = `header { z-index: ${zIndex} }`;
+        const dialog = stickyBox(document.body, { stuck: 0, natural: 0 });
+        document.body.append(sheet);
+        dialog.style.position = position;
+        const { running, start } = runTransitions(dialog);
+
+        const release = pinFixedDescendants(document.body);
+        expect(dialog.style.zIndex).toBe(zIndex === "auto" ? "0" : "");
+        dialog.style.zIndex = "1000";
+        start("z-index");
+
+        release();
+        expect(dialog.style.position).toBe(position);
+        expect(dialog.style.zIndex).toBe("1000");
+        expect(running()).toEqual(["z-index"]);
+        dialog.remove();
+        sheet.remove();
+      }
     }
   });
 
