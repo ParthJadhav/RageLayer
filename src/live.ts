@@ -357,8 +357,8 @@ export class LiveContentSource {
     let { x, y } = options.source;
     const { bodyAt } = options;
     if (root === document.body && bodyAt) {
-      x = bodyAt.x;
-      drawn = boxed(clone, bodyAt.y - y, width, height);
+      x = 0;
+      drawn = boxed(clone, bodyAt.x, bodyAt.y - y, width, height);
     }
     drawn.setAttribute("drawable", "");
     if (this.mounted) host.replaceChild(drawn, this.mounted);
@@ -577,16 +577,26 @@ export class LiveContentSource {
 }
 
 /**
- * Put a positioned body's clone in a box of the document's size, `top` from its
- * upper edge. `drawElementImage` ignores the margins of the element it is given,
- * and only in a box do they collapse with the first child's as on the page.
+ * Put a positioned body's clone in a box of the document's size, `left` and `top`
+ * from its corner. `drawElementImage` ignores the margins of the element it is
+ * given, and only in a box do they collapse with the first child's as on the
+ * page. `position: fixed` content is laid out against the box, so it has to span
+ * the document from its left edge.
  */
-function boxed(clone: HTMLElement, top: number, width: number, height: number): HTMLElement {
+function boxed(
+  clone: HTMLElement,
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+): HTMLElement {
   const box = document.createElement("div");
   box.style.cssText = `all:unset;display:block;contain:layout;width:${width}px;height:${height}px`;
-  clone.style.setProperty("margin", `${top}px 0 0`, "important");
-  // `top` already has these in it.
-  clone.style.setProperty("inset", "auto", "important");
+  // `auto`, as a right-to-left page would give up the left margin for a set one.
+  clone.style.setProperty("margin", `${top}px auto 0 ${left}px`, "important");
+  // `left` and `top` already have these in them. The 0 is for a fixed or absolute
+  // body, which would start from the right edge of a right-to-left page.
+  clone.style.setProperty("inset", "auto auto auto 0", "important");
   // These move the overlay, which is inside the body, and so the copy with it.
   for (const property of ["transform", "translate", "rotate", "scale"]) {
     clone.style.setProperty(property, "none", "important");

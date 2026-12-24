@@ -1087,7 +1087,8 @@ const checks = [
               overlay[2] + least(ys),
               overlay[2] + most(ys),
             ];
-            const result = { real, copy, overlay, size, open: [root.scrollWidth, root.scrollHeight] };
+            const mode = view.engine.captureStatus;
+            const result = { mode, real, copy, overlay, size, open: [root.scrollWidth, root.scrollHeight] };
             view.engine.dispose();
             return result;
           } finally {
@@ -1104,6 +1105,7 @@ const checks = [
           'heading below a margin': 'max-width:500px;margin:40px auto}' + headed + 'x{',
           'heading, hiding its overflow': 'margin:0;overflow-x:hidden}' + headed + 'x{',
           fixed: 'position:fixed;inset:0;margin:0',
+          'bar across the window': 'max-width:500px;margin:0 auto}#mark{position:fixed;left:0;right:0}x{',
         };
         const results = {};
         for (const [name, body] of Object.entries(pages)) {
@@ -1118,8 +1120,12 @@ const checks = [
           page.overlay.join() === [0, page.size[0], 0, page.size[1]].join(),
           `the overlay does not cover the document, ${detail}`,
         );
+        // A snapshot ends at the body's edges, and live mode has fixed content
+        // where it is in a page that is not scrolled.
+        const bar = name.startsWith("bar across the window");
+        const compared = !bar ? 4 : page.mode === "live" ? 2 : 0;
         assert(
-          page.copy.every((edge, i) => Math.abs(edge - page.real[i]) <= 1),
+          page.copy.slice(0, compared).every((edge, i) => Math.abs(edge - page.real[i]) <= 1),
           `the copy is not where the page is, ${detail}`,
         );
         assert(page.open.join() === page.size.join(), `opening resized the document, ${detail}`);

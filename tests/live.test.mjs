@@ -165,14 +165,20 @@ describe("LiveContentSource staleness", () => {
     test("a positioned body is drawn in a box, which its margin counts in", async () => {
       const { element, x, y } = await drawn("position: relative; top: 5px", bodyAt);
 
-      expect([x, y]).toEqual([200, 0]);
+      // At the document's corner, as wide as the document: `position: fixed`
+      // content is laid out against this box.
+      expect([x, y]).toEqual([0, 0]);
       expect([element.style.width, element.style.height]).toEqual(["400px", "600px"]);
       const { style, tagName } = element.firstElementChild;
       expect(tagName).toBe("BODY");
-      expect([style.marginTop, style.marginLeft, style.width]).toEqual(["40px", "0px", "200px"]);
+      expect([style.marginTop, style.marginLeft, style.width]).toEqual(["40px", "100px", "200px"]);
       // Its offset is part of that margin, and a first heading's margin has to
       // collapse with it.
-      expect([style.inset, style.overflow]).toEqual(["auto", "visible"]);
+      expect(style.overflow).toBe("visible");
+      // On a right-to-left page a margin on the right, or no `left` for a fixed
+      // body, would have it start from the right edge.
+      expect(style.marginRight).toBe("auto");
+      expect(style.inset).toMatch(/^auto auto auto 0(px)?$/);
     });
 
     test("a body that scrolls inside the page goes on clipping", async () => {
@@ -248,8 +254,10 @@ describe("LiveContentSource staleness", () => {
 
       /** The document x at which a visitor sees the copy's left edge. */
       function shownAt() {
-        const [, dx] = draws.at(-1);
-        return engine.container.getBoundingClientRect().left + dx / engine.content.dpr;
+        const [element, dx] = draws.at(-1);
+        const boxed = element !== document.body && element.firstElementChild?.tagName === "BODY";
+        const inset = boxed ? Number.parseFloat(element.firstElementChild.style.marginLeft) : 0;
+        return engine.container.getBoundingClientRect().left + dx / engine.content.dpr + inset;
       }
 
       test("the copy covers the page, and goes on doing so", async () => {
