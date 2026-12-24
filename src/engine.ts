@@ -331,25 +331,6 @@ export class RageLayerEngine implements RageLayerEngineApi {
       surface: options.surface,
       perfCounters: this.monitor,
     });
-    this.resize();
-    this.onScroll();
-    window.addEventListener("resize", this.onWindowResize);
-    window.addEventListener("scroll", this.onScroll, { passive: true });
-    // Safety net: if the page navigates away (or is bfcached) while the real
-    // DOM is hidden behind the destroyed copy, put its visibility back so a
-    // restored document is never blank.
-    window.addEventListener("pagehide", this.onPageHide);
-    window.addEventListener("pageshow", this.onPageShow);
-    document.addEventListener("visibilitychange", this.onVisibilityChange);
-
-    if (typeof ResizeObserver !== "undefined") {
-      this.resizeObserver = new ResizeObserver(this.onObservedResize);
-      this.resizeObserver.observe(document.documentElement);
-      if (contentRoot !== document.documentElement) {
-        this.resizeObserver.observe(contentRoot);
-      }
-    }
-
     this.pointerInput = createPointerInput({
       engine: this,
       container: this.overlay.container,
@@ -368,6 +349,25 @@ export class RageLayerEngine implements RageLayerEngineApi {
       requestFrame: () => this.requestFrame(),
       silenceToolLoops: () => this.silenceToolLoops(),
     });
+
+    this.resize();
+    this.onScroll();
+    window.addEventListener("resize", this.onWindowResize);
+    window.addEventListener("scroll", this.onScroll, { passive: true });
+    // Safety net: if the page navigates away (or is bfcached) while the real
+    // DOM is hidden behind the destroyed copy, put its visibility back so a
+    // restored document is never blank.
+    window.addEventListener("pagehide", this.onPageHide);
+    window.addEventListener("pageshow", this.onPageShow);
+    document.addEventListener("visibilitychange", this.onVisibilityChange);
+
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(this.onObservedResize);
+      this.resizeObserver.observe(document.documentElement);
+      if (contentRoot !== document.documentElement) {
+        this.resizeObserver.observe(contentRoot);
+      }
+    }
 
     this.lastTime = performance.now();
     if (!this.paused) this.requestFrame();
@@ -1704,6 +1704,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
   private onScroll = () => {
     this.scrollX = window.scrollX;
     this.scrollY = window.scrollY;
+    this.pointerInput.followScroll();
     this.requestFrame();
   };
 
