@@ -135,7 +135,10 @@ describe("LiveContentSource staleness", () => {
     });
     afterEach(() => {
       proto.drawElementImage = draw;
-      delete document.body.getBoundingClientRect;
+      // What `stubRect` put there; other test files share this body.
+      for (const property of ["getBoundingClientRect", "offsetWidth", "offsetHeight"]) {
+        Reflect.deleteProperty(document.body, property);
+      }
       document.body.removeAttribute("style");
       document.documentElement.removeAttribute("style");
     });

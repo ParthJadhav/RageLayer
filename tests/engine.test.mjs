@@ -837,8 +837,12 @@ describe("layout tracking", () => {
 
   describe("inside a positioned body", () => {
     const measure = Element.prototype.getBoundingClientRect;
+    const offsetLeft = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetLeft");
     afterEach(() => {
       Element.prototype.getBoundingClientRect = measure;
+      // Put back, not deleted: other test files share this DOM, and without it
+      // their pointers are at NaN.
+      Object.defineProperty(HTMLElement.prototype, "offsetLeft", offsetLeft);
       Reflect.deleteProperty(HTMLElement.prototype, "offsetParent");
       document.body.removeAttribute("style");
       resetScroll();
@@ -930,7 +934,6 @@ describe("layout tracking", () => {
         },
       });
       const engine = makeEngine();
-      Reflect.deleteProperty(HTMLElement.prototype, "offsetLeft");
       const downs = [];
       engine.registerTool({
         id: "probe",
