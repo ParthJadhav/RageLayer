@@ -608,7 +608,7 @@ export interface RageLayerEngineApi {
    * Report a decal painted into `surfaceCtx`, so the shaded page picks it up.
    *
    * Only needed for marks that land well away from the cursor — anything drawn
-   * under the pointer while a tool is held is already re-shaded each frame.
+   * under the pointer on press, while held, or on release is already re-shaded.
    * Harmless to call when the page is presented without the shader.
    */
   markSurface(x: number, y: number, radius: number): void;

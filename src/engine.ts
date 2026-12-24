@@ -70,12 +70,13 @@ let liveEngines = 0;
 /** The heat field feeding the shimmer shader, as a fraction of the fx canvas. */
 const HEAT_SCALE = 8;
 /**
- * Radius (CSS px) around the cursor re-shaded every frame a tool is held down.
+ * Radius (CSS px) around the cursor re-shaded on press, on release, and every
+ * frame a tool is held down in between.
  *
  * The content surface re-uploads by dirty rectangle, and a tool painting a
  * decal straight into `surfaceCtx` never tells it which pixels moved. Rather
  * than make that bookkeeping every tool author's problem, the engine assumes
- * anything a held tool paints lands within this reach of the pointer — true of
+ * anything a gesture paints lands within this reach of the pointer — true of
  * every built-in decal, and cheap enough to pay unconditionally. Marks that
  * land further out (paint splashes, lightning channels) call `markSurface`.
  */
@@ -367,6 +368,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
       },
       requestFrame: () => this.requestFrame(),
       silenceToolLoops: () => this.silenceToolLoops(),
+      markToolReach: (x, y) => this.markToolReach(x, y),
     });
 
     this.lastTime = performance.now();
@@ -564,6 +566,16 @@ export class RageLayerEngine implements RageLayerEngineApi {
   markSurface(x: number, y: number, radius: number) {
     this.contentLayer?.markSurface(x, y, radius);
     this.requestFrame();
+  }
+
+  /**
+   * Safety net for decals painted straight into `surfaceCtx` by a tool, which
+   * the content layer cannot observe. Every built-in decal lands within this
+   * reach of the cursor, bar the odd crack tip that the reconcile sweep picks
+   * up; anything further out marks itself via `markSurface`.
+   */
+  private markToolReach(x: number, y: number) {
+    this.contentLayer?.markSurface(x, y, TOOL_DECAL_REACH, true);
   }
 
   /**
@@ -1806,11 +1818,10 @@ export class RageLayerEngine implements RageLayerEngineApi {
     this.stepPhysics(dt);
     const updateEndedAt = performance.now();
     const updateMs = updateEndedAt - updateStartedAt;
-    // Safety net for decals painted straight into `surfaceCtx` by a tool, which
-    // the content layer cannot observe. Every built-in decal lands within this
-    // reach of the cursor; anything further out marks itself via `markSurface`.
-    if (this.pointerDown && this.activeTool && this.contentLayer?.ready) {
-      this.contentLayer.markSurface(this.pointer.x, this.pointer.y, TOOL_DECAL_REACH, true);
+    // Whatever a held tool painted this frame. The pointer input covers the
+    // press and the release itself, since both can land between two frames.
+    if (this.pointerDown && this.activeTool) {
+      this.markToolReach(this.pointer.x, this.pointer.y);
     }
     // Push page damage to the screen before the effects layer draws over it.
     const surfaceStartedAt = performance.now();

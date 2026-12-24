@@ -11,6 +11,8 @@ export interface PointerInputHost {
   checkpoint(label: string): void;
   requestFrame(): void;
   silenceToolLoops(): void;
+  /** Re-shade the page around a point where a tool may just have painted. */
+  markToolReach(x: number, y: number): void;
 }
 
 export interface PointerInputController {
