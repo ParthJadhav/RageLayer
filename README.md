@@ -122,15 +122,26 @@ const { isOpen, toggle } = useRageLayer({ initialTool: "hammer" });
 The custom element is a complete toolbar that needs no framework wrapper:
 
 ```html
-<script type="module">
-  import "ragelayer/element";
-</script>
+<button id="destroy" type="button">Destroy this page</button>
 
-<rage-layer initial-tool="hammer"></rage-layer>
+<script type="module">
+  import "https://cdn.jsdelivr.net/npm/ragelayer@2/dist/element/index.js";
+
+  const rageLayer = document.createElement("rage-layer");
+  rageLayer.setAttribute("initial-tool", "hammer");
+  rageLayer.addEventListener("ragelayer-close", () => rageLayer.remove());
+
+  document.querySelector("#destroy").addEventListener("click", () => {
+    if (!rageLayer.isConnected) document.body.append(rageLayer);
+  });
+</script>
 ```
 
-It builds its UI in a shadow root, emits `ragelayer-close` when the visitor closes it, and disposes the
-engine when the element leaves the document.
+Paste it into an HTML file; it needs no build step. With a bundler, install `ragelayer` from npm and
+use `import "ragelayer/element";` instead of the URL; the rest is unchanged.
+
+The element builds its UI in a shadow root, emits `ragelayer-close` when the visitor closes it, and
+disposes the engine when it leaves the document.
 
 ### Svelte's own action
 
