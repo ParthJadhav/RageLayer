@@ -25,6 +25,7 @@ function makeInput(tool, overrides = {}) {
     checkpoint: () => {},
     requestFrame: () => {},
     silenceToolLoops: () => {},
+    markToolReach: () => {},
     ...overrides,
   };
   const input = createPointerInput(host);
@@ -110,5 +111,66 @@ describe("PointerInputController", () => {
     expect(input.pointer).toEqual({ x: 30, y: 40 });
     expect(input.artDownAt).toBe(4);
     expect(input.artUpAt).toBe(4);
+  });
+
+  test("a gesture marks the page where it was pressed and where it was released", () => {
+    const log = [];
+    const { container } = makeInput(
+      {
+        id: "probe",
+        name: "Probe",
+        icon: "p",
+        hint: "flick",
+        onDown: () => log.push("down"),
+        onUp: () => log.push("up"),
+      },
+      {
+        markToolReach: (x, y) => log.push([x, y]),
+        requestFrame: () => log.push("frame"),
+      },
+    );
+
+    container.dispatchEvent(pointerEvent("pointerdown", 10, 20));
+    window.dispatchEvent(pointerEvent("pointerup", 300, 40));
+
+    // Marked after the tool painted, and before the frame that shows it.
+    expect(log).toEqual(["down", [10, 20], "frame", "up", [300, 40], "frame"]);
+  });
+
+  test("a scripted strike marks the page where it landed", () => {
+    const log = [];
+    const { input } = makeInput(
+      {
+        id: "probe",
+        name: "Probe",
+        icon: "p",
+        hint: "strike",
+        onDown: () => log.push("down"),
+        onUp: () => log.push("up"),
+      },
+      {
+        markToolReach: (x, y) => log.push([x, y]),
+        requestFrame: () => log.push("frame"),
+      },
+    );
+
+    input.strike(30, 40);
+
+    expect(log).toEqual(["down", "up", [30, 40], "frame"]);
+  });
+
+  test("an administrative cancel marks nothing", () => {
+    const marks = [];
+    const { container, input } = makeInput(
+      { id: "probe", name: "Probe", icon: "p", hint: "drag" },
+      { markToolReach: (x, y) => marks.push([x, y]) },
+    );
+    container.dispatchEvent(pointerEvent("pointerdown", 10, 10));
+    marks.length = 0;
+
+    input.cancel();
+
+    expect(input.held).toBe(false);
+    expect(marks).toEqual([]);
   });
 });

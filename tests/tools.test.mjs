@@ -107,6 +107,86 @@ describe("hammer", () => {
   });
 });
 
+describe("blows that end before the next frame", () => {
+  /** Stand in for the WebGL surface, recording the regions each frame uploads. */
+  function recordUploads(engine) {
+    const { renderer } = engine.content;
+    const uploads = [];
+    renderer.available = true;
+    renderer.render = () => {
+      for (const rect of renderer.dirtyRects.slice(0, renderer.dirtyCount)) {
+        uploads.push({ ...rect });
+      }
+      renderer.dirtyCount = 0;
+    };
+    return uploads;
+  }
+
+  /** Fixed rolls: at 0.5 the first hammer blow cracks without breaking through. */
+  function withFixedRandom(run) {
+    const random = Math.random;
+    Math.random = () => 0.5;
+    try {
+      run();
+    } finally {
+      Math.random = random;
+    }
+  }
+
+  function covers(engine, uploads, x, y, reach = 96) {
+    const { dpr } = engine.content;
+    return uploads.some(
+      (rect) =>
+        rect.x0 <= (x - reach) * dpr &&
+        rect.y0 <= (y - reach) * dpr &&
+        rect.x1 >= (x + reach) * dpr &&
+        rect.y1 >= (y + reach) * dpr,
+    );
+  }
+
+  for (const tool of [hammer, gun]) {
+    test(`a quick ${tool.id} tap reaches the shaded page`, () => {
+      const engine = armed(tool);
+      const uploads = recordUploads(engine);
+
+      withFixedRandom(() => {
+        useTool(engine, [400, 300]);
+        tick(engine);
+      });
+
+      expect(covers(engine, uploads, 400, 300)).toBe(true);
+    });
+
+    test(`a scripted ${tool.id} strike reaches the shaded page`, () => {
+      const engine = armed(tool);
+      const uploads = recordUploads(engine);
+
+      withFixedRandom(() => {
+        engine.strike(400, 300);
+        tick(engine);
+      });
+
+      expect(covers(engine, uploads, 400, 300)).toBe(true);
+    });
+  }
+
+  test("a fast flick shows the crack where the hammer landed, not only where it let go", () => {
+    const engine = armed(hammer);
+    const uploads = recordUploads(engine);
+
+    withFixedRandom(() => {
+      useTool(engine, [
+        [200, 300],
+        [600, 300],
+      ]);
+      tick(engine);
+    });
+
+    expect(engine.pageOpacityAt(200, 300)).toBe(1);
+    expect(covers(engine, uploads, 200, 300)).toBe(true);
+  });
+});
+
 describe("gun", () => {
   test("a shot punches a hole clean through the page", () => {
     const engine = armed(gun);

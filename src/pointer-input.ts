@@ -95,6 +95,7 @@ export function createPointerInput(host: PointerInputHost): PointerInputControll
     artUpAt = host.nowSeconds();
     const toolEvent = event ? toToolEvent(event) : { ...pointer, dx: 0, dy: 0, buttons: 0 };
     host.getTool()?.onUp?.(host.engine, toolEvent);
+    host.markToolReach(toolEvent.x, toolEvent.y);
     host.silenceToolLoops();
     releasePointerCapture();
     host.requestFrame();
@@ -138,6 +139,7 @@ export function createPointerInput(host: PointerInputHost): PointerInputControll
     held = false;
     artUpAt = host.nowSeconds();
     tool.onUp?.(host.engine, { ...event, buttons: 0 });
+    host.markToolReach(x, y);
     host.requestFrame();
     return true;
   }
@@ -179,6 +181,9 @@ export function createPointerInput(host: PointerInputHost): PointerInputControll
     // even when they intentionally have no onDown handler.
     const toolEvent = toToolEvent(event);
     tool.onDown?.(host.engine, toolEvent);
+    // Marked now, not on the next frame: a quick press can be released, even
+    // somewhere else, before a frame ever sees it held.
+    host.markToolReach(toolEvent.x, toolEvent.y);
     host.requestFrame();
   }
 
