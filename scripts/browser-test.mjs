@@ -1034,6 +1034,86 @@ const checks = [
     },
   },
   {
+    name: "a positioned body does not shift or clip the copy",
+    async run(run) {
+      const pages = await run(`(async () => {
+        const open = async (body) => {
+          const frame = document.createElement('iframe');
+          frame.style.cssText = 'position:fixed;top:0;left:0;border:0;width:800px;height:400px';
+          frame.srcdoc = '<!doctype html><html style="background:#fff"><head><style>' +
+            'body{position:relative;' + body + '}</style></head><body>' +
+            '<div id="mark" style="height:40px;background:#f00"></div>' +
+            '<div style="height:1000px"></div></body></html>';
+          document.documentElement.append(frame);
+          try {
+            await new Promise((resolve) => (frame.onload = resolve));
+            const view = frame.contentWindow;
+            const doc = frame.contentDocument;
+            const root = doc.documentElement;
+            view.scrollTo(0, 10);
+            // Left, right, top and bottom in the document.
+            const edges = (el) => {
+              const { left, right, top, bottom } = el.getBoundingClientRect();
+              return [left + view.scrollX, right + view.scrollX, top + view.scrollY, bottom + view.scrollY];
+            };
+            const real = edges(doc.querySelector('#mark'));
+            const size = [root.scrollWidth, root.scrollHeight];
+            const script = doc.createElement('script');
+            script.type = 'module';
+            script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
+              "window.engine = mountRageLayer({ initialTool: null }); await engine.whenReady(); window.done = true;";
+            doc.head.append(script);
+            const deadline = performance.now() + 30000;
+            while (!view.done && performance.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            const { container, contentLayer } = view.engine;
+            const overlay = edges(container);
+            const { dpr } = contentLayer;
+            const { data, width } = contentLayer.ctx.getImageData(0, 0, 800 * dpr, 100 * dpr);
+            const xs = [];
+            const ys = [];
+            for (let i = 0; i < data.length; i += 4) {
+              if (data[i] < 240 || data[i + 1] > 20) continue;
+              xs.push((i / 4) % width);
+              ys.push(Math.floor(i / 4 / width));
+            }
+            const least = (list) => list.reduce((a, b) => Math.min(a, b), Infinity) / dpr;
+            const most = (list) => (list.reduce((a, b) => Math.max(a, b), -Infinity) + 1) / dpr;
+            // As shown: moved along with the overlay, and cut off where it ends.
+            const copy = [
+              overlay[0] + least(xs),
+              Math.min(overlay[1], overlay[0] + most(xs)),
+              overlay[2] + least(ys),
+              overlay[2] + most(ys),
+            ];
+            const result = { real, copy, overlay, size, open: [root.scrollWidth, root.scrollHeight] };
+            view.engine.dispose();
+            return result;
+          } finally {
+            frame.remove();
+          }
+        };
+        return {
+          centred: await open('max-width:500px;margin:20px auto'),
+          'default margin': await open('margin:8px'),
+        };
+      })()`);
+      for (const [name, page] of Object.entries(pages)) {
+        const detail = `${name}: ${JSON.stringify(page)}`;
+        assert(
+          page.overlay.join() === [0, page.size[0], 0, page.size[1]].join(),
+          `the overlay does not cover the document, ${detail}`,
+        );
+        assert(
+          page.copy.every((edge, i) => Math.abs(edge - page.real[i]) <= 1),
+          `the copy is not where the page is, ${detail}`,
+        );
+        assert(page.open.join() === page.size.join(), `opening resized the document, ${detail}`);
+      }
+    },
+  },
+  {
     name: "disposing puts the real page back and leaves nothing behind",
     async run(run) {
       await run("__dd.engine.dispose()");

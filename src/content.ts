@@ -71,10 +71,11 @@ export interface CaptureOptions {
    */
   source?: { x: number; y: number; width: number; height: number };
   /**
-   * The root's own resolved size, re-applied to the clone so html-to-image
-   * doesn't stretch it to fill the rasterization box (see `measureCapture`).
+   * The root's own resolved size and side margins, re-applied to the clone so
+   * html-to-image doesn't stretch it to fill the rasterization box (see
+   * `measureCapture`).
    */
-  rootSize?: { width: string; height: string };
+  rootSize?: { width: string; height: string; marginLeft?: string; marginRight?: string };
   /** The backdrop the browser paints behind the root (see `resolvePageBackdrop`). */
   backdrop?: PageBackdrop;
 }
@@ -418,6 +419,9 @@ export class ContentLayer {
         // clone keeps its real size and margins inside the margin-box raster.
         style: {
           ...backdrop.image,
+          // The same margins again under their logical name, which would win
+          // over the measured ones.
+          marginInline: "",
           ...options.rootSize,
         } as unknown as Partial<CSSStyleDeclaration>,
       });

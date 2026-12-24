@@ -122,6 +122,34 @@ describe("LiveContentSource staleness", () => {
     }
   });
 
+  test("the page is drawn together with its margins", async () => {
+    // `drawElementImage` ignores the margins of the element it is given, but
+    // `source` is where the page's margin box starts.
+    const proto = CanvasRenderingContext2D.prototype;
+    const draw = proto.drawElementImage;
+    const draws = [];
+    proto.drawElementImage = (...args) => draws.push(args);
+    try {
+      const { root } = makePage();
+      const source = new LiveContentSource();
+      sources.push(source);
+      await source.capture(root, 400, 600, 2, {
+        source: { x: 10, y: 20, width: 380, height: 580 },
+        rootSize: { width: "364px", height: "564px" },
+        filter: rejectIgnored,
+      });
+
+      const [box, x, y] = draws[0];
+      expect([x, y]).toEqual([20, 40]);
+      expect(box.style.width).toBe("380px");
+      expect(box.children).toHaveLength(1);
+      expect(box.firstElementChild.tagName).toBe("BODY");
+      expect(box.firstElementChild.style.width).toBe("364px");
+    } finally {
+      proto.drawElementImage = draw;
+    }
+  });
+
   test("the mirror is inert and hidden from assistive technology", async () => {
     await capturedPage();
     const host = document.querySelector('canvas[content="drawable"]');

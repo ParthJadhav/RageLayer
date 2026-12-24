@@ -154,15 +154,15 @@ export function createPointerInput(host: PointerInputHost): PointerInputControll
    */
   function followScroll() {
     if (isParked(client)) return;
-    const { scrollX, scrollY, originX, originY } = host.coordinates();
-    pointer.x = client.x + scrollX - originX;
-    pointer.y = client.y + scrollY - originY;
+    const { scrollX, scrollY } = host.coordinates();
+    pointer.x = client.x + scrollX;
+    pointer.y = client.y + scrollY;
   }
 
   function toToolEvent(event: PointerEvent): ToolPointerEvent {
-    const { scrollX, scrollY, originX, originY } = host.coordinates();
-    const x = event.clientX + scrollX - originX;
-    const y = event.clientY + scrollY - originY;
+    const { scrollX, scrollY } = host.coordinates();
+    const x = event.clientX + scrollX;
+    const y = event.clientY + scrollY;
     const toolEvent = {
       x,
       y,
@@ -207,9 +207,9 @@ export function createPointerInput(host: PointerInputHost): PointerInputControll
   function onPointerMove(event: PointerEvent) {
     if (!host.getTool() || !event.isPrimary) return;
     if (activePointerId !== null && event.pointerId !== activePointerId) return;
-    const { scrollX, scrollY, originX, originY } = host.coordinates();
-    const x = event.clientX + scrollX - originX;
-    const y = event.clientY + scrollY - originY;
+    const { scrollX, scrollY } = host.coordinates();
+    const x = event.clientX + scrollX;
+    const y = event.clientY + scrollY;
     pointer.x = x;
     pointer.y = y;
     client.x = event.clientX;

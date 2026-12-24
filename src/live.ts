@@ -245,7 +245,7 @@ export function mutationTouchesCapture(
 }
 
 export interface LiveCaptureOptions {
-  /** Where the root's border box sits in the layer, in CSS px. */
+  /** The root's margin box in the layer, in CSS px. */
   source: { x: number; y: number; width: number; height: number };
   rootSize?: { width: string; height: string };
   backdrop?: PageBackdrop;
@@ -349,10 +349,17 @@ export class LiveContentSource {
     }
     if (options.backdrop?.image) Object.assign(clone.style, options.backdrop.image);
 
-    clone.setAttribute("drawable", "");
-    if (this.mounted) host.replaceChild(clone, this.mounted);
-    else host.appendChild(clone);
-    this.mounted = clone;
+    // `drawElementImage` ignores the margins of the element it draws, so give it
+    // the margin box `source` describes. Margins collapse in there as they do on
+    // the page. The clone keeps the stacking context being drawn gave it.
+    clone.style.isolation = "isolate";
+    const box = document.createElement("div");
+    box.style.cssText = `all:unset;display:flow-root;width:${options.source.width}px`;
+    box.appendChild(clone);
+    box.setAttribute("drawable", "");
+    if (this.mounted) host.replaceChild(box, this.mounted);
+    else host.appendChild(box);
+    this.mounted = box;
 
     // `drawElementImage` needs the element to have generated boxes in the
     // *previous* rendering update — drawing in the same task throws

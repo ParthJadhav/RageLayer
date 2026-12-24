@@ -834,6 +834,127 @@ describe("layout tracking", () => {
     expect(engine.container.style.height).toBe("2000px");
     expect(engine.historyState.canUndo).toBe(true);
   });
+
+  describe("inside a positioned body", () => {
+    const measure = Element.prototype.getBoundingClientRect;
+    afterEach(() => {
+      Element.prototype.getBoundingClientRect = measure;
+      resetScroll();
+    });
+
+    /**
+     * Lay the overlay out from the corner of a positioned box at `left`/`top`
+     * in the document, the way a browser would. Returned so a test can move it.
+     */
+    function positionedBody(left, top) {
+      const block = { left, top };
+      Element.prototype.getBoundingClientRect = function () {
+        if (this.parentElement !== document.body) return measure.call(this);
+        return {
+          left: block.left + Number.parseFloat(this.style.left) - window.scrollX,
+          top: block.top + Number.parseFloat(this.style.top) - window.scrollY,
+        };
+      };
+      return block;
+    }
+
+    /** Where the overlay's corner is in the document. */
+    function corner(engine) {
+      const { left, top } = engine.container.getBoundingClientRect();
+      return { x: left + window.scrollX, y: top + window.scrollY };
+    }
+
+    test("the overlay covers the document, not the body", () => {
+      positionedBody(112, 8);
+
+      const engine = makeEngine();
+
+      expect(corner(engine)).toEqual({ x: 0, y: 0 });
+      expect(engine.container.style.width).toBe("1024px");
+      expect(engine.container.style.height).toBe("2000px");
+    });
+
+    test("opening on a scrolled page puts it in the same place", () => {
+      positionedBody(112, 8);
+      window.scrollX = 40;
+      window.scrollY = 700;
+
+      const engine = makeEngine();
+
+      expect(corner(engine)).toEqual({ x: 0, y: 0 });
+      expect(engine.container.style.top).toBe("-8px");
+    });
+
+    test("it stays there through repeated resizes", () => {
+      positionedBody(112, 8);
+      const engine = makeEngine();
+
+      for (const width of [1024, 900, 900, 1024]) {
+        setViewport(width, 768, 2000);
+        window.dispatchEvent(new Event("resize"));
+        expect(corner(engine)).toEqual({ x: 0, y: 0 });
+        expect(engine.container.style.width).toBe(`${width}px`);
+      }
+    });
+
+    test("it follows a body that moves while the document keeps its size", () => {
+      const body = positionedBody(112, 8);
+      const engine = makeEngine();
+
+      body.left = 40;
+      body.top = 60;
+      flushResizeObservers();
+
+      expect(corner(engine)).toEqual({ x: 0, y: 0 });
+    });
+
+    test("a tool works at the document point under the pointer", () => {
+      positionedBody(112, 8);
+      const engine = makeEngine();
+      const downs = [];
+      engine.registerTool({
+        id: "probe",
+        name: "Probe",
+        icon: "p",
+        hint: "h",
+        onDown: (_engine, { x, y }) => downs.push({ x, y }),
+      });
+      engine.setTool("probe");
+      const strike = () => engine.container.dispatchEvent(pointerEvent("pointerdown", 300, 200));
+
+      strike();
+      window.dispatchEvent(pointerEvent("pointerup", 300, 200));
+      window.scrollY = 500;
+      window.dispatchEvent(new Event("scroll"));
+      strike();
+
+      expect(corner(engine)).toEqual({ x: 0, y: 0 });
+      expect(downs).toEqual([
+        { x: 300, y: 200 },
+        { x: 300, y: 700 },
+      ]);
+    });
+  });
+
+  test("the overlay's old width leaves no scrollbar in a narrower window", () => {
+    setViewport(1024, 768);
+    const engine = makeEngine();
+
+    // A box wider than the window costs it a horizontal scrollbar's height.
+    setViewport(600, 768);
+    Object.defineProperty(document.documentElement, "scrollHeight", {
+      configurable: true,
+      get: () => (Number.parseFloat(engine.container.style.width) > 600 ? 753 : 768),
+    });
+    Object.defineProperty(document.documentElement, "clientHeight", {
+      configurable: true,
+      get: () => document.documentElement.scrollHeight,
+    });
+    window.dispatchEvent(new Event("resize"));
+
+    expect(engine.container.style.width).toBe("600px");
+    expect(engine.container.style.height).toBe("768px");
+  });
 });
 
 describe("history", () => {

@@ -116,6 +116,20 @@ describe("measureCapture", () => {
     }
   });
 
+  test("the clone is given the side margins the raster was measured with", () => {
+    // Chrome can report an auto margin as 0px now and as 200px by the time the
+    // page is cloned, which would push the clone out of its raster.
+    const element = root(
+      { x: 200, y: 0, width: 600, height: 700 },
+      { marginLeft: "0px", marginRight: "0px" },
+    );
+
+    const { source, rootSize } = measureCapture(element, 1000, 800, 12000);
+
+    expect(source).toMatchObject({ x: 200, width: 600 });
+    expect(rootSize).toMatchObject({ marginLeft: "0px", marginRight: "0px" });
+  });
+
   test("the layer grows to contain a root that overflows it", () => {
     const element = root({ x: 0, y: 200, width: 1000, height: 900 });
 

@@ -84,16 +84,6 @@ export class Overlay {
   fxHeight = 0;
   fxDpr = 1;
   viewportHeight = 0;
-  /**
-   * Document offset of the container, captured without forcing layout on every
-   * pointer event. Read via the `offsetParent` chain rather than
-   * `getBoundingClientRect` for two reasons: it can be cached across pointer
-   * events (the container's document anchor only moves on resize), and it
-   * ignores the shake transform, which would otherwise make the cursor's hit
-   * position jitter along with the screen.
-   */
-  originX = 0;
-  originY = 0;
   /** Where the fx canvas is currently parked. -1 forces the next reposition. */
   fxOffsetX = -1;
   fxOffsetY = -1;
@@ -211,19 +201,33 @@ export class Overlay {
   /**
    * Run `read` with the container collapsed, so the document measures as the
    * page alone. The container is part of the document's scrollable area: it
-   * would hold the document at the last height it was given, and can be all
-   * that is keeping a scrollbar there. Collapsed by height, because
+   * would hold the document at the last size it was given, and can be all
+   * that is keeping a scrollbar there. Collapsed by size, because
    * `display: none` would cancel the vignette's fade.
    */
   measureWithout<T>(read: () => T): T {
     const { style } = this.container;
-    const height = style.height;
-    style.height = "0";
+    const { width, height } = style;
+    style.width = style.height = "0";
     try {
       return read();
     } finally {
+      style.width = width;
       style.height = height;
     }
+  }
+
+  /**
+   * Put the container's corner on the document's. Its `left` and `top` count
+   * from its containing block, which is the body (or `target`) rather than the
+   * document when that is positioned. The shake moves the inner layers, so it
+   * does not show up in this rect.
+   */
+  private place() {
+    const { style } = this.container;
+    const { left, top } = this.measureWithout(() => this.container.getBoundingClientRect());
+    style.left = `${Number.parseFloat(style.left) - left - window.scrollX}px`;
+    style.top = `${Number.parseFloat(style.top) - top - window.scrollY}px`;
   }
 
   /**
@@ -232,6 +236,8 @@ export class Overlay {
    */
   resize(width: number, height: number, effectsPixelRatio: number): boolean {
     if (width === 0 || height === 0) return false;
+    // Even at an unchanged size: the body can move without resizing the document.
+    this.place();
     const dpr = pickPixelRatio(width, height);
     if (width === this.width && height === this.height && dpr === this.dpr) {
       this.resizeFx(effectsPixelRatio);
@@ -253,8 +259,8 @@ export class Overlay {
     this.width = width;
     this.height = height;
     this.dpr = dpr;
+    this.container.style.width = `${width}px`;
     this.container.style.height = `${height}px`;
-    this.measureOrigin();
     this.resizeFx(effectsPixelRatio);
 
     if (previous) {
@@ -487,20 +493,6 @@ export class Overlay {
     // The roll unwinds more slowly than the rattle, so a big hit leaves the
     // page visibly tilting back rather than snapping straight.
     this.shakeRoll *= Math.exp(-dt * 8);
-  }
-
-  /** Re-read the container's document anchor (only moves on reflow). */
-  measureOrigin() {
-    let x = 0;
-    let y = 0;
-    let element: HTMLElement | null = this.container;
-    while (element) {
-      x += element.offsetLeft;
-      y += element.offsetTop;
-      element = element.offsetParent as HTMLElement | null;
-    }
-    this.originX = x;
-    this.originY = y;
   }
 
   /**

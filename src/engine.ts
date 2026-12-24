@@ -340,8 +340,6 @@ export class RageLayerEngine implements RageLayerEngineApi {
       coordinates: () => ({
         scrollX: this.scrollX,
         scrollY: this.scrollY,
-        originX: this.overlay.originX,
-        originY: this.overlay.originY,
       }),
       nowSeconds: () => this.lastTime / 1000,
       checkpoint: (label) => {
