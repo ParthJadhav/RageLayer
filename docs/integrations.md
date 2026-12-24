@@ -159,7 +159,7 @@ For a ready-made toolbar, use the custom element — it needs no Svelte-specific
 
 <button onclick={() => (open = true)}>Destroy this page</button>
 {#if open}
-  <rage-layer initial-tool="hammer" on:ragelayer-close={() => (open = false)}></rage-layer>
+  <rage-layer initial-tool="hammer" onragelayer-close={() => (open = false)}></rage-layer>
 {/if}
 ```
 

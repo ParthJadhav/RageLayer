@@ -23,12 +23,25 @@ The custom element is the shortest path to a real toolbar on any stack — Svelt
 Qwik, Astro, or plain HTML — because it is just an element.
 
 ```html
-<script type="module">
-  import "ragelayer/element";
-</script>
+<button id="destroy" type="button">Destroy this page</button>
 
-<rage-layer initial-tool="hammer" sound></rage-layer>
+<script type="module">
+  import "https://unpkg.com/ragelayer@2/dist/element/index.js";
+
+  const rageLayer = document.createElement("rage-layer");
+  rageLayer.setAttribute("initial-tool", "hammer");
+  rageLayer.addEventListener("ragelayer-close", () => {
+    rageLayer.remove();
+  });
+
+  document.querySelector("#destroy").addEventListener("click", () => {
+    if (!rageLayer.isConnected) document.body.append(rageLayer);
+  });
+</script>
 ```
+
+Paste it into an HTML file; it needs no build step. With a bundler, install `ragelayer` from npm and
+use `import "ragelayer/element";` instead of the URL; the rest is unchanged.
 
 Importing the entry registers `<rage-layer>`. It builds its UI in a shadow root, so the host
 page's CSS cannot reach in and its own styles cannot leak out, and it disposes the engine when the
