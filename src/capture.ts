@@ -428,7 +428,8 @@ export interface CaptureGeometry {
     | "marginLeft"
     | "marginRight",
     string
-  >;
+  > &
+    Partial<Record<"transform" | "transformOrigin" | "translate", string>>;
 }
 
 /**
@@ -445,6 +446,27 @@ function usedTopMargin(root: HTMLElement, rootTop: number, ownMargin: number): n
   if (style.display !== "block") return ownMargin;
   const inset = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.borderTopWidth) || 0);
   return Math.max(ownMargin, rootTop - html.getBoundingClientRect().top - inset);
+}
+
+/**
+ * A transform has already moved the root's measured `rect`, so the clone must
+ * not be moved by it again. What scales and turns it is kept, about its centre:
+ * that puts the clone's centre on the centre of `rect` without having to work
+ * out how far the page's own origin and translation had moved it.
+ */
+function transformInPlace(root: HTMLElement, rect: DOMRect, style: CSSStyleDeclaration) {
+  const { transform, translate, rotate, scale } = style;
+  // A transform that does nothing would still change what the clone's fixed and
+  // absolute descendants are placed in.
+  if ([transform, translate, rotate, scale].every((value) => !value || value === "none")) return {};
+  const matrix = new DOMMatrix(transform);
+  matrix.e = matrix.f = 0;
+  const { offsetWidth: width, offsetHeight: height } = root;
+  return {
+    transform: matrix.toString(),
+    transformOrigin: `${width / 2}px ${height / 2}px`,
+    translate: `${Math.round((rect.width - width) / 2)}px ${Math.round((rect.height - height) / 2)}px`,
+  };
 }
 
 /**
@@ -489,6 +511,7 @@ export function measureCapture(
       marginTop: `${top}px`,
       marginLeft: style.marginLeft,
       marginRight: style.marginRight,
+      ...transformInPlace(root, rect, style),
     },
   };
 }

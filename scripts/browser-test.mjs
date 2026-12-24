@@ -1037,7 +1037,7 @@ const checks = [
     name: "a positioned body does not shift or clip the copy",
     async run(run) {
       const pages = await run(`(async () => {
-        const open = async (body) => {
+        const open = async (body, options = '') => {
           const frame = document.createElement('iframe');
           frame.style.cssText = 'position:fixed;top:0;left:0;border:0;width:800px;height:400px';
           frame.srcdoc = '<!doctype html><html style="background:#fff"><head><style>' +
@@ -1061,7 +1061,7 @@ const checks = [
             const script = doc.createElement('script');
             script.type = 'module';
             script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
-              "window.engine = mountRageLayer({ initialTool: null }); await engine.whenReady(); window.done = true;";
+              "window.engine = mountRageLayer({ initialTool: null," + options + " }); await engine.whenReady(); window.done = true;";
             doc.head.append(script);
             const deadline = performance.now() + 30000;
             while (!view.done && performance.now() < deadline) {
@@ -1094,12 +1094,19 @@ const checks = [
             frame.remove();
           }
         };
+        // Mounted outside the body, so its transform only applies to the copy.
+        const transformed = (css) => open('max-width:500px;margin:0;' + css,
+          "captureMode: 'snapshot', target: document.documentElement");
         return {
           centred: await open('max-width:500px;margin:20px auto'),
           'default margin': await open('margin:8px'),
           'percentage margins': await open('max-width:400px;margin:5% 10%;padding:0 5%'),
           fixed: await open('position:fixed;inset:0;margin:0'),
           absolute: await open('position:absolute;left:40px;top:30px;width:300px;margin:10px'),
+          'moved by a transform': await transformed('transform:translate(30px,40px)'),
+          'moved by translate': await transformed('translate:30px 40px'),
+          'scaled from its corner': await transformed('transform:scale(.8);transform-origin:0 0'),
+          'scaled from its top': await transformed('scale:.8;transform-origin:50% 0'),
         };
       })()`);
       for (const [name, page] of Object.entries(pages)) {

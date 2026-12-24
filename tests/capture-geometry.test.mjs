@@ -171,6 +171,91 @@ describe("measureCapture", () => {
     }
   });
 
+  describe("a transformed body", () => {
+    afterEach(() => {
+      delete document.body.getBoundingClientRect;
+      delete document.body.offsetWidth;
+      delete document.body.offsetHeight;
+    });
+
+    /** Measure a 1000 × 700 body that its transform shows at `rect`. */
+    function transformedBody(css, rect) {
+      document.body.style.cssText = `margin: 0; ${css}`;
+      stubRect(document.body, rect);
+      for (const [name, value] of [
+        ["offsetWidth", 1000],
+        ["offsetHeight", 700],
+      ]) {
+        Object.defineProperty(document.body, name, { configurable: true, value });
+      }
+      return measureCapture(document.body, 1000, 800, 12000);
+    }
+
+    /** Where a browser shows the clone, which copies any style it is not given. */
+    function shown({ source, rootSize }) {
+      const own = document.body.style;
+      const pair = (value) => value.split(" ").map(Number.parseFloat);
+      const [originX, originY] = pair(
+        rootSize.transformOrigin ?? (own.transformOrigin || "500px 350px"),
+      );
+      const [moveX, moveY] = pair(rootSize.translate ?? (own.translate || "0px 0px"));
+      const matrix = new DOMMatrix(rootSize.transform ?? own.transform);
+      const corners = [0, 1000].flatMap((x) =>
+        [0, 700].map((y) => matrix.transformPoint({ x: x - originX, y: y - originY })),
+      );
+      const left = source.x + Number.parseFloat(rootSize.marginLeft) + originX + moveX;
+      const top = source.y + Number.parseFloat(rootSize.marginTop) + originY + moveY;
+      const xs = corners.map(({ x }) => Math.round(left + x));
+      const ys = corners.map(({ y }) => Math.round(top + y));
+      return {
+        x: Math.min(...xs),
+        y: Math.min(...ys),
+        width: Math.max(...xs) - Math.min(...xs),
+        height: Math.max(...ys) - Math.min(...ys),
+      };
+    }
+
+    test("is not moved by its transform a second time in the copy", () => {
+      const cases = {
+        "matrix(1, 0, 0, 1, 0, 40)": { x: 0, y: 40, width: 1000, height: 700 },
+        "matrix(1, 0, 0, 1, -30, 40)": { x: -30, y: 40, width: 1000, height: 700 },
+        // Shrunk towards its corner, and towards its centre.
+        "matrix(0.8, 0, 0, 0.8, 0, 0); transform-origin: 0 0": {
+          x: 0,
+          y: 0,
+          width: 800,
+          height: 560,
+        },
+        "matrix(0.8, 0, 0, 0.8, 0, 0)": { x: 100, y: 70, width: 800, height: 560 },
+        // Upside down.
+        "matrix(-1, 0, 0, -1, 0, 0)": { x: 0, y: 0, width: 1000, height: 700 },
+      };
+      for (const [transform, rect] of Object.entries(cases)) {
+        const geometry = transformedBody(`transform: ${transform}`, rect);
+        expect({ transform, ...shown(geometry) }).toEqual({ transform, ...rect });
+      }
+    });
+
+    test("is not moved by its `translate` a second time either", () => {
+      const rect = { x: 0, y: 40, width: 1000, height: 700 };
+
+      const { source, rootSize } = transformedBody("translate: 0px 40px", rect);
+
+      expect(source.y).toBe(0);
+      expect(rootSize).toMatchObject({ marginTop: "40px", translate: "0px 0px" });
+    });
+
+    test("is the only one whose clone gets a transform", () => {
+      // Even one that moves nothing would make the clone what its fixed and
+      // absolute descendants are placed in.
+      const { rootSize } = transformedBody("", { x: 0, y: 0, width: 1000, height: 700 });
+
+      for (const name of ["transform", "transformOrigin", "translate"]) {
+        expect(rootSize).not.toHaveProperty(name);
+      }
+    });
+  });
+
   test("the layer grows to contain a root that overflows it", () => {
     const element = root({ x: 0, y: 200, width: 1000, height: 900 });
 
