@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { ContentLayer } from "../src/content.ts";
 import { RageLayerEngine } from "../src/engine.ts";
 import { hammer } from "../src/tools.ts";
 import {
   flushResizeObservers,
+  makeCanvas,
   pointerEvent,
   resetMediaMatches,
   resetScroll,
@@ -639,15 +641,41 @@ describe("layout tracking", () => {
       configurable: true,
       get: () => (scrollHeight() > height ? width - 15 : width),
     });
+  }
+
+  function resizeTo(engine, layout) {
+    layOut(engine, layout);
     window.dispatchEvent(new Event("resize"));
+  }
+
+  /** Stand in for the browser-only rasterizers, and count the full captures. */
+  function stubCapture(engine, { live }) {
+    const adopt = (layer, { width, height }) => {
+      layer.live = live;
+      layer.adopt(makeCanvas(width, height, "#3d6fb5"), width, height);
+    };
+    const captures = [];
+    engine.capture.rasterize = async (layer, geometry) => {
+      captures.push(geometry.height);
+      adopt(layer, geometry);
+      return live;
+    };
+    if (live) {
+      const repaint = () => makeCanvas(engine.width, engine.height, "#3d6fb5");
+      engine.capture.liveSource = { repaint, dispose() {} };
+    }
+    const layer = new ContentLayer();
+    adopt(layer, engine);
+    engine.capture.install(layer);
+    return captures;
   }
 
   test("a page that reflows shorter takes the overlay with it", () => {
     const engine = makeEngine();
-    layOut(engine, { width: 400, height: 768, page: 3000 });
+    resizeTo(engine, { width: 400, height: 768, page: 3000 });
     expect(engine.height).toBe(3000);
 
-    layOut(engine, { width: 1024, height: 768, page: 1200 });
+    resizeTo(engine, { width: 1024, height: 768, page: 1200 });
 
     expect(engine.height).toBe(1200);
     expect(engine.container.style.height).toBe("1200px");
@@ -658,11 +686,53 @@ describe("layout tracking", () => {
     const engine = makeEngine();
     expect(engine.height).toBe(768);
 
-    layOut(engine, { width: 1024, height: 500, page: 300 });
+    resizeTo(engine, { width: 1024, height: 500, page: 300 });
 
     expect(engine.height).toBe(500);
     expect(engine.width).toBe(1024);
     expect(engine.container.style.height).toBe("500px");
+  });
+
+  // An open menu that is positioned out of the flow makes the document taller,
+  // but closing it resizes neither the window nor an observed box.
+  const menuOpen = { width: 1024, height: 768, page: 900 };
+  const menuClosed = { width: 1024, height: 768, page: 300 };
+
+  test("a live refresh captures again when only the document got shorter", async () => {
+    const engine = makeEngine({ captureMode: "live", liveRefreshMs: 0 });
+    resizeTo(engine, menuOpen);
+    const captures = stubCapture(engine, { live: true });
+    expect(engine.content.height).toBe(900);
+
+    layOut(engine, menuClosed);
+    // Refreshing faster than the recapture's debounce must not hold it off.
+    for (let i = 0; i < 10; i++) {
+      await engine.refreshContent();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+
+    expect(engine.container.style.height).toBe("768px");
+    expect(captures).toEqual([768]);
+    expect(engine.content.width).toBe(1024);
+    expect(engine.content.height).toBe(768);
+    expect(engine.captureStatus).toBe("live");
+  });
+
+  test("the overlay follows a document that got shorter during the capture", async () => {
+    const engine = makeEngine();
+    resizeTo(engine, menuOpen);
+    const captures = stubCapture(engine, { live: false });
+    const rasterize = engine.capture.rasterize;
+    engine.capture.rasterize = (...args) => {
+      layOut(engine, menuClosed);
+      return rasterize(...args);
+    };
+
+    await engine.capture.capture();
+
+    expect(captures).toEqual([900, 768]);
+    expect(engine.content.height).toBe(768);
+    expect(engine.container.style.height).toBe("768px");
   });
 });
 

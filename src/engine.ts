@@ -304,7 +304,15 @@ export class RageLayerEngine implements RageLayerEngineApi {
     // putting them on the engine would widen its public API.
     const captureHost: CaptureHost = {
       overlay: this.overlay,
-      docSize: () => this.docSize(),
+      docSize: () => {
+        // Something out of the flow, such as an open menu, can change the
+        // document's height without a resize that the listeners below hear.
+        // An empty size never fits the overlay, so it would ask forever.
+        const size = this.docSize();
+        const fits = size.width === this.width && size.height === this.height;
+        if (!fits && size.width > 0 && size.height > 0) this.onWindowResize();
+        return size;
+      },
       refreshBand: () => this.refreshBand(),
       onElements: (elements) => {
         this.pageElements = elements;
