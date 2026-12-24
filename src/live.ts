@@ -26,7 +26,7 @@
  *   sits at `opacity: 0.005` behind every other layer instead.
  */
 
-import { type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
+import { type CaptureGeometry, type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
 
 /** Shape of the experimental 2D-context method we depend on. */
 type DrawElementImageCtx = CanvasRenderingContext2D & {
@@ -247,7 +247,7 @@ export function mutationTouchesCapture(
 export interface LiveCaptureOptions {
   /** The root's margin box in the layer, in CSS px. */
   source: { x: number; y: number; width: number; height: number };
-  rootSize?: { width: string; height: string };
+  rootSize?: Partial<CaptureGeometry["rootSize"]>;
   backdrop?: PageBackdrop;
   filter: (node: HTMLElement) => boolean;
 }
@@ -341,20 +341,28 @@ export class LiveContentSource {
     // The engine hides the real root with `visibility: hidden` in content mode,
     // and cloneNode copies that inline style along with everything else.
     clone.style.visibility = "visible";
-    if (options.rootSize) {
-      clone.style.width = options.rootSize.width;
-      clone.style.height = options.rootSize.height;
-    } else {
-      clone.style.width = `${options.source.width}px`;
-    }
     if (options.backdrop?.image) Object.assign(clone.style, options.backdrop.image);
 
     // `drawElementImage` ignores the margins of the element it draws, so give it
     // the margin box `source` describes. Margins collapse in there as they do on
-    // the page. The clone keeps the stacking context being drawn gave it.
-    clone.style.isolation = "isolate";
+    // the page. The height is for a fixed or absolute clone, which adds none.
     const box = document.createElement("div");
-    box.style.cssText = `all:unset;display:flow-root;width:${options.source.width}px`;
+    const { source } = options;
+    box.style.cssText = `all:unset;display:flow-root;width:${source.width}px;min-height:${source.height}px`;
+    // The clone keeps the stacking context being drawn gave it. Its transform
+    // was ignored as well, and `source` was measured with it.
+    const placed = {
+      width: `${source.width}px`,
+      ...options.rootSize,
+      isolation: "isolate",
+      transform: "none",
+      translate: "none",
+      rotate: "none",
+      scale: "none",
+    };
+    for (const [prop, value] of Object.entries(placed)) {
+      clone.style.setProperty(kebab(prop), value, "important");
+    }
     box.appendChild(clone);
     box.setAttribute("drawable", "");
     if (this.mounted) host.replaceChild(box, this.mounted);

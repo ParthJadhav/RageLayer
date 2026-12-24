@@ -412,10 +412,23 @@ export interface CaptureGeometry {
    * otherwise stretch the clone to the rasterization width, which — with the
    * margin box as the raster — would push the root past the right edge.
    *
-   * The side margins go with it: Chrome can report an `auto` margin on a
-   * positioned body as 0px here and as its real width once the page is cloned.
+   * The rest puts the clone's border box where `source` was measured to have
+   * it. `source` already includes the root's own `top` and `left`, and is not
+   * what the page resolved percentages against. Chrome can also report an
+   * `auto` margin on a positioned body as 0px here and as its real width once
+   * the page is cloned.
    */
-  rootSize: { width: string; height: string; marginLeft: string; marginRight: string };
+  rootSize: Record<
+    | "width"
+    | "height"
+    | "maxWidth"
+    | "padding"
+    | "inset"
+    | "marginTop"
+    | "marginLeft"
+    | "marginRight",
+    string
+  >;
 }
 
 /**
@@ -470,6 +483,10 @@ export function measureCapture(
     rootSize: {
       width: style.width,
       height: borderHeight === Math.round(rect.height) ? style.height : `${borderHeight}px`,
+      maxWidth: "none",
+      padding: style.padding,
+      inset: "auto",
+      marginTop: `${top}px`,
       marginLeft: style.marginLeft,
       marginRight: style.marginRight,
     },

@@ -1097,6 +1097,9 @@ const checks = [
         return {
           centred: await open('max-width:500px;margin:20px auto'),
           'default margin': await open('margin:8px'),
+          'percentage margins': await open('max-width:400px;margin:5% 10%;padding:0 5%'),
+          fixed: await open('position:fixed;inset:0;margin:0'),
+          absolute: await open('position:absolute;left:40px;top:30px;width:300px;margin:10px'),
         };
       })()`);
       for (const [name, page] of Object.entries(pages)) {

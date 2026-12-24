@@ -130,6 +130,47 @@ describe("measureCapture", () => {
     expect(rootSize).toMatchObject({ marginLeft: "0px", marginRight: "0px" });
   });
 
+  test("the clone is placed by the raster alone, not again by its own offsets", () => {
+    const element = root(
+      { x: 140, y: 80, width: 600, height: 700 },
+      {
+        position: "absolute",
+        top: "50px",
+        left: "40px",
+        margin: "30px 100px",
+        padding: "0px 60px",
+        maxWidth: "60%",
+      },
+    );
+
+    const { source, rootSize } = measureCapture(element, 1000, 800, 12000);
+
+    expect(source).toMatchObject({ x: 40, y: 50, width: 800 });
+    expect(rootSize).toMatchObject({
+      inset: "auto",
+      marginTop: "30px",
+      marginLeft: "100px",
+      marginRight: "100px",
+      padding: "0px 60px",
+      maxWidth: "none",
+    });
+  });
+
+  test("a body's offset from the top becomes the clone's margin", () => {
+    // The raster starts at the top of the document, whatever moved the body
+    // down from there: its own margin, a child's, or `top`.
+    document.body.style.cssText = "position: relative; top: 20px; margin: 8px";
+    stubRect(document.body, { x: 8, y: 28, width: 1008, height: 700 });
+    try {
+      const { source, rootSize } = measureCapture(document.body, 1024, 800, 12000);
+
+      expect(source.y).toBe(0);
+      expect(rootSize.marginTop).toBe("28px");
+    } finally {
+      delete document.body.getBoundingClientRect;
+    }
+  });
+
   test("the layer grows to contain a root that overflows it", () => {
     const element = root({ x: 0, y: 200, width: 1000, height: 900 });
 

@@ -150,6 +150,60 @@ describe("LiveContentSource staleness", () => {
     }
   });
 
+  test("only its measured margins move the clone inside the drawn box", async () => {
+    // `source` is where the page ended up. An offset, a transform or a
+    // percentage of the narrower box would move the clone a second time, and a
+    // fixed clone gives the box no height of its own to be drawn with.
+    const proto = CanvasRenderingContext2D.prototype;
+    const draw = proto.drawElementImage;
+    const draws = [];
+    proto.drawElementImage = (...args) => draws.push(args);
+    const page = document.createElement("style");
+    page.textContent =
+      "body { position: fixed; top: -300px; left: 40px; margin: 5% 10%; padding: 0 10%; max-width: 60% }";
+    document.head.append(page);
+    try {
+      const { root } = makePage();
+      root.style.transform = "translate(50px, 20px)";
+      root.style.translate = "-50%";
+      const source = new LiveContentSource();
+      sources.push(source);
+      const rootSize = {
+        width: "600px",
+        height: "564px",
+        inset: "auto",
+        marginTop: "50px",
+        marginLeft: "100px",
+        marginRight: "100px",
+        padding: "0px 100px",
+        maxWidth: "none",
+      };
+      await source.capture(root, 1000, 600, 1, {
+        source: { x: 0, y: 0, width: 800, height: 614 },
+        rootSize,
+        filter: rejectIgnored,
+      });
+
+      const [box] = draws[0];
+      const { style } = box.firstElementChild;
+      expect(box.style.width).toBe("800px");
+      expect(box.style.minHeight).toBe("614px");
+      expect(style.marginTop).toBe("50px");
+      expect(style.marginLeft).toBe("100px");
+      expect(style.marginRight).toBe("100px");
+      expect(style.paddingLeft).toBe("100px");
+      expect(style.maxWidth).toBe("none");
+      expect(style.inset).toBe("auto");
+      expect([style.transform, style.translate]).toEqual(["none", "none"]);
+      // A stylesheet's own `!important` must not win over the measurement.
+      expect(style.getPropertyPriority("margin-left")).toBe("important");
+    } finally {
+      proto.drawElementImage = draw;
+      page.remove();
+      document.body.removeAttribute("style");
+    }
+  });
+
   test("the mirror is inert and hidden from assistive technology", async () => {
     await capturedPage();
     const host = document.querySelector('canvas[content="drawable"]');
