@@ -1708,7 +1708,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
    * into the post-processing chain.
    */
   private resize() {
-    const { width, height } = this.docSize();
+    const { width, height } = this.overlay.measureWithout(() => this.docSize());
     this.overlay.resize(width, height, this.opts.effectsPixelRatio);
     this.fitPostFXToOverlay();
   }
@@ -1755,7 +1755,10 @@ export class RageLayerEngine implements RageLayerEngineApi {
     if (this.contentLayer?.ready) {
       clearTimeout(this.resizeTimer);
       this.resizeTimer = window.setTimeout(() => {
-        if (!this.disposed) this.capture.recaptureAfterReflow();
+        if (this.disposed) return;
+        // The page may have settled at another height since the last event.
+        this.resize();
+        this.capture.recaptureAfterReflow();
       }, 350);
     }
   };

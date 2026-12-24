@@ -126,6 +126,9 @@ export class Overlay {
       zIndex: String(options.zIndex),
       pointerEvents: "none",
       overflow: "hidden",
+      // A page rule like `* { transition: all }` would delay the collapse in
+      // `measureWithout`.
+      transition: "none",
     } satisfies Partial<CSSStyleDeclaration>);
 
     // Keep the document-sized clip still. Shaking the container itself can
@@ -203,6 +206,24 @@ export class Overlay {
   /** Reveal (or hide) the void backdrop behind the page. */
   showVoid(visible: boolean) {
     this.voidLayer.style.display = visible ? "block" : "none";
+  }
+
+  /**
+   * Run `read` with the container collapsed, so the document measures as the
+   * page alone. The container is part of the document's scrollable area: it
+   * would hold the document at the last height it was given, and can be all
+   * that is keeping a scrollbar there. Collapsed by height, because
+   * `display: none` would cancel the vignette's fade.
+   */
+  measureWithout<T>(read: () => T): T {
+    const { style } = this.container;
+    const height = style.height;
+    style.height = "0";
+    try {
+      return read();
+    } finally {
+      style.height = height;
+    }
   }
 
   /**

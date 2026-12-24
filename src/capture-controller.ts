@@ -215,7 +215,10 @@ export class CaptureController {
     this.refreshing = true;
     try {
       const doc = this.host.docSize();
-      const geometry = measureCapture(this.root, doc.width, doc.height, MAX_CAPTURE_HEIGHT);
+      // A page shorter than the copy still fits on it. Waiting for the two to
+      // match would freeze the picture while an animation moves the page's end.
+      const height = Math.max(doc.height, layer.height);
+      const geometry = measureCapture(this.root, doc.width, height, MAX_CAPTURE_HEIGHT);
       // A reflow invalidates the whole capture; the resize handler owns that.
       if (geometry.width !== layer.width || geometry.height !== layer.height) return;
 
