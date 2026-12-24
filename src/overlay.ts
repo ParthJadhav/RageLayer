@@ -235,7 +235,9 @@ export class Overlay {
   /**
    * Move the container from the corner of a positioned body onto the document.
    * Not while the body is transformed: where that shows it, often only for the
-   * length of an animation, is not where it is laid out.
+   * length of an animation, is not where it is laid out. Nor where <html> and
+   * the body both set an overflow: that makes the body scroll itself, and an
+   * overlay wider than the body would give it a scrollbar.
    *
    * A copy of the page fits only the corner it was drawn for, so which one it
    * is changes with the document's size alone, as that takes a new copy.
@@ -243,13 +245,18 @@ export class Overlay {
   private place(documentWidth: number, resized: boolean) {
     const { container } = this;
     const { style } = container;
-    const { position, transform, translate, rotate, scale } = getComputedStyle(document.body);
+    const { position, overflow, transform, translate, rotate, scale } = getComputedStyle(
+      document.body,
+    );
     const transformed = [transform, translate, rotate, scale].some((v) => v && v !== "none");
-    if (!resized && (transformed || !this.bodyAt)) return;
+    const scrolls =
+      overflow !== "visible" && getComputedStyle(document.documentElement).overflow !== "visible";
+    const skip = transformed || scrolls;
+    if (!resized && (skip || !this.bodyAt)) return;
 
     Object.assign(style, { top: "0", left: "0", width: "100%" });
     const positioned = container.offsetParent === document.body && position !== "static";
-    if (resized && (transformed || !positioned)) {
+    if (resized && (skip || !positioned)) {
       this.bodyAt = null;
       return;
     }

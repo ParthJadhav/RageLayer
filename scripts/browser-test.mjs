@@ -1133,6 +1133,62 @@ const checks = [
     },
   },
   {
+    name: "a body that scrolls itself gets no scrollbar from the overlay",
+    async run(run) {
+      const pages = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;top:0;left:0;border:0;width:800px;height:400px';
+        const pages = {};
+        try {
+          // <html> sets an overflow too, so the body keeps its own.
+          for (const [name, body] of Object.entries({
+            'full width': 'margin:0;height:100%;overflow:auto',
+            centred: 'max-width:500px;margin:0 auto;height:100%;overflow:auto',
+            'sideways only': 'max-width:500px;margin:0 auto;overflow-x:auto',
+          })) {
+            const loaded = new Promise((resolve) => (frame.onload = resolve));
+            // A scrollbar that takes up space on every platform.
+            frame.srcdoc = '<!doctype html><style>html{height:100%;overflow:hidden}' +
+              'body::-webkit-scrollbar{width:15px;height:15px}' +
+              'body{position:relative;' + body + '}</style><div style="height:1000px"></div>';
+            if (!frame.isConnected) document.documentElement.append(frame);
+            await loaded;
+            const view = frame.contentWindow;
+            const doc = frame.contentDocument;
+            const size = () => [doc.documentElement, doc.body].flatMap((el) =>
+              [el.clientWidth, el.clientHeight, el.scrollWidth, el.scrollHeight]);
+            const page = size();
+            const script = doc.createElement('script');
+            script.type = 'module';
+            script.textContent = "import { RageLayerEngine } from '/dist/index.js';" +
+              "window.engine = new RageLayerEngine({ captureContent: false });";
+            doc.head.append(script);
+            const deadline = performance.now() + 30000;
+            while (!view.engine && performance.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            const open = size();
+            view.dispatchEvent(new Event('resize'));
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            const resized = size();
+            doc.body.scrollTo(100, 0);
+            pages[name] = { page, open, resized, scrolled: doc.body.scrollLeft };
+            view.engine.dispose();
+          }
+          return pages;
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      for (const [name, { page, open, resized, scrolled }] of Object.entries(pages)) {
+        const detail = `${name}: ${JSON.stringify({ page, open, resized, scrolled })}`;
+        assert(open.join() === page.join(), `opening resized the page, ${detail}`);
+        assert(resized.join() === page.join(), `a resize added a scrollbar, ${detail}`);
+        assert(scrolled === 0, `the body now scrolls sideways, ${detail}`);
+      }
+    },
+  },
+  {
     name: "a zoomed window gets no scrollbar from the overlay",
     async run(run) {
       const pages = await run(`(async () => {

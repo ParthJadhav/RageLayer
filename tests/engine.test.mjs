@@ -1020,6 +1020,42 @@ describe("layout tracking", () => {
       }
     });
 
+    // The window scrolls by <html>'s overflow, so the body keeps its own and
+    // scrolls itself: anything wider than it would give it a scrollbar.
+    test("a body that scrolls itself gets no scrollbar from the overlay", () => {
+      const { style: html } = document.documentElement;
+      try {
+        // 15px of the window go to the body's own scrollbar.
+        positionedBody(0, 0, 1009);
+        html.overflow = "hidden";
+        document.body.style.overflow = "auto";
+        const engine = makeEngine();
+        expect(place(engine).width).toBe(1009);
+        window.dispatchEvent(new Event("resize"));
+        const { top, left, width } = engine.container.style;
+        expect([top, left, width]).toEqual(["0px", "0px", "100%"]);
+      } finally {
+        html.removeProperty("overflow");
+      }
+    });
+
+    test("overflow on <html> or the body alone scrolls the window, not the body", () => {
+      const body = document.body.style;
+      const { style: html } = document.documentElement;
+      try {
+        for (const style of [html, body]) {
+          positionedBody(112, 8);
+          style.overflow = "hidden auto";
+          const engine = makeEngine();
+          expect(place(engine)).toEqual({ x: 0, y: 0, width: 1024 });
+          engine.dispose();
+          style.removeProperty("overflow");
+        }
+      } finally {
+        html.removeProperty("overflow");
+      }
+    });
+
     test("a body that stops being positioned gets the overlay back as it was", () => {
       positionedBody(112, 8);
       const engine = makeEngine();
