@@ -794,6 +794,294 @@ const checks = [
     },
   },
   {
+    name: "content below the capture cap stays visible and clickable while open",
+    async run(run) {
+      const page = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;inset:0;width:400px;height:300px';
+        frame.srcdoc = '<!doctype html><html style="background:#fff"><style>.done{visibility:hidden}' +
+          '.invisible{visibility:hidden!important}.bar{top:0;height:20px;margin:0}</style>' +
+          '<body style="margin:0"><nav id="nav" class="bar" style="position:fixed">Nav</nav><article>' +
+          '<div id="header" class="bar" style="position:sticky">Header</div>' +
+          // Ends above the cap, so its last rows are cut off, though they measure below it.
+          '<div style="position:absolute;left:200px;top:11000px;width:80px;height:400px;overflow:auto">' +
+          '<div style="height:1500px"></div><a id="row" href="#">Row</a>' +
+          '<a id="virtual" href="#" style="position:absolute;top:1550px">Virtual</a></div>' +
+          // Cuts nothing off here: the menu is placed against the page.
+          '<div style="height:20px;overflow:hidden">' +
+          '<a id="menu" href="#" style="position:absolute;left:200px;top:12700px">Menu</a></div>' +
+          // The field named "children" shadows the form's own property.
+          '<form style="margin:0"><input name="children">' +
+          '<p id="above" style="margin:0;height:12500px">Above</p>' +
+          '<button id="below" style="display:block;height:40px;visibility:inherit">Below</button></form>' +
+          '<p id="hidden" style="visibility:hidden">Hidden by the page</p>' +
+          '<button id="more" style="transition:all .15s">Load more</button>' +
+          '<h2 id="heading" class="bar" style="position:sticky">Heading</h2>' +
+          '<p id="important" class="invisible" style="visibility:inherit!important">Important</p>' +
+          '<site-nav><template shadowrootmode="open"><nav style="position:fixed;left:200px;top:0"><slot></slot></nav>' +
+          '</template><a id="home" href="#">Home</a></site-nav>' +
+          '<div>Footer<p id="chat" style="position:fixed;right:0;bottom:0">Chat</p>' +
+          '<p id="toast" style="position:fixed;left:0;bottom:0">Saved</p>' +
+          // Measures nothing itself, as all it holds is placed against it.
+          '<div style="position:fixed;right:20px;bottom:60px">' +
+          '<button id="help" style="position:absolute;right:0;bottom:0">Help</button></div>' +
+          '<a id="corner" href="#" style="position:absolute;right:0;top:0">Corner</a>' +
+          '<button id="raised" style="position:relative;top:-1500px">Raised</button></div>' +
+          // Moved up as far, but its box cuts that off.
+          '<div style="height:20px;overflow:hidden">' +
+          '<p id="slides" style="margin:0;height:1520px;transform:translateY(-1500px)">Slides</p></div>' +
+          '<div style="height:1000px"></div></article>' +
+          // All it has below the cap is this button.
+          '<web-app style="position:absolute;top:0;right:0;width:100px;height:13500px">' +
+          '<template shadowrootmode="open"><style>.done{visibility:hidden}</style>' +
+          '<button style="position:absolute;top:13400px">Send</button></template></web-app></body></html>';
+        document.documentElement.append(frame);
+        try {
+          await new Promise((resolve) => (frame.onload = resolve));
+          const win = frame.contentWindow;
+          const doc = frame.contentDocument;
+          // A plain XML node has no inline style to keep it visible with.
+          const note = doc.createElementNS('urn:x', 'note');
+          note.textContent = 'Note';
+          doc.querySelector('article').append(note);
+          const script = doc.createElement('script');
+          script.type = 'module';
+          script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
+            "window.engine = mountRageLayer({ initialTool: null }); await engine.whenReady(); window.done = true;";
+          doc.head.append(script);
+          const settle = async (ready) => {
+            const deadline = performance.now() + 30000;
+            while (!ready() && performance.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+          };
+          await settle(() => win.done);
+
+          const see = (id) => win.getComputedStyle(doc.getElementById(id)).visibility;
+          const hit = (id) => {
+            const el = doc.getElementById(id);
+            el.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const box = el.getBoundingClientRect();
+            return doc.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === el;
+          };
+          const open = {
+            above: see('above'),
+            below: see('below'),
+            hidden: see('hidden'),
+            more: see('more'),
+            important: see('important'),
+            boxed: ['row', 'virtual', 'menu'].map(see),
+            hit: hit('below'),
+          };
+
+          // Infinite scroll: the capped size does not change, so nothing is
+          // captured again. The last batch hides its button. Neither element's
+          // own transition may pass for the page hiding or showing it.
+          const layer = win.engine.contentLayer;
+          const card = doc.createElement('div');
+          card.id = 'card';
+          card.textContent = 'Added later';
+          card.style.cssText = 'height:40px;transition:all 1s';
+          doc.querySelector('article').append(card);
+          doc.getElementById('more').classList.add('done');
+          // Far enough down for both sticky elements to be stuck.
+          win.scrollTo({ top: 13000, behavior: 'instant' });
+          await settle(() => see('card') === 'visible');
+          const added = {
+            card: see('card'),
+            more: see('more'),
+            heading: see('heading'),
+            bars: ['nav', 'header', 'chat', 'help', 'home', 'corner', 'raised'].map(see),
+            slides: see('slides'),
+            hit: hit('card'),
+            kept: win.engine.contentLayer === layer,
+          };
+
+          // Hidden by a class alone, and shown again. No size changes, and what
+          // is typed below the cap keeps its focus.
+          doc.getElementById('below').focus({ preventScroll: true });
+          doc.getElementById('card').classList.add('done');
+          await settle(() => see('card') === 'hidden');
+          const restyled = [see('card')];
+          doc.getElementById('card').classList.remove('done');
+          await settle(() => see('card') === 'visible');
+          restyled.push(see('card'), doc.activeElement.id);
+
+          // The same for an inline style around what is below the cap, and then
+          // for a button that is alone in its shadow root.
+          const send = doc.querySelector('web-app').shadowRoot.querySelector('button');
+          const article = doc.querySelector('article');
+          const both = () => win.getComputedStyle(send).visibility + ' ' + see('below');
+          const toggled = [];
+          for (const [toggle, expected] of [
+            [() => (article.style.visibility = 'hidden'), 'visible hidden'],
+            [() => (article.style.visibility = ''), 'visible visible'],
+            [() => send.classList.add('done'), 'hidden visible'],
+            [() => send.classList.remove('done'), 'visible visible'],
+          ]) {
+            toggle();
+            await settle(() => both() === expected);
+            toggled.push(both());
+          }
+
+          // The page dismisses its toast before the layer closes.
+          doc.getElementById('toast').style.visibility = 'hidden';
+          win.engine.dispose();
+          const inline = (id) => doc.getElementById(id).style.visibility;
+          return {
+            open,
+            added,
+            restyled,
+            toggled,
+            closed: [doc.body.style.visibility, inline('below'), inline('hidden'), inline('more'), inline('card')],
+            around: [article.style.visibility, send.style.visibility],
+            over: ['chat', 'help', 'home', 'corner', 'raised', 'toast'].map(inline),
+            boxed: ['row', 'virtual', 'menu'].map(inline),
+            important: doc.getElementById('important').style.cssText,
+            heading: doc.getElementById('heading').style.cssText,
+          };
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      assert(page.open.above === "hidden", "the captured part of the page was not hidden");
+      assert(page.open.below === "visible", "content below the cap was hidden");
+      assert(page.open.hit, "content below the cap could not be clicked");
+      assert(page.open.hidden === "hidden", "content the page hides was revealed");
+      assert(page.open.more === "visible", "the button below the cap was hidden");
+      assert(page.open.important === "visible", "a stylesheet rule hid an important inline value");
+      assert(
+        page.open.boxed.join() === "hidden,hidden,visible",
+        `two rows cut off above the cap and a menu that is not were "${page.open.boxed}"`,
+      );
+      assert(page.added.card === "visible", "content added below the cap stayed hidden");
+      assert(page.added.more === "hidden", "a button the page hid while open stayed visible");
+      assert(page.added.heading === "visible", "a sticky heading below the cap was hidden");
+      assert(
+        page.added.bars.join() === "hidden,hidden,hidden,hidden,hidden,hidden,hidden",
+        `elements that lie over the captured page were "${page.added.bars}"`,
+      );
+      assert(page.added.slides === "visible", "content clipped to below the cap was hidden");
+      assert(page.added.hit, "content added below the cap could not be clicked");
+      assert(page.added.kept, "adding content below the cap threw the capture away");
+      assert(
+        page.restyled.join() === "hidden,visible,below",
+        `hiding by class and showing again, with focus kept, gave "${page.restyled}"`,
+      );
+      assert(
+        page.toggled.join() === "visible hidden,visible visible,hidden visible,visible visible",
+        `hiding and showing the article, then a lone button, gave "${page.toggled}"`,
+      );
+      assert(page.around.join() === ",", `they came back as "${page.around}"`);
+      assert(
+        page.closed.join() === ",inherit,hidden,,",
+        `inline visibility came back as "${page.closed}"`,
+      );
+      assert(
+        page.over.join() === ",,,,,hidden",
+        `elements that lie over the captured page came back as "${page.over}"`,
+      );
+      assert(page.boxed.join() === ",,", `the rows and the menu came back as "${page.boxed}"`);
+      assert(
+        page.important === "visibility: inherit !important;",
+        `the important inline value came back as "${page.important}"`,
+      );
+      assert(
+        page.heading === "position: sticky;",
+        `the sticky heading came back as "${page.heading}"`,
+      );
+    },
+  },
+  {
+    name: "the custom element stays usable in a footer below the capture cap",
+    async run(run) {
+      const page = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;inset:0;width:800px;height:600px';
+        // A body no taller than the screen, whose overflow is the viewport's.
+        frame.srcdoc = '<!doctype html><html style="height:100%">' +
+          '<body style="margin:0;background:#fff;height:100%;overflow-x:hidden">' +
+          '<nav style="position:fixed"><dialog id="outside">Log in</dialog></nav>' +
+          '<div id="tip" popover="manual">Tip</div>' +
+          '<p style="margin:0;height:12500px">Article</p>' +
+          // Its transition must not pass for the chat showing itself.
+          '<footer style="height:1000px;transition:all .15s"><button>Destroy this page</button>' +
+          '<rage-layer></rage-layer><dialog id="inside">Sign up</dialog>' +
+          '<p id="chat" style="position:fixed;right:0;top:0">Chat</p></footer></body></html>';
+        document.documentElement.append(frame);
+        try {
+          await new Promise((resolve) => (frame.onload = resolve));
+          const win = frame.contentWindow;
+          const doc = frame.contentDocument;
+          const script = doc.createElement('script');
+          script.type = 'module';
+          script.textContent = "import '/dist/element/index.js';" +
+            "await document.querySelector('rage-layer').rageLayerEngine.whenReady(); window.done = true;";
+          doc.head.append(script);
+          const deadline = performance.now() + 30000;
+          while (!win.done && performance.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          // Past the footer's transition.
+          await new Promise((resolve) => setTimeout(resolve, 300));
+
+          const see = (el) => win.getComputedStyle(el).visibility;
+          // What a click in the footer can put on top of everything. A hidden
+          // modal would leave the toolbar inert, with nothing to close.
+          const onTop = [];
+          for (const id of ['inside', 'outside', 'tip']) {
+            const box = doc.getElementById(id);
+            if (box.popover) box.showPopover();
+            else box.showModal();
+            // Past the look at the page that opening it brings about.
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            const { left, top, width, height } = box.getBoundingClientRect();
+            const hit = doc.elementFromPoint(left + width / 2, top + height / 2) === box;
+            onTop.push(see(box) + ' ' + hit);
+            if (box.popover) box.hidePopover();
+            else box.close();
+          }
+
+          const element = doc.querySelector('rage-layer');
+          const button = element.shadowRoot.querySelector('button');
+          const box = button.getBoundingClientRect();
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          const open = {
+            article: see(doc.querySelector('p')),
+            footer: see(doc.querySelector('footer')),
+            chat: see(doc.getElementById('chat')),
+            toolbar: see(element),
+            button: see(button),
+            hit: button.contains(element.shadowRoot.elementFromPoint(x, y)),
+          };
+          element.remove();
+          const inline = (el) => el.style.visibility;
+          return {
+            open,
+            onTop,
+            closed: [doc.body, doc.querySelector('footer'), doc.getElementById('chat'), element].map(inline),
+            around: ['inside', 'outside', 'tip'].map((id) => inline(doc.getElementById(id))),
+          };
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      assert(page.open.article === "hidden", "the captured part of the page was not hidden");
+      assert(page.open.footer === "visible", "the footer below the cap was hidden");
+      assert(page.open.toolbar === "visible", "the toolbar in the footer was hidden");
+      assert(page.open.button === "visible", "the toolbar's buttons were hidden");
+      assert(page.open.hit, "the toolbar's buttons could not be clicked");
+      assert(page.open.chat === "hidden", "a fixed element in the footer lay under the copy");
+      assert(
+        page.onTop.join() === "visible true,visible true,visible true",
+        `two dialogs and a popover opened from below the cap were "${page.onTop}"`,
+      );
+      assert(page.closed.join() === ",,,", `inline visibility came back as "${page.closed}"`);
+      assert(page.around.join() === ",,", `the dialogs and popover came back as "${page.around}"`);
+    },
+  },
+  {
     name: "opening does not move a page whose first margin collapses through the body",
     async run(run) {
       const top = await run(`(async () => {

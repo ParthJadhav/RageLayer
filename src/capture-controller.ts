@@ -25,7 +25,7 @@
 import { MAX_CAPTURE_HEIGHT, measureCapture, pickPixelRatio, resolvePageBackdrop } from "./capture";
 import { ContentLayer } from "./content";
 import { harvestElements, type PageElement } from "./elements";
-import { LiveContentSource, supportsLiveCapture } from "./live";
+import { LiveContentSource, supportsLiveCapture, twinOf } from "./live";
 import type { Overlay } from "./overlay";
 import type { PerfCounterSink } from "./perf-counters";
 import { DEFAULT_SURFACE_PARAMS, type SurfaceParams } from "./surface";
@@ -77,6 +77,87 @@ export interface CaptureHost {
  */
 const MAX_RESIZE_RETRIES = 3;
 
+/** Shortest wait between looks at what the page restyled; each goes over all of the page. */
+const RESTYLE_WAIT_MS = 250;
+
+/**
+ * What the browser puts on top of everything, our copy included. In `:is`, as a
+ * selector this browser does not know would otherwise throw.
+ */
+const TOP_LAYER = ":is(:modal, :fullscreen, :popover-open)";
+
+/**
+ * The style of `el` as things stand. Hiding the root, or leaving content mode,
+ * starts a visibility transition on anything with `transition: all`, which reads
+ * as hidden until its first frame on the way in and as visible until its last on
+ * the way out, so that is settled first.
+ */
+function settledStyle(el: Element): CSSStyleDeclaration {
+  for (const animation of el.getAnimations()) {
+    if ((animation as CSSTransition).transitionProperty === "visibility") animation.finish();
+  }
+  return getComputedStyle(el);
+}
+
+/**
+ * `el[key]` as the element's own type defines it. A form's named fields shadow
+ * its built-ins: with `<input name="children">`, `form.children` is that input.
+ */
+function builtIn<K extends "children" | "offsetParent" | "style">(
+  el: HTMLElement,
+  key: K,
+): HTMLElement[K] {
+  return Reflect.get(Object.getPrototypeOf(el), key, el);
+}
+
+/**
+ * The elements laid out directly inside `el`. What a web component is given shows
+ * up where its shadow root has a slot for it, such as in a fixed bar in there.
+ */
+function laidOutIn(el: HTMLElement): Iterable<Element> {
+  if (el.shadowRoot) return el.shadowRoot.children;
+  const slotted = el instanceof HTMLSlotElement ? el.assignedElements() : [];
+  return slotted.length > 0 ? slotted : builtIn(el, "children");
+}
+
+/** An inline value and its priority, as `setProperty` takes them. */
+type Inline = [value: string, priority: string];
+
+function inline(style: CSSStyleDeclaration, property: string): Inline {
+  return [style.getPropertyValue(property), style.getPropertyPriority(property)];
+}
+
+/** Inline visibility written over the page's own while in content mode. */
+interface VisibilityEdit {
+  el: HTMLElement;
+  /** From the root down to the element, as they are laid out. */
+  path: Element[];
+  written: Inline;
+  own: Inline;
+}
+
+/** Undo an edit on `el`, unless the page has written a value of its own since. */
+function undoEdit({ written, own }: VisibilityEdit, el: Node | null) {
+  const style = el && builtIn(el as HTMLElement, "style");
+  if (style && `${inline(style, "visibility")}` === `${written}`) {
+    style.setProperty("visibility", ...own);
+  }
+}
+
+/**
+ * Could this change show or hide something? Animations rewrite inline styles and
+ * SVG shapes on every frame, so of the former only the visibility counts, but not
+ * `backface-visibility` and the like, and the latter are left out.
+ */
+function mayRestyle({ target, attributeName, oldValue }: MutationRecord): boolean {
+  const [now, before] = [(target as Element).getAttribute(attributeName!), oldValue].map((value) =>
+    attributeName === "style" ? value?.match(/(?:^|;)\s*visibility\s*:\s*([^;]*)/i)?.[1] : value,
+  );
+  return (
+    now !== before && (/^(class|style)$/.test(attributeName!) || target instanceof HTMLElement)
+  );
+}
+
 export class CaptureController {
   /** Non-null once a capture has been attempted; `ready` once one succeeded. */
   private layer: ContentLayer | null = null;
@@ -88,6 +169,21 @@ export class CaptureController {
   private readonly shading: boolean;
   private root: HTMLElement | null;
   private previousRootVisibility: string | null = null;
+  /**
+   * What was written to show the content below the cap but nothing over the copy.
+   * Non-null only in content mode on a page that is cut off at the cap.
+   */
+  private belowCap: VisibilityEdit[] | null = null;
+  /**
+   * Inline visibility outranks the page's stylesheets and what is inherited, so
+   * when the page changes either, what it hides has to be looked up again.
+   */
+  private readonly restyles = new MutationObserver((records) => {
+    if (records.some(mayRestyle)) this.lookAgainSoon();
+  });
+  /** Stops listening for popovers, which open without changing an attribute. */
+  private readonly toggles = new AbortController();
+  private restyleTimer = 0;
   private capturing = false;
   private refreshing = false;
   private refreshTimer = 0;
@@ -233,6 +329,12 @@ export class CaptureController {
           rootSize: geometry.rootSize,
           backdrop: resolvePageBackdrop(this.root),
           filter: this.settings.filter,
+          // Give the clone the page's own visibility back, so it draws as the page would.
+          restore: (clone) => {
+            for (const edit of this.belowCap ?? []) {
+              undoEdit(edit, twinOf(this.root!, clone, edit.el));
+            }
+          },
         }));
       if (this.disposed) return;
       // Refresh only what the user can see plus a screen either side — the page
@@ -267,6 +369,11 @@ export class CaptureController {
     if (this.root && this.previousRootVisibility !== null) {
       this.root.style.visibility = this.previousRootVisibility;
       this.previousRootVisibility = null;
+      for (const edit of this.belowCap ?? []) undoEdit(edit, edit.el);
+      this.belowCap = null;
+      this.restyles.disconnect();
+      clearTimeout(this.restyleTimer);
+      this.restyleTimer = 0;
     }
     this.host.overlay.showVoid(false);
   }
@@ -278,11 +385,28 @@ export class CaptureController {
   recaptureAfterReflow() {
     if (this.disposed || !this.layer) return;
     const next = this.host.docSize();
-    if (this.layer.width === next.width && this.layer.height === next.height) return;
+    if (this.layer.width === next.width && this.layer.height === next.height) {
+      // The capped size also hides growth below the cap (infinite scroll).
+      return this.lookAgain();
+    }
     clearTimeout(this.refreshTimer);
     this.exitContentMode();
     this.layer.ready = false;
     void this.capture();
+  }
+
+  private lookAgainSoon = () => {
+    this.restyleTimer ||= window.setTimeout(() => this.lookAgain(), RESTYLE_WAIT_MS);
+  };
+
+  /** Look again for content to keep visible below the cap. The capture itself still stands. */
+  private lookAgain() {
+    // Also with nothing to look for, as during a capture, or no later look would be set.
+    clearTimeout(this.restyleTimer);
+    this.restyleTimer = 0;
+    if (!this.belowCap) return;
+    this.exitContentMode();
+    this.enterContentMode();
   }
 
   dispose() {
@@ -290,6 +414,7 @@ export class CaptureController {
     clearTimeout(this.refreshTimer);
     this.refreshTimer = 0;
     this.exitContentMode();
+    this.toggles.abort();
     this.layer?.dispose();
     this.layer = null;
     this.liveSource?.dispose();
@@ -392,14 +517,108 @@ export class CaptureController {
   /** Hide the real DOM but keep its layout (scrollbars, page height). Safe to repeat. */
   enterContentMode() {
     if (!this.root || !this.layer?.ready) return;
+    // Our own container un-hides itself — visibility, unlike display, can be
+    // re-enabled on descendants. Done first, so as not to be taken for the page's doing.
+    this.host.overlay.container.style.visibility = "visible";
     if (this.previousRootVisibility === null) {
       this.previousRootVisibility = this.root.style.visibility;
+      if (this.layer.height >= MAX_CAPTURE_HEIGHT) this.keepBelowCap(this.root);
     }
-    // Our own container un-hides itself — visibility, unlike display, can be
-    // re-enabled on descendants.
     this.root.style.visibility = "hidden";
-    this.host.overlay.container.style.visibility = "visible";
     this.host.overlay.showVoid(true);
+  }
+
+  /**
+   * Hide the root, but not the topmost visible elements that start below the capture
+   * cap. The copy does not reach them, so hiding them would leave nothing in their
+   * place. Fixed elements stay hidden, inside those too: they follow the viewport, so
+   * they would lie under the copy and take the clicks that pass through it. So do
+   * those placed or moved above the cap, unless they are clipped there, and what
+   * a box ending above the cap cuts off: scrolling in it brings that under the copy.
+   * What is in the browser's top layer is over the copy, so that is kept wherever it
+   * is in the page. Hidden, an open modal would still make everything else inert.
+   * Only on entry: a repeat must not undo what the page has changed since.
+   */
+  private keepBelowCap(root: HTMLElement) {
+    const found: VisibilityEdit[] = [];
+    const ancestors: Element[] = [];
+    // All that is looked into is watched, also with nothing to show: that may change.
+    const scopes = [document, root.getRootNode()];
+    // `clipAt` is where in `ancestors` the outermost box is that settles which side
+    // of the cap its content is on, by cutting off what sticks out of it: a kept one,
+    // or one that ends above the cap.
+    const visit = (el: HTMLElement, inKept: boolean, clipAt: number) => {
+      if (el === this.host.overlay.container) return;
+      const { visibility, display, position, bottom, overflowY } = settledStyle(el);
+      const rect = el.getBoundingClientRect();
+      // Plain XML nodes have no inline style, so only what is inside them can be kept.
+      const style: CSSStyleDeclaration | undefined = builtIn(el, "style");
+      const onTop = el !== root && Element.prototype.matches.call(el, TOP_LAYER);
+      // Sticky cannot leave its parent, so inside a kept element it is below the cap as well.
+      let floats =
+        !onTop &&
+        display !== "contents" &&
+        (position === "fixed" || (position === "sticky" && !inKept));
+      if (floats && position === "sticky" && bottom === "auto" && style) {
+        // Only sticks downwards, so scrolling cannot carry it over the copy from a place
+        // below the cap. Its rect says where it is stuck, so that is measured without.
+        const own = inline(style, "position");
+        style.setProperty("position", "static", "important");
+        floats = el.getBoundingClientRect().top + window.scrollY < MAX_CAPTURE_HEIGHT;
+        style.setProperty("position", ...own);
+      }
+      // An absolute one may be placed against something outside of what clips here.
+      // SVG does not say what it is placed against, so there its parent has to do.
+      const holder = position === "absolute" ? builtIn(el, "offsetParent") : null;
+      const clipped = ancestors.indexOf(holder ?? ancestors[ancestors.length - 1]) >= clipAt;
+      const below = clipped
+        ? inKept && clipAt >= 0
+        : rect.top + window.scrollY >= MAX_CAPTURE_HEIGHT;
+      const keep = onTop || (below && !floats);
+      let kept = inKept;
+      // A modal can be an empty box around fixed content.
+      const sized = onTop || rect.width * rect.height > 0;
+      if (style && keep !== inKept && visibility === "visible" && sized) {
+        const own = inline(style, "visibility");
+        // Shown with the page's own priority, or its stylesheet could win where it
+        // did not before. Hidden as important, to tell it from the page hiding it too.
+        const written: Inline = keep ? ["visible", own[1]] : ["hidden", "important"];
+        found.push({ el, path: [...ancestors, el], written, own });
+        kept = keep;
+      }
+      if (onTop) return;
+      if (el.shadowRoot) scopes.push(el.shadowRoot);
+      // The overflow of <html> and <body> is the viewport's, so they cut nothing off.
+      const clips =
+        overflowY !== "visible" &&
+        display !== "contents" &&
+        !Node.prototype.contains.call(el, document.body) &&
+        (kept || rect.bottom + window.scrollY <= MAX_CAPTURE_HEIGHT);
+      // Of what floats, only what is on top can be kept: -1 has all the rest cut off. It
+      // may still show, in a kept element: a wrapper with no area is not hidden itself.
+      const clip = floats ? -1 : clipped ? clipAt : clips ? ancestors.length : Infinity;
+      ancestors.push(el);
+      for (const child of laidOutIn(el)) visit(child as HTMLElement, kept, clip);
+      ancestors.pop();
+    };
+    // Before hiding the root, while the page's own hiding can be told apart.
+    visit(root, false, Infinity);
+    root.style.visibility = "hidden";
+    // A fixed element that still shows does so by itself, as our own toolbar has
+    // to. Read from the root down: a transition on an ancestor is inherited.
+    this.belowCap = found.filter(
+      ({ path, written }) =>
+        written[0] === "visible" || path.map(settledStyle).pop()!.visibility !== "visible",
+    );
+    for (const { el, written } of this.belowCap) {
+      builtIn(el, "style").setProperty("visibility", ...written);
+    }
+    // Adding a listener again is ignored, so those stay on until dispose.
+    const { signal } = this.toggles;
+    for (const scope of scopes) {
+      this.restyles.observe(scope, { subtree: true, attributeOldValue: true });
+      scope.addEventListener("toggle", this.lookAgainSoon, { capture: true, signal });
+    }
   }
 
   private scheduleRefresh() {
