@@ -832,6 +832,116 @@ const checks = [
     },
   },
   {
+    name: "a stuck header is captured where it is on screen",
+    async run(run) {
+      const header = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;inset:0;width:800px;height:600px';
+        frame.srcdoc = '<!doctype html><html><head><style>' +
+          ':root{--inset:0 auto auto;--slide:all 1s}body{margin:0;background:#fff}' +
+          'header{position:sticky;height:40px}' +
+          // Behind the header's content, but in front of the page.
+          'header::before{content:"";position:absolute;inset:0;z-index:-1;background:#f00}' +
+          '</style></head><body><div style="height:120px"></div>' +
+          '<header style="inset:var(--inset);transition:var(--slide)"></header>' +
+          '<aside style="width:40px;height:40px"></aside>' +
+          '<output style="position:fixed;bottom:0;left:380px;width:40px;height:40px;' +
+          'background:#00f;z-index:1;transition:opacity 1000s linear,z-index 0s 1000s"></output>' +
+          '<div style="height:1000px"></div>' +
+          // Sticks to a scroller in the shadow root, which the copy starts at 0.
+          '<my-panel style="display:block"><template shadowrootmode="open">' +
+          '<div style="height:200px;overflow:auto"><slot></slot></div></template>' +
+          '<nav style="position:sticky;top:0;height:40px;background:#00f"></nav>' +
+          '<div style="height:1000px"></div></my-panel>' +
+          '<div style="height:2000px"></div></body></html>';
+        document.documentElement.append(frame);
+        try {
+          await new Promise((resolve) => (frame.onload = resolve));
+          const view = frame.contentWindow;
+          const doc = frame.contentDocument;
+          const header = doc.querySelector('header');
+          doc.querySelector('my-panel').shadowRoot.querySelector('div').scrollTop = 100;
+          view.scrollTo(0, 900);
+          const slotted = doc.querySelector('nav').getBoundingClientRect().top + view.scrollY;
+          const real = header.getBoundingClientRect().top + view.scrollY;
+          // By value: putting a declaration back can move it within the text.
+          const readInline = () => ['position', 'inset', 'z-index', 'transition'].map((name) =>
+            [name, header.style.getPropertyValue(name), header.style.getPropertyPriority(name)].join(' ')).join(';');
+          const inline = readInline();
+          // Overriding one longhand leaves the others set but unreadable.
+          const aside = doc.querySelector('aside');
+          Object.assign(aside.style, { position: 'sticky', inset: 'var(--inset)', left: '0px' });
+          // A toast that has only just begun to fade out, and then goes behind the page.
+          const toast = doc.querySelector('output');
+          const opacity = () => Number(view.getComputedStyle(toast).opacity);
+          opacity();
+          Object.assign(toast.style, { opacity: '0', zIndex: '-1' });
+          const script = doc.createElement('script');
+          script.type = 'module';
+          script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
+            "window.engine = mountRageLayer({ initialTool: null, captureMode: 'snapshot' });" +
+            "await engine.whenReady(); window.done = true;";
+          doc.head.append(script);
+          const deadline = performance.now() + 30000;
+          while (!view.done && performance.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          const { contentLayer } = view.engine;
+          const pixel = (y) => [...contentLayer.ctx.getImageData(
+            Math.round(400 * contentLayer.dpr), Math.round(y * contentLayer.dpr), 1, 1).data].join();
+          const result = {
+            toast: opacity(),
+            toastLayer: view.getComputedStyle(toast).zIndex,
+            toastCopy: pixel(real + 580),
+            real,
+            stuck: pixel(real + 20),
+            below: pixel(real + 60),
+            natural: pixel(140),
+            slotted: pixel(slotted + 20),
+            after: header.getBoundingClientRect().top + view.scrollY,
+            inline,
+            inlineAfter: readInline(),
+          };
+          doc.documentElement.style.setProperty('--inset', '30px auto auto');
+          result.aside = aside.getBoundingClientRect().top;
+          view.engine.dispose();
+          return result;
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      assert(header.real === 900, `the header was at ${header.real}px, not stuck at 900px`);
+      assert(
+        header.stuck === "255,0,0,255",
+        `the copy has rgba(${header.stuck}) where the header is on screen`,
+      );
+      assert(
+        header.below === "255,255,255,255" && header.natural === "255,255,255,255",
+        `the header was also drawn elsewhere: rgba(${header.below}), rgba(${header.natural})`,
+      );
+      assert(
+        header.slotted === "0,0,255,255",
+        `the copy has rgba(${header.slotted}) where the panel's own header is on screen`,
+      );
+      assert(
+        header.after === 900 && header.inlineAfter === header.inline,
+        `the real header was left at ${header.after}px with style "${header.inlineAfter}", not "${header.inline}"`,
+      );
+      assert(
+        header.toast > 0.9 && parseInt(header.toastCopy, 10) < 30,
+        `the toast's fade was cut short: opacity ${header.toast}, copied as rgba(${header.toastCopy})`,
+      );
+      assert(
+        header.toastLayer === "1",
+        `the toast moved to z-index ${header.toastLayer} before it had faded out`,
+      );
+      assert(
+        header.aside === 30,
+        `the box is stuck at ${header.aside}px, not at the 30px its variable changed to`,
+      );
+    },
+  },
+  {
     name: "a page without a background keeps the browser's own page colour",
     async run(run) {
       const pages = await run(`(async () => {
