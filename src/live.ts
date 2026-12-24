@@ -26,7 +26,7 @@
  *   sits at `opacity: 0.005` behind every other layer instead.
  */
 
-import { isBodyPositioned, type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
+import { type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
 
 /** Shape of the experimental 2D-context method we depend on. */
 type DrawElementImageCtx = CanvasRenderingContext2D & {
@@ -249,6 +249,8 @@ export interface LiveCaptureOptions {
   source: { x: number; y: number; width: number; height: number };
   rootSize?: { width: string; height: string };
   backdrop?: PageBackdrop;
+  /** Where the overlay has a positioned <body>, if it was moved off its corner. */
+  bodyAt?: { x: number; y: number } | null;
   filter: (node: HTMLElement) => boolean;
 }
 
@@ -267,7 +269,9 @@ export class LiveContentSource {
    * `capture`, read by the `onpaint` handler — which Chrome may call at any
    * time, including on frames we did not ask for.
    */
-  private last: { dx: number; dy: number; backdrop?: PageBackdrop } | null = null;
+  private last:
+    | ({ dx: number; dy: number } & Pick<LiveCaptureOptions, "backdrop" | "bodyAt">)
+    | null = null;
   /** True once `onpaint` is wired up on the host canvas. */
   private painting = false;
   /**
@@ -351,10 +355,10 @@ export class LiveContentSource {
 
     let drawn = clone;
     let { x, y } = options.source;
-    if (root === document.body && isBodyPositioned()) {
-      const rect = root.getBoundingClientRect();
-      x = rect.left + window.scrollX;
-      drawn = boxed(clone, rect.top + window.scrollY - y, width, height);
+    const { bodyAt } = options;
+    if (root === document.body && bodyAt) {
+      x = bodyAt.x;
+      drawn = boxed(clone, bodyAt.y - y, width, height);
     }
     drawn.setAttribute("drawable", "");
     if (this.mounted) host.replaceChild(drawn, this.mounted);
@@ -379,6 +383,7 @@ export class LiveContentSource {
       dx: Math.round(x * dpr),
       dy: Math.round(y * dpr),
       backdrop: options.backdrop,
+      bodyAt,
     };
     // A missing paint record must not look like a successful blank capture.
     // Allow one extra rendering update before the controller uses snapshot.
@@ -403,11 +408,12 @@ export class LiveContentSource {
    * that is already laid out — and returns the *host* canvas rather than a copy,
    * so a refresh costs no allocation either.
    *
-   * Returns null when there is nothing mounted to repaint, which is the signal
-   * for the caller to fall back to `capture`.
+   * Returns null when there is nothing mounted to repaint, or it was drawn for
+   * another `bodyAt`, which is the signal for the caller to fall back to
+   * `capture`.
    */
-  repaint(): HTMLCanvasElement | null {
-    if (!this.canRepaint || this.disposed) return null;
+  repaint(bodyAt?: LiveCaptureOptions["bodyAt"]): HTMLCanvasElement | null {
+    if (!this.canRepaint || this.disposed || this.last?.bodyAt !== bodyAt) return null;
     const host = this.host!;
     // Ask Chrome for an `onpaint` on the next rendering update, so a mirror
     // whose own layout has moved on gets a fresh paint record before the draw.
@@ -581,6 +587,10 @@ function boxed(clone: HTMLElement, top: number, width: number, height: number): 
   clone.style.setProperty("margin", `${top}px 0 0`, "important");
   // `top` already has these in it.
   clone.style.setProperty("inset", "auto", "important");
+  // These move the overlay, which is inside the body, and so the copy with it.
+  for (const property of ["transform", "translate", "rotate", "scale"]) {
+    clone.style.setProperty(property, "none", "important");
+  }
   // The page's own scrolling, unless <html> sets an overflow too. Kept on the
   // clone, it would stop the margins collapsing.
   if (getComputedStyle(document.documentElement).overflow === "visible") {

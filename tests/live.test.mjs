@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { RageLayerEngine } from "../src/engine.ts";
 import { LiveContentSource, mutationTouchesCapture } from "../src/live.ts";
-import { stubRect } from "./support/dom.mjs";
+import { flushResizeObservers, resetScroll, setViewport, stubRect } from "./support/dom.mjs";
 
 /**
  * The live rasterizer itself is browser-only — `drawElementImage` exists in
@@ -140,7 +141,7 @@ describe("LiveContentSource staleness", () => {
     });
 
     /** A body centred by a 40px auto margin, in a 400px wide document. */
-    async function drawn(css) {
+    async function drawn(css, bodyAt = null) {
       const { root } = makePage();
       root.style.cssText = `margin: 40px auto; overflow: hidden auto; ${css}`;
       stubRect(root, { x: 100, y: 40, width: 200, height: 500 });
@@ -149,14 +150,17 @@ describe("LiveContentSource staleness", () => {
       await source.capture(root, 400, 600, 2, {
         source: { x: 100, y: 0, width: 200, height: 580 },
         rootSize: { width: "200px", height: "500px" },
+        bodyAt,
         filter: rejectIgnored,
       });
       const [element, x, y] = draws[0];
       return { element, x, y };
     }
 
+    const bodyAt = { x: 100, y: 40 };
+
     test("a positioned body is drawn in a box, which its margin counts in", async () => {
-      const { element, x, y } = await drawn("position: relative; top: 5px");
+      const { element, x, y } = await drawn("position: relative; top: 5px", bodyAt);
 
       expect([x, y]).toEqual([200, 0]);
       expect([element.style.width, element.style.height]).toEqual(["400px", "600px"]);
@@ -171,9 +175,15 @@ describe("LiveContentSource staleness", () => {
     test("a body that scrolls inside the page goes on clipping", async () => {
       document.documentElement.style.overflow = "hidden";
 
-      const { element } = await drawn("position: relative");
+      const { element } = await drawn("position: relative", bodyAt);
 
       expect(element.firstElementChild.style.overflow).toBe("hidden auto");
+    });
+
+    test("a transform that comes later is left to the overlay, which it moves too", async () => {
+      const { element } = await drawn("position: relative; transform: translateX(-90px)", bodyAt);
+
+      expect(element.firstElementChild.style.transform).toBe("none");
     });
 
     test("any other body is drawn as it is", async () => {
@@ -186,6 +196,134 @@ describe("LiveContentSource staleness", () => {
         expect(element.style.margin).toBe("40px auto");
         document.body.replaceChildren();
       }
+    });
+
+    describe("in the overlay of a centred, positioned body", () => {
+      const measure = Element.prototype.getBoundingClientRect;
+      let engine;
+      let body;
+      beforeEach(() => {
+        setViewport(1024, 768, 2000);
+        body = { left: 112, top: 0 };
+        document.body.style.cssText = "position: relative; margin: 0 112px";
+        document.body.append(document.createElement("main"));
+        // A positioned parent is what the overlay counts its `left` from.
+        Object.defineProperty(HTMLElement.prototype, "offsetParent", {
+          configurable: true,
+          get() {
+            return this.parentElement;
+          },
+        });
+        Element.prototype.getBoundingClientRect = function () {
+          const overlay = this === document.querySelector("[aria-hidden][data-ragelayer-ignore]");
+          if (this !== document.body && !overlay) return measure.call(this);
+          const left = body.left + (overlay ? Number.parseFloat(this.style.left) : 0);
+          const top = body.top + (overlay ? Number.parseFloat(this.style.top) : 0);
+          return { left, top, width: 800, height: 2000 };
+        };
+      });
+      afterEach(() => {
+        engine?.dispose();
+        Element.prototype.getBoundingClientRect = measure;
+        Reflect.deleteProperty(HTMLElement.prototype, "offsetParent");
+        resetScroll();
+      });
+
+      async function open(options = {}) {
+        engine = new RageLayerEngine({
+          captureMode: "live",
+          liveRefreshMs: 0,
+          postFX: false,
+          harvestElements: false,
+          textMask: false,
+          ...options,
+        });
+        expect(await engine.whenReady()).toBe("live");
+        // Hiding the real page counts as a change to it.
+        await flush();
+      }
+
+      /** The document x at which a visitor sees the copy's left edge. */
+      function shownAt() {
+        const [, dx] = draws.at(-1);
+        return engine.container.getBoundingClientRect().left + dx / engine.content.dpr;
+      }
+
+      test("the copy covers the page, and goes on doing so", async () => {
+        await open();
+        expect(shownAt()).toBe(112);
+
+        await engine.refreshContent();
+        expect(shownAt()).toBe(112);
+      });
+
+      test("an entrance animation that ends does not shift the copy", async () => {
+        document.body.style.transform = "translateY(40px)";
+        body.top = 40;
+        await open();
+        expect(shownAt()).toBe(112);
+
+        // Sends no resize, so the overlay stays where it is.
+        document.body.style.transform = "";
+        body.top = 0;
+        await engine.refreshContent();
+        expect(shownAt()).toBe(112);
+
+        // Nor does a resize that leaves the document, and so the copy, as it was.
+        flushResizeObservers();
+        expect(shownAt()).toBe(112);
+        await engine.refreshContent();
+        expect(shownAt()).toBe(112);
+      });
+
+      test("a transform that starts later moves the copy no further than the page", async () => {
+        await open();
+
+        document.body.style.transform = "translateX(-90px)";
+        body.left -= 90;
+        flushResizeObservers();
+        expect(shownAt()).toBe(22);
+        await engine.refreshContent();
+        expect(shownAt()).toBe(22);
+      });
+
+      test("a body that moves takes the copy along at the next refresh", async () => {
+        await open();
+        await engine.refreshContent();
+        await flush();
+
+        // By a media query, say: nothing in the page itself changes.
+        body.left = 40;
+        flushResizeObservers();
+        await engine.refreshContent();
+        expect(shownAt()).toBe(40);
+      });
+
+      test("the overlay's own size does not skew where the body is found", async () => {
+        body.top = 8;
+        await open();
+
+        // Below the body's margin the overlay is too long for the document, and
+        // the scrollbar that adds moves a centred body.
+        const { style } = engine.container;
+        Object.defineProperty(body, "left", {
+          get() {
+            const bottom = Number.parseFloat(style.top) + Number.parseFloat(style.height);
+            return body.top + bottom > 2000 ? 104 : 112;
+          },
+        });
+        flushResizeObservers();
+        await engine.refreshContent();
+        expect(shownAt()).toBe(112);
+      });
+
+      test("a positioned target inside the body gets the copy where the page is", async () => {
+        const target = document.createElement("div");
+        document.body.append(target);
+        await open({ target });
+
+        expect(shownAt()).toBe(112);
+      });
     });
   });
 

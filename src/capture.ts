@@ -396,17 +396,6 @@ function defaultPageColor(doc: Document): string {
   return isTransparent(color) ? "#fff" : color;
 }
 
-/**
- * Whether <body> is positioned, and so what an absolute box in it counts its
- * offsets from. Not while it is transformed: where that shows the body, often
- * only for the length of an animation, is not where it is laid out.
- */
-export function isBodyPositioned(): boolean {
-  const { position, transform, translate, rotate, scale } = getComputedStyle(document.body);
-  if (!position || position === "static") return false;
-  return [transform, translate, rotate, scale].every((value) => !value || value === "none");
-}
-
 export interface CaptureGeometry {
   /** Size of the destructible layer, in CSS px (document coordinates). */
   width: number;

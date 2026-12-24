@@ -23,7 +23,7 @@
  * pixels end up.
  */
 
-import { isBodyPositioned, pickPixelRatio, RAGELAYER_IGNORE_ATTR } from "./capture";
+import { pickPixelRatio, RAGELAYER_IGNORE_ATTR } from "./capture";
 import { blit, sprites } from "./sprites";
 
 /** Extra margin (CSS px) drawn beyond the viewport so nothing pops at the edge. */
@@ -94,6 +94,11 @@ export class Overlay {
    */
   originX = 0;
   originY = 0;
+  /**
+   * Where a positioned <body> is in the layers, when `place` moved them off its
+   * corner and onto the document's. Null when they were left where they are.
+   */
+  bodyAt: { x: number; y: number } | null = null;
   /** Where the fx canvas is currently parked. -1 forces the next reposition. */
   fxOffsetX = -1;
   fxOffsetY = -1;
@@ -227,24 +232,38 @@ export class Overlay {
     }
   }
 
-  /** Whether the container's `left`, `top` and `width` count from <body>. */
-  private inPositionedBody(): boolean {
-    return this.container.offsetParent === document.body && isBodyPositioned();
-  }
-
-  /** Move the container from the corner of a positioned body onto the document. */
-  private place(documentWidth: number) {
+  /**
+   * Move the container from the corner of a positioned body onto the document.
+   * Not while the body is transformed: where that shows it, often only for the
+   * length of an animation, is not where it is laid out.
+   *
+   * A copy of the page fits only the corner it was drawn for, so which one it
+   * is changes with the document's size alone, as that takes a new copy.
+   */
+  private place(documentWidth: number, resized: boolean) {
     const { container } = this;
     const { style } = container;
+    const { position, transform, translate, rotate, scale } = getComputedStyle(document.body);
+    const transformed = [transform, translate, rotate, scale].some((v) => v && v !== "none");
+    if (!resized && (transformed || !this.bodyAt)) return;
+
     Object.assign(style, { top: "0", left: "0", width: "100%" });
-    if (!this.inPositionedBody()) return;
+    const positioned = container.offsetParent === document.body && position !== "static";
+    if (resized && (transformed || !positioned)) {
+      this.bodyAt = null;
+      return;
+    }
 
     // Collapsed, so that it can't add a scrollbar while it is measured.
     const { height } = style;
     style.height = "0";
+    const body = document.body.getBoundingClientRect();
     const { left, top, width } = container.getBoundingClientRect();
     const html = document.documentElement.getBoundingClientRect().width;
     style.height = height;
+    this.bodyAt = { x: body.left + window.scrollX, y: body.top + window.scrollY };
+    if (!positioned) return;
+
     // `clientWidth` is rounded, and in a zoomed window that can be just enough
     // wider than the window to add a scrollbar. <html> has the exact width,
     // unless the page gives it another one altogether.
@@ -261,7 +280,7 @@ export class Overlay {
   resize(width: number, height: number, effectsPixelRatio: number): boolean {
     if (width === 0 || height === 0) return false;
     // Even at an unchanged size: the body can move without resizing the document.
-    this.place(width);
+    this.place(width, width !== this.width || height !== this.height);
     const dpr = pickPixelRatio(width, height);
     if (width === this.width && height === this.height && dpr === this.dpr) {
       this.resizeFx(effectsPixelRatio);
@@ -525,7 +544,7 @@ export class Overlay {
     let y = 0;
     // `place` put it at the document's corner. Browsers leave the body's own
     // offset out of this chain, so adding it up would come to something else.
-    let element: HTMLElement | null = this.inPositionedBody() ? null : this.container;
+    let element: HTMLElement | null = this.bodyAt ? null : this.container;
     while (element) {
       x += element.offsetLeft;
       y += element.offsetTop;

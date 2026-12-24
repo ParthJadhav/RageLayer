@@ -226,12 +226,14 @@ export class CaptureController {
       // with the page's, so a refresh is one draw call rather than a clone of
       // the whole DOM. Falls through to the full capture when the browser has
       // no paint events, or when the paint record went stale.
+      const { bodyAt } = this.host.overlay;
       const raster =
-        this.liveSource.repaint() ??
+        this.liveSource.repaint(bodyAt) ??
         (await this.liveSource.capture(this.root, geometry.width, geometry.height, layer.dpr, {
           source: geometry.source,
           rootSize: geometry.rootSize,
           backdrop: resolvePageBackdrop(this.root),
+          bodyAt,
           filter: this.settings.filter,
         }));
       if (this.disposed) return;
@@ -348,6 +350,7 @@ export class CaptureController {
       source: geometry.source,
       rootSize: geometry.rootSize,
       backdrop,
+      bodyAt: this.host.overlay.bodyAt,
       filter: this.settings.filter,
     });
     if (this.disposed) throw new Error("disposed");
