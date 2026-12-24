@@ -983,6 +983,57 @@ const checks = [
     },
   },
   {
+    name: "a page that reflows shorter leaves no blank space below it",
+    async run(run) {
+      const page = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;top:0;left:0;width:320px;height:400px';
+        frame.srcdoc = '<!doctype html><html><head><style>*{transition:all 1s}' +
+          'body{margin:0;background:#fff;font:16px/20px sans-serif}p{margin:0}</style></head>' +
+          '<body><p>' + 'Words that wrap onto more lines in a narrow window. '.repeat(80) +
+          '</p></body></html>';
+        document.documentElement.append(frame);
+        try {
+          await new Promise((resolve) => (frame.onload = resolve));
+          const view = frame.contentWindow;
+          const root = frame.contentDocument.documentElement;
+          const until = async (done) => {
+            const deadline = performance.now() + 30000;
+            while (!done() && performance.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+          };
+          const script = frame.contentDocument.createElement('script');
+          script.type = 'module';
+          script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
+            "window.engine = mountRageLayer({ initialTool: null }); await engine.whenReady(); window.done = true;";
+          frame.contentDocument.head.append(script);
+          await until(() => view.done);
+          const { engine } = view;
+          const narrow = root.scrollHeight;
+          let captures = 0;
+          engine.on('statuschange', () => {
+            if (engine.captureStatus === 'snapshot' || engine.captureStatus === 'live') captures++;
+          });
+          frame.style.width = '800px';
+          await until(() => captures > 0);
+          const open = root.scrollHeight;
+          const copy = engine.contentLayer?.height;
+          engine.dispose();
+          return { narrow, captures, open, copy, real: root.scrollHeight };
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      assert(page.captures > 0, "the wider page was never captured again");
+      assert(page.real < page.narrow, `the text did not reflow shorter: ${JSON.stringify(page)}`);
+      assert(
+        page.open === page.real && page.copy === page.real,
+        `the page is ${page.real}px tall, but the document was ${page.open}px and the copy ${page.copy}px`,
+      );
+    },
+  },
+  {
     name: "disposing puts the real page back and leaves nothing behind",
     async run(run) {
       await run("__dd.engine.dispose()");

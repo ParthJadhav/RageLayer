@@ -623,6 +623,47 @@ describe("layout tracking", () => {
     expect(engine.width).toBe(800);
     expect(engine.height).toBe(1500);
   });
+
+  /**
+   * The test DOM has no layout, so give the document the part that matters
+   * here: the overlay's own box counts towards `scrollHeight`, and a document
+   * taller than the window loses a scrollbar's width.
+   */
+  function layOut(engine, { width, height, page }) {
+    setViewport(width, height);
+    const html = document.documentElement;
+    const scrollHeight = () =>
+      Math.max(height, page, Number.parseFloat(engine.container.style.height) || 0);
+    Object.defineProperty(html, "scrollHeight", { configurable: true, get: scrollHeight });
+    Object.defineProperty(html, "clientWidth", {
+      configurable: true,
+      get: () => (scrollHeight() > height ? width - 15 : width),
+    });
+    window.dispatchEvent(new Event("resize"));
+  }
+
+  test("a page that reflows shorter takes the overlay with it", () => {
+    const engine = makeEngine();
+    layOut(engine, { width: 400, height: 768, page: 3000 });
+    expect(engine.height).toBe(3000);
+
+    layOut(engine, { width: 1024, height: 768, page: 1200 });
+
+    expect(engine.height).toBe(1200);
+    expect(engine.container.style.height).toBe("1200px");
+  });
+
+  test("a short page gains no scrollbar when the window gets less tall", () => {
+    setViewport(1024, 768);
+    const engine = makeEngine();
+    expect(engine.height).toBe(768);
+
+    layOut(engine, { width: 1024, height: 500, page: 300 });
+
+    expect(engine.height).toBe(500);
+    expect(engine.width).toBe(1024);
+    expect(engine.container.style.height).toBe("500px");
+  });
 });
 
 describe("history", () => {

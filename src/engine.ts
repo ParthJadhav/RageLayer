@@ -1686,10 +1686,11 @@ export class RageLayerEngine implements RageLayerEngineApi {
   }
 
   private docSize() {
-    const height = Math.max(
-      document.documentElement.scrollHeight,
-      document.documentElement.clientHeight,
-    );
+    // The width too: the overlay can be all that is keeping a scrollbar there.
+    const { width, height } = this.overlay.measureWithout(() => {
+      const { clientWidth, clientHeight, scrollHeight } = document.documentElement;
+      return { width: clientWidth, height: Math.max(scrollHeight, clientHeight) };
+    });
     if (height > MAX_CAPTURE_HEIGHT && !this.captureHeightWarned) {
       this.captureHeightWarned = true;
       this.reportError(
@@ -1697,10 +1698,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
         `document is ${Math.round(height)}px tall; the destructible surface is capped at ${MAX_CAPTURE_HEIGHT}px, so content below that stays intact`,
       );
     }
-    return {
-      width: document.documentElement.clientWidth,
-      height: Math.min(height, MAX_CAPTURE_HEIGHT),
-    };
+    return { width, height: Math.min(height, MAX_CAPTURE_HEIGHT) };
   }
 
   /**
