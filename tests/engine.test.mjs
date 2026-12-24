@@ -5,7 +5,6 @@ import {
   flushResizeObservers,
   pointerEvent,
   resetMediaMatches,
-  resetScroll,
   setMediaMatch,
   setViewport,
   stubRect,
@@ -477,99 +476,6 @@ describe("pointer dispatch", () => {
 
     expect(ups).toBe(0);
     expect(heldStates.at(-1)).toBe(false);
-  });
-
-  describe("scrolling under a still pointer", () => {
-    afterEach(resetScroll);
-
-    /** A probe that records every callback, and the pointer each tick was given. */
-    function scrollProbe() {
-      const calls = [];
-      const ticks = [];
-      const engine = armed(makeEngine(), {
-        id: "probe",
-        name: "Probe",
-        icon: "p",
-        hint: "h",
-        onDown: (_engine, { x, y }) => calls.push({ type: "down", x, y }),
-        onMove: (_engine, { x, y, dx, dy }) => calls.push({ type: "move", x, y, dx, dy }),
-        onUp: (_engine, { x, y }) => calls.push({ type: "up", x, y }),
-        tick: (_engine, _dt, held, { x, y }) => ticks.push({ held, x, y }),
-      });
-      let now = performance.now();
-      const frame = () => {
-        now += 20;
-        engine.frame(now);
-        return ticks.at(-1);
-      };
-      const scrollTo = (y) => {
-        window.scrollY = y;
-        window.dispatchEvent(new Event("scroll"));
-      };
-      return { engine, calls, frame, scrollTo };
-    }
-
-    test("a hovering tool stays under the pointer without firing its handlers", () => {
-      const { engine, calls, frame, scrollTo } = scrollProbe();
-      engine.container.dispatchEvent(pointerEvent("pointermove", 100, 120, { buttons: 0 }));
-      expect(frame()).toEqual({ held: false, x: 100, y: 120 });
-      calls.length = 0;
-
-      scrollTo(300);
-      expect(frame()).toEqual({ held: false, x: 100, y: 420 });
-      scrollTo(50);
-      expect(frame()).toEqual({ held: false, x: 100, y: 170 });
-
-      expect(calls).toEqual([]);
-    });
-
-    test("a held tool keeps working on the spot now under the pointer", () => {
-      const { engine, calls, frame, scrollTo } = scrollProbe();
-      engine.container.dispatchEvent(pointerEvent("pointerdown", 100, 120));
-      calls.length = 0;
-
-      scrollTo(300);
-
-      expect(frame()).toEqual({ held: true, x: 100, y: 420 });
-      expect(calls).toEqual([]);
-    });
-
-    test("a pointer that left the page stays parked", () => {
-      const { engine, frame, scrollTo } = scrollProbe();
-      engine.container.dispatchEvent(pointerEvent("pointermove", 100, 120, { buttons: 0 }));
-      engine.container.dispatchEvent(pointerEvent("pointerleave", 100, 120, { buttons: 0 }));
-      const parked = frame();
-
-      scrollTo(300);
-
-      expect(frame()).toEqual(parked);
-    });
-
-    test("a scripted strike stays at its document point", () => {
-      const { engine, frame, scrollTo } = scrollProbe();
-      engine.container.dispatchEvent(pointerEvent("pointermove", 100, 120, { buttons: 0 }));
-      engine.strike(400, 500);
-
-      scrollTo(300);
-
-      expect(frame()).toEqual({ held: false, x: 400, y: 500 });
-    });
-
-    test("the next real move still reports the whole document distance", () => {
-      const { engine, calls, frame, scrollTo } = scrollProbe();
-      engine.container.dispatchEvent(pointerEvent("pointerdown", 100, 120));
-      engine.container.dispatchEvent(pointerEvent("pointermove", 110, 120));
-      scrollTo(300);
-      frame();
-      engine.container.dispatchEvent(pointerEvent("pointermove", 115, 125));
-      frame();
-
-      expect(calls).toEqual([
-        { type: "down", x: 100, y: 120 },
-        { type: "move", x: 110, y: 120, dx: 10, dy: 0 },
-        { type: "move", x: 115, y: 425, dx: 5, dy: 305 },
-      ]);
-    });
   });
 });
 

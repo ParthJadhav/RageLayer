@@ -331,25 +331,6 @@ export class RageLayerEngine implements RageLayerEngineApi {
       surface: options.surface,
       perfCounters: this.monitor,
     });
-    this.pointerInput = createPointerInput({
-      engine: this,
-      container: this.overlay.container,
-      getTool: () => this.activeTool,
-      isBlocked: () => this.paused || this.disposed,
-      coordinates: () => ({
-        scrollX: this.scrollX,
-        scrollY: this.scrollY,
-        originX: this.overlay.originX,
-        originY: this.overlay.originY,
-      }),
-      nowSeconds: () => this.lastTime / 1000,
-      checkpoint: (label) => {
-        this.checkpoint(label);
-      },
-      requestFrame: () => this.requestFrame(),
-      silenceToolLoops: () => this.silenceToolLoops(),
-    });
-
     this.resize();
     this.onScroll();
     window.addEventListener("resize", this.onWindowResize);
@@ -368,6 +349,25 @@ export class RageLayerEngine implements RageLayerEngineApi {
         this.resizeObserver.observe(contentRoot);
       }
     }
+
+    this.pointerInput = createPointerInput({
+      engine: this,
+      container: this.overlay.container,
+      getTool: () => this.activeTool,
+      isBlocked: () => this.paused || this.disposed,
+      coordinates: () => ({
+        scrollX: this.scrollX,
+        scrollY: this.scrollY,
+        originX: this.overlay.originX,
+        originY: this.overlay.originY,
+      }),
+      nowSeconds: () => this.lastTime / 1000,
+      checkpoint: (label) => {
+        this.checkpoint(label);
+      },
+      requestFrame: () => this.requestFrame(),
+      silenceToolLoops: () => this.silenceToolLoops(),
+    });
 
     this.lastTime = performance.now();
     if (!this.paused) this.requestFrame();
@@ -1704,7 +1704,6 @@ export class RageLayerEngine implements RageLayerEngineApi {
   private onScroll = () => {
     this.scrollX = window.scrollX;
     this.scrollY = window.scrollY;
-    this.pointerInput.followScroll();
     this.requestFrame();
   };
 
