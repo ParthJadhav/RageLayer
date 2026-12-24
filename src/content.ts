@@ -23,12 +23,7 @@
  * layer behaves exactly as it did before the renderer existed.
  */
 
-import {
-  type CaptureGeometry,
-  type PageBackdrop,
-  pickPixelRatio,
-  pinFixedDescendants,
-} from "./capture";
+import { type PageBackdrop, pickPixelRatio, pinFixedDescendants } from "./capture";
 import { teeContexts } from "./ctx-proxy";
 import { rand, TAU } from "./math";
 import { type OpacityBounds, OpacityMap } from "./opacity-map";
@@ -76,11 +71,10 @@ export interface CaptureOptions {
    */
   source?: { x: number; y: number; width: number; height: number };
   /**
-   * The root's own resolved size and place in `source`, re-applied to the clone
-   * so html-to-image doesn't stretch it to fill the rasterization box (see
-   * `measureCapture`).
+   * The root's own resolved size, re-applied to the clone so html-to-image
+   * doesn't stretch it to fill the rasterization box (see `measureCapture`).
    */
-  rootSize?: Partial<CaptureGeometry["rootSize"]>;
+  rootSize?: { width: string; height: string };
   /** The backdrop the browser paints behind the root (see `resolvePageBackdrop`). */
   backdrop?: PageBackdrop;
 }
@@ -424,12 +418,6 @@ export class ContentLayer {
         // clone keeps its real size and margins inside the margin-box raster.
         style: {
           ...backdrop.image,
-          // The same offsets again under their logical names, which would win
-          // over the measured ones.
-          insetBlock: "",
-          insetInline: "",
-          marginBlock: "",
-          marginInline: "",
           ...options.rootSize,
         } as unknown as Partial<CSSStyleDeclaration>,
       });

@@ -26,7 +26,7 @@
  *   sits at `opacity: 0.005` behind every other layer instead.
  */
 
-import { type CaptureGeometry, type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
+import { isBodyPositioned, type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
 
 /** Shape of the experimental 2D-context method we depend on. */
 type DrawElementImageCtx = CanvasRenderingContext2D & {
@@ -245,9 +245,9 @@ export function mutationTouchesCapture(
 }
 
 export interface LiveCaptureOptions {
-  /** The root's margin box in the layer, in CSS px. */
+  /** Where the root's border box sits in the layer, in CSS px. */
   source: { x: number; y: number; width: number; height: number };
-  rootSize?: Partial<CaptureGeometry["rootSize"]>;
+  rootSize?: { width: string; height: string };
   backdrop?: PageBackdrop;
   filter: (node: HTMLElement) => boolean;
 }
@@ -341,33 +341,25 @@ export class LiveContentSource {
     // The engine hides the real root with `visibility: hidden` in content mode,
     // and cloneNode copies that inline style along with everything else.
     clone.style.visibility = "visible";
+    if (options.rootSize) {
+      clone.style.width = options.rootSize.width;
+      clone.style.height = options.rootSize.height;
+    } else {
+      clone.style.width = `${options.source.width}px`;
+    }
     if (options.backdrop?.image) Object.assign(clone.style, options.backdrop.image);
 
-    // `drawElementImage` ignores the margins of the element it draws, so give it
-    // the margin box `source` describes. Margins collapse in there as they do on
-    // the page. The height is for a fixed or absolute clone, which adds none.
-    const box = document.createElement("div");
-    const { source } = options;
-    box.style.cssText = `all:unset;display:flow-root;width:${source.width}px;min-height:${source.height}px`;
-    // The clone keeps the stacking context being drawn gave it. Its transform
-    // was ignored as well, and `source` was measured with it.
-    const placed = {
-      width: `${source.width}px`,
-      ...options.rootSize,
-      isolation: "isolate",
-      transform: "none",
-      translate: "none",
-      rotate: "none",
-      scale: "none",
-    };
-    for (const [prop, value] of Object.entries(placed)) {
-      clone.style.setProperty(kebab(prop), value, "important");
+    let drawn = clone;
+    let { x, y } = options.source;
+    if (root === document.body && isBodyPositioned()) {
+      const rect = root.getBoundingClientRect();
+      x = rect.left + window.scrollX;
+      drawn = boxed(clone, rect.top + window.scrollY - y, width, height);
     }
-    box.appendChild(clone);
-    box.setAttribute("drawable", "");
-    if (this.mounted) host.replaceChild(box, this.mounted);
-    else host.appendChild(box);
-    this.mounted = box;
+    drawn.setAttribute("drawable", "");
+    if (this.mounted) host.replaceChild(drawn, this.mounted);
+    else host.appendChild(drawn);
+    this.mounted = drawn;
 
     // `drawElementImage` needs the element to have generated boxes in the
     // *previous* rendering update — drawing in the same task throws
@@ -384,8 +376,8 @@ export class LiveContentSource {
 
     // Everything below is in *device* pixels, under an identity transform.
     this.last = {
-      dx: Math.round(options.source.x * dpr),
-      dy: Math.round(options.source.y * dpr),
+      dx: Math.round(x * dpr),
+      dy: Math.round(y * dpr),
       backdrop: options.backdrop,
     };
     // A missing paint record must not look like a successful blank capture.
@@ -576,6 +568,26 @@ export class LiveContentSource {
     this.mounted = null;
     this.last = null;
   }
+}
+
+/**
+ * Put a positioned body's clone in a box of the document's size, `top` from its
+ * upper edge. `drawElementImage` ignores the margins of the element it is given,
+ * and only in a box do they collapse with the first child's as on the page.
+ */
+function boxed(clone: HTMLElement, top: number, width: number, height: number): HTMLElement {
+  const box = document.createElement("div");
+  box.style.cssText = `all:unset;display:block;contain:layout;width:${width}px;height:${height}px`;
+  clone.style.setProperty("margin", `${top}px 0 0`, "important");
+  // `top` already has these in it.
+  clone.style.setProperty("inset", "auto", "important");
+  // The page's own scrolling, unless <html> sets an overflow too. Kept on the
+  // clone, it would stop the margins collapsing.
+  if (getComputedStyle(document.documentElement).overflow === "visible") {
+    clone.style.setProperty("overflow", "visible", "important");
+  }
+  box.appendChild(clone);
+  return box;
 }
 
 function nextFrame() {

@@ -23,7 +23,7 @@
  * pixels end up.
  */
 
-import { pickPixelRatio, RAGELAYER_IGNORE_ATTR } from "./capture";
+import { isBodyPositioned, pickPixelRatio, RAGELAYER_IGNORE_ATTR } from "./capture";
 import { blit, sprites } from "./sprites";
 
 /** Extra margin (CSS px) drawn beyond the viewport so nothing pops at the edge. */
@@ -42,16 +42,6 @@ export function paintVoid(ctx: CanvasRenderingContext2D, w: number, h: number) {
   for (const [percent, color] of VOID_STOPS) bg.addColorStop(percent / 100, color);
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
-}
-
-/**
- * `clientWidth` is rounded, and in a zoomed window that can be a fraction wider
- * than the window is: enough for a box of that width to add a scrollbar.
- */
-function unroundedWidth(clientWidth: number): number {
-  const { width } = document.documentElement.getBoundingClientRect();
-  // Another width altogether when the page gives <html> one of its own.
-  return Math.abs(width - clientWidth) < 1 ? width : clientWidth;
 }
 
 /** The document band the fx canvas currently covers. */
@@ -94,6 +84,16 @@ export class Overlay {
   fxHeight = 0;
   fxDpr = 1;
   viewportHeight = 0;
+  /**
+   * Document offset of the container, captured without forcing layout on every
+   * pointer event. Read via the `offsetParent` chain rather than
+   * `getBoundingClientRect` for two reasons: it can be cached across pointer
+   * events (the container's document anchor only moves on resize), and it
+   * ignores the shake transform, which would otherwise make the cursor's hit
+   * position jitter along with the screen.
+   */
+  originX = 0;
+  originY = 0;
   /** Where the fx canvas is currently parked. -1 forces the next reposition. */
   fxOffsetX = -1;
   fxOffsetY = -1;
@@ -227,45 +227,31 @@ export class Overlay {
     }
   }
 
-  /**
-   * Put the container on the document. Its `left`, `top` and `width` count from
-   * its containing block, which is the body (or `target`) rather than the
-   * document when that is positioned. The shake moves the inner layers, so it
-   * does not show up in these rects.
-   */
+  /** Whether the container's `left`, `top` and `width` count from <body>. */
+  private inPositionedBody(): boolean {
+    return this.container.offsetParent === document.body && isBodyPositioned();
+  }
+
+  /** Move the container from the corner of a positioned body onto the document. */
   private place(documentWidth: number) {
     const { container } = this;
     const { style } = container;
-    const { height } = style;
-    const put = (x: number, y: number, width: string) =>
-      Object.assign(style, { left: `${-x}px`, top: `${-y}px`, width });
-    const measure = () => {
-      const { left, top, width } = container.getBoundingClientRect();
-      return { x: left + window.scrollX, y: top + window.scrollY, width };
-    };
+    Object.assign(style, { top: "0", left: "0", width: "100%" });
+    if (!this.inPositionedBody()) return;
 
     // Collapsed, so that it can't add a scrollbar while it is measured.
+    const { height } = style;
     style.height = "0";
-    put(0, 0, "100%");
-    const block = measure();
-    const full = `${unroundedWidth(documentWidth)}px`;
-    put(block.x, block.y, Math.abs(block.width - documentWidth) < 1 ? "100%" : full);
-
-    // In a block that is turned, flipped or scaled, a distance on screen moves
-    // it somewhere else. Go by where that block was laid out instead, which
-    // browsers report as 0 for the body.
-    const placed = measure();
-    if (Math.abs(placed.x) > 1 || Math.abs(placed.y) > 1) {
-      let x = 0;
-      let y = 0;
-      let box = container.offsetParent as HTMLElement | null;
-      for (; box; box = box.offsetParent as HTMLElement | null) {
-        x += box.offsetLeft;
-        y += box.offsetTop;
-      }
-      put(x, y, x || y ? full : "100%");
-    }
+    const { left, top, width } = container.getBoundingClientRect();
+    const html = document.documentElement.getBoundingClientRect().width;
     style.height = height;
+    // `clientWidth` is rounded, and in a zoomed window that can be just enough
+    // wider than the window to add a scrollbar. <html> has the exact width,
+    // unless the page gives it another one altogether.
+    const full = Math.abs(html - documentWidth) < 1 ? html : documentWidth;
+    style.left = `${-(left + window.scrollX)}px`;
+    style.top = `${-(top + window.scrollY)}px`;
+    style.width = `calc(100% + ${full - width}px)`;
   }
 
   /**
@@ -298,6 +284,7 @@ export class Overlay {
     this.height = height;
     this.dpr = dpr;
     this.container.style.height = `${height}px`;
+    this.measureOrigin();
     this.resizeFx(effectsPixelRatio);
 
     if (previous) {
@@ -530,6 +517,22 @@ export class Overlay {
     // The roll unwinds more slowly than the rattle, so a big hit leaves the
     // page visibly tilting back rather than snapping straight.
     this.shakeRoll *= Math.exp(-dt * 8);
+  }
+
+  /** Re-read the container's document anchor (only moves on reflow). */
+  measureOrigin() {
+    let x = 0;
+    let y = 0;
+    // `place` put it at the document's corner. Browsers leave the body's own
+    // offset out of this chain, so adding it up would come to something else.
+    let element: HTMLElement | null = this.inPositionedBody() ? null : this.container;
+    while (element) {
+      x += element.offsetLeft;
+      y += element.offsetTop;
+      element = element.offsetParent as HTMLElement | null;
+    }
+    this.originX = x;
+    this.originY = y;
   }
 
   /**

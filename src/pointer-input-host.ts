@@ -6,7 +6,7 @@ export interface PointerInputHost {
   readonly container: HTMLElement;
   getTool(): Tool | null;
   isBlocked(): boolean;
-  coordinates(): { scrollX: number; scrollY: number };
+  coordinates(): { scrollX: number; scrollY: number; originX: number; originY: number };
   nowSeconds(): number;
   checkpoint(label: string): void;
   requestFrame(): void;

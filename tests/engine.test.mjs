@@ -839,38 +839,42 @@ describe("layout tracking", () => {
     const measure = Element.prototype.getBoundingClientRect;
     afterEach(() => {
       Element.prototype.getBoundingClientRect = measure;
+      Reflect.deleteProperty(HTMLElement.prototype, "offsetParent");
+      document.body.removeAttribute("style");
       resetScroll();
     });
 
     /**
-     * Lay the overlay out from the corner of a positioned box at `left`/`top`
+     * Lay the overlay out from the corner of a positioned body at `left`/`top`
      * in the document, the way a browser would. Returned so a test can move it.
      */
     function positionedBody(left, top, width = 800) {
       const block = { left, top, width };
+      document.body.style.position = "relative";
+      Object.defineProperty(HTMLElement.prototype, "offsetParent", {
+        configurable: true,
+        get() {
+          return this.parentElement === document.body ? document.body : null;
+        },
+      });
       Element.prototype.getBoundingClientRect = function () {
         if (this.parentElement !== document.body) return measure.call(this);
         const { style } = this;
+        const [, percent = 0, extra = 0] =
+          /^(?:calc\()?(\d+)%(?: \+ (.+)px\))?$/.exec(style.width) ?? [];
         return {
           left: block.left + Number.parseFloat(style.left) - window.scrollX,
           top: block.top + Number.parseFloat(style.top) - window.scrollY,
-          width:
-            Number.parseFloat(style.width) * (style.width.endsWith("%") ? block.width / 100 : 1),
+          width: (block.width * Number(percent)) / 100 + Number(extra),
         };
       };
       return block;
     }
 
-    /** A window `width` wide, which `clientWidth` rounds. */
-    function setFractionalViewport(width) {
-      setViewport(Math.round(width), 768, 2000);
-      stubRect(document.documentElement, { x: 0, y: 0, width, height: 2000 });
-    }
-
-    /** Where the overlay's corner is in the document. */
-    function corner(engine) {
-      const { left, top } = engine.container.getBoundingClientRect();
-      return { x: left + window.scrollX, y: top + window.scrollY };
+    /** Where the overlay is in the document, and how wide. */
+    function place(engine) {
+      const { left, top, width } = engine.container.getBoundingClientRect();
+      return { x: left + window.scrollX, y: top + window.scrollY, width };
     }
 
     test("the overlay covers the document, not the body", () => {
@@ -878,8 +882,7 @@ describe("layout tracking", () => {
 
       const engine = makeEngine();
 
-      expect(corner(engine)).toEqual({ x: 0, y: 0 });
-      expect(engine.container.style.width).toBe("1024px");
+      expect(place(engine)).toEqual({ x: 0, y: 0, width: 1024 });
       expect(engine.container.style.height).toBe("2000px");
     });
 
@@ -890,19 +893,19 @@ describe("layout tracking", () => {
 
       const engine = makeEngine();
 
-      expect(corner(engine)).toEqual({ x: 0, y: 0 });
+      expect(place(engine)).toEqual({ x: 0, y: 0, width: 1024 });
       expect(engine.container.style.top).toBe("-8px");
     });
 
     test("it stays there through repeated resizes", () => {
-      positionedBody(112, 8);
+      const body = positionedBody(112, 8);
       const engine = makeEngine();
 
       for (const width of [1024, 900, 900, 1024]) {
         setViewport(width, 768, 2000);
+        body.left = (width - body.width) / 2;
         window.dispatchEvent(new Event("resize"));
-        expect(corner(engine)).toEqual({ x: 0, y: 0 });
-        expect(engine.container.style.width).toBe(`${width}px`);
+        expect(place(engine)).toEqual({ x: 0, y: 0, width });
       }
     });
 
@@ -914,12 +917,20 @@ describe("layout tracking", () => {
       body.top = 60;
       flushResizeObservers();
 
-      expect(corner(engine)).toEqual({ x: 0, y: 0 });
+      expect(place(engine)).toEqual({ x: 0, y: 0, width: 1024 });
     });
 
     test("a tool works at the document point under the pointer", () => {
       positionedBody(112, 8);
+      // Browsers count this from the body, whose own offset they report as 0.
+      Object.defineProperty(HTMLElement.prototype, "offsetLeft", {
+        configurable: true,
+        get() {
+          return Number.parseFloat(this.style.left) || 0;
+        },
+      });
       const engine = makeEngine();
+      Reflect.deleteProperty(HTMLElement.prototype, "offsetLeft");
       const downs = [];
       engine.registerTool({
         id: "probe",
@@ -937,7 +948,7 @@ describe("layout tracking", () => {
       window.dispatchEvent(new Event("scroll"));
       strike();
 
-      expect(corner(engine)).toEqual({ x: 0, y: 0 });
+      expect(place(engine)).toEqual({ x: 0, y: 0, width: 1024 });
       expect(downs).toEqual([
         { x: 300, y: 200 },
         { x: 300, y: 700 },
@@ -948,96 +959,90 @@ describe("layout tracking", () => {
     // and an overlay that wide would add a horizontal scrollbar.
     test("it is exactly as wide as a window that ends between two pixels", () => {
       positionedBody(8, 8, 650.6875);
-      setFractionalViewport(666.6875);
-      const engine = makeEngine();
-      expect(engine.container.style.width).toBe("666.6875px");
+      setViewport(667, 768, 2000);
+      stubRect(document.documentElement, { x: 0, y: 0, width: 666.6875, height: 2000 });
 
-      // One screen pixel wider still rounds to 667.
-      setFractionalViewport(667.3125);
-      window.dispatchEvent(new Event("resize"));
-      expect(engine.container.style.width).toBe("667.3125px");
+      expect(place(makeEngine()).width).toBe(666.6875);
     });
 
     test("a page that narrows <html> itself does not narrow the overlay", () => {
       positionedBody(112, 8);
       stubRect(document.documentElement, { x: 112, y: 0, width: 800, height: 2000 });
 
-      expect(makeEngine().container.style.width).toBe("1024px");
+      expect(place(makeEngine()).width).toBe(1024);
     });
 
-    test("a body as wide as the window leaves the width to the browser", () => {
-      positionedBody(0, 0, 666.6875);
-      setFractionalViewport(666.6875);
+    test("the overlay's old width leaves no scrollbar in a narrower window", () => {
+      const body = positionedBody(112, 8);
+      setViewport(1024, 768);
       const engine = makeEngine();
 
-      expect(corner(engine)).toEqual({ x: 0, y: 0 });
-      expect(engine.container.style.width).toBe("100%");
+      // A box wider than the window costs it a horizontal scrollbar's height.
+      setViewport(600, 768);
+      Object.assign(body, { left: 0, width: 600 });
+      for (const side of ["scrollHeight", "clientHeight"]) {
+        Object.defineProperty(document.documentElement, side, {
+          configurable: true,
+          get: () => (place(engine).width > 600 ? 753 : 768),
+        });
+      }
+      window.dispatchEvent(new Event("resize"));
+
+      expect(place(engine).width).toBe(600);
+      expect(engine.container.style.height).toBe("768px");
     });
 
-    test("in a tilted target it counts from where the target is laid out", () => {
-      positionedBody(212, 95);
-      const straight = Element.prototype.getBoundingClientRect;
-      // Moving it left inside the target takes it down the screen.
-      Element.prototype.getBoundingClientRect = function () {
-        const rect = straight.call(this);
-        if (this.parentElement !== document.body) return rect;
-        return { ...rect, top: rect.top - Number.parseFloat(this.style.left) };
-      };
+    test("a transformed body, positioned or not, is left alone", () => {
+      const body = positionedBody(0, 40);
+      const { style } = document.body;
+      for (const position of ["static", "relative"]) {
+        for (const [property, value] of [
+          ["transform", "translateY(40px)"],
+          ["translate", "0 40px"],
+          ["rotate", "180deg"],
+          ["scale", "0.8"],
+        ]) {
+          body.top = 40;
+          style.position = position;
+          style.setProperty(property, value);
+          const engine = makeEngine();
+          // The end of an entrance animation sends no resize.
+          style.removeProperty(property);
+          body.top = 0;
+
+          const { top, left, width } = engine.container.style;
+          expect([property, top, left, width]).toEqual([property, "0px", "0px", "100%"]);
+          engine.dispose();
+        }
+      }
+    });
+
+    test("a body that stops being positioned gets the overlay back as it was", () => {
+      positionedBody(112, 8);
+      const engine = makeEngine();
+
+      document.body.style.position = "static";
+      flushResizeObservers();
+
+      const { top, left, width } = engine.container.style;
+      expect([top, left, width]).toEqual(["0px", "0px", "100%"]);
+    });
+
+    test("a target that is positioned itself keeps the overlay to itself", () => {
+      const target = document.createElement("div");
+      document.body.append(target);
+      positionedBody(112, 8);
       Object.defineProperty(HTMLElement.prototype, "offsetParent", {
         configurable: true,
         get() {
-          return this.parentElement === document.body
-            ? { offsetLeft: 200, offsetTop: 100, offsetParent: null }
-            : null;
+          return this.parentElement === target ? target : null;
         },
       });
 
-      try {
-        const { style } = makeEngine().container;
-        expect([style.left, style.top, style.width]).toEqual(["-200px", "-100px", "1024px"]);
-      } finally {
-        Reflect.deleteProperty(HTMLElement.prototype, "offsetParent");
-      }
+      const { top, left, width } = makeEngine({ target }).container.style;
+
+      expect([top, left, width]).toEqual(["0px", "0px", "100%"]);
     });
-
-    test("it stays over a body that is turned upside down", () => {
-      setViewport(1000, 768, 2000);
-      Element.prototype.getBoundingClientRect = function () {
-        if (this.parentElement !== document.body) return measure.call(this);
-        const [x, y, w, h] = ["left", "top", "width", "height"].map((side) =>
-          Number.parseFloat(this.style[side]),
-        );
-        const width = this.style.width.endsWith("%") ? w * 10 : w;
-        return { left: 1000 - x - width, top: 2000 - y - h - window.scrollY, width };
-      };
-      const engine = makeEngine();
-
-      for (let i = 0; i < 3; i++) {
-        expect(corner(engine)).toEqual({ x: 0, y: 0 });
-        expect(engine.container.getBoundingClientRect().width).toBe(1000);
-        window.dispatchEvent(new Event("resize"));
-      }
-    });
-  });
-
-  test("the overlay's old width leaves no scrollbar in a narrower window", () => {
-    setViewport(1024, 768);
-    const engine = makeEngine();
-
-    // A box wider than the window costs it a horizontal scrollbar's height.
-    setViewport(600, 768);
-    Object.defineProperty(document.documentElement, "scrollHeight", {
-      configurable: true,
-      get: () => (Number.parseFloat(engine.container.style.width) > 600 ? 753 : 768),
-    });
-    Object.defineProperty(document.documentElement, "clientHeight", {
-      configurable: true,
-      get: () => document.documentElement.scrollHeight,
-    });
-    window.dispatchEvent(new Event("resize"));
-
-    expect(engine.container.style.width).toBe("600px");
-    expect(engine.container.style.height).toBe("768px");
   });
 });
 

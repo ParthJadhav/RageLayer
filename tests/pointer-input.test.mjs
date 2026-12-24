@@ -20,7 +20,7 @@ function makeInput(tool, overrides = {}) {
     container,
     getTool: () => tool,
     isBlocked: () => blocked,
-    coordinates: () => ({ scrollX: 0, scrollY: 0 }),
+    coordinates: () => ({ scrollX: 0, scrollY: 0, originX: 0, originY: 0 }),
     nowSeconds: () => now,
     checkpoint: () => {},
     requestFrame: () => {},

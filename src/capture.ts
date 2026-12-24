@@ -152,20 +152,16 @@ function layoutParent(el: Element): Element | null {
   );
 }
 
-/** `overflow` on <body> scrolls the page itself, unless <html> sets one too. */
-function bodyScrollsPage({ documentElement }: Document): boolean {
-  return getComputedStyle(documentElement).overflow === "visible";
-}
-
 /**
  * Whether a sticky element sticks to a scroller that is part of the copy rather
  * than to the page. The copy starts such a scroller at the top, where sticky
  * already resolves correctly.
  */
 function sticksToCopiedScroller(el: HTMLElement, root: HTMLElement): boolean {
-  const { body } = el.ownerDocument;
+  const { body, documentElement } = el.ownerDocument;
   for (let box = layoutParent(el); box; box = box === root ? null : layoutParent(box)) {
-    if (box === body && bodyScrollsPage(el.ownerDocument)) continue;
+    // `overflow` on <body> scrolls the page itself, unless <html> sets one too.
+    if (box === body && getComputedStyle(documentElement).overflow === "visible") continue;
     if (/auto|scroll|hidden/.test(getComputedStyle(box).overflow)) return true;
   }
   return false;
@@ -400,6 +396,17 @@ function defaultPageColor(doc: Document): string {
   return isTransparent(color) ? "#fff" : color;
 }
 
+/**
+ * Whether <body> is positioned, and so what an absolute box in it counts its
+ * offsets from. Not while it is transformed: where that shows the body, often
+ * only for the length of an animation, is not where it is laid out.
+ */
+export function isBodyPositioned(): boolean {
+  const { position, transform, translate, rotate, scale } = getComputedStyle(document.body);
+  if (!position || position === "static") return false;
+  return [transform, translate, rotate, scale].every((value) => !value || value === "none");
+}
+
 export interface CaptureGeometry {
   /** Size of the destructible layer, in CSS px (document coordinates). */
   width: number;
@@ -415,29 +422,8 @@ export interface CaptureGeometry {
    * The root's own resolved size, re-applied to the clone. html-to-image would
    * otherwise stretch the clone to the rasterization width, which — with the
    * margin box as the raster — would push the root past the right edge.
-   *
-   * The rest puts the clone's border box where `source` was measured to have
-   * it. `source` already includes the root's own `top` and `left`, and is not
-   * what the page resolved percentages against. Chrome can also report an
-   * `auto` margin on a positioned body as 0px here and as its real width once
-   * the page is cloned.
-   *
-   * `overflow` is set for a body whose own is the page's: the clone has no
-   * viewport to pass it on to, and keeping it would stop its first child's
-   * margin collapsing through it.
    */
-  rootSize: Record<
-    | "width"
-    | "height"
-    | "maxWidth"
-    | "padding"
-    | "inset"
-    | "marginTop"
-    | "marginLeft"
-    | "marginRight",
-    string
-  > &
-    Partial<Record<"overflow" | "transform" | "transformOrigin" | "translate", string>>;
+  rootSize: { width: string; height: string };
 }
 
 /**
@@ -454,27 +440,6 @@ function usedTopMargin(root: HTMLElement, rootTop: number, ownMargin: number): n
   if (style.display !== "block") return ownMargin;
   const inset = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.borderTopWidth) || 0);
   return Math.max(ownMargin, rootTop - html.getBoundingClientRect().top - inset);
-}
-
-/**
- * A transform has already moved the root's measured `rect`, so the clone must
- * not be moved by it again. What scales and turns it is kept, about its centre:
- * that puts the clone's centre on the centre of `rect` without having to work
- * out how far the page's own origin and translation had moved it.
- */
-function transformInPlace(root: HTMLElement, rect: DOMRect, style: CSSStyleDeclaration) {
-  const { transform, translate, rotate, scale } = style;
-  // A transform that does nothing would still change what the clone's fixed and
-  // absolute descendants are placed in.
-  if ([transform, translate, rotate, scale].every((value) => !value || value === "none")) return {};
-  const matrix = new DOMMatrix(transform);
-  matrix.e = matrix.f = 0;
-  const { offsetWidth: width, offsetHeight: height } = root;
-  return {
-    transform: matrix.toString(),
-    transformOrigin: `${width / 2}px ${height / 2}px`,
-    translate: `${Math.round((rect.width - width) / 2)}px ${Math.round((rect.height - height) / 2)}px`,
-  };
 }
 
 /**
@@ -513,15 +478,6 @@ export function measureCapture(
     rootSize: {
       width: style.width,
       height: borderHeight === Math.round(rect.height) ? style.height : `${borderHeight}px`,
-      maxWidth: "none",
-      padding: style.padding,
-      inset: "auto",
-      marginTop: `${top}px`,
-      marginLeft: style.marginLeft,
-      marginRight: style.marginRight,
-      ...(root === root.ownerDocument.body &&
-        bodyScrollsPage(root.ownerDocument) && { overflow: "visible" }),
-      ...transformInPlace(root, rect, style),
     },
   };
 }

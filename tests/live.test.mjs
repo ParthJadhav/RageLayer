@@ -1,6 +1,6 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { LiveContentSource, mutationTouchesCapture } from "../src/live.ts";
-import "./support/dom.mjs";
+import { stubRect } from "./support/dom.mjs";
 
 /**
  * The live rasterizer itself is browser-only — `drawElementImage` exists in
@@ -122,89 +122,71 @@ describe("LiveContentSource staleness", () => {
     }
   });
 
-  test("the page is drawn together with its margins", async () => {
-    // `drawElementImage` ignores the margins of the element it is given, but
-    // `source` is where the page's margin box starts.
-    const proto = CanvasRenderingContext2D.prototype;
-    const draw = proto.drawElementImage;
-    const draws = [];
-    proto.drawElementImage = (...args) => draws.push(args);
-    try {
+  describe("where the page is drawn", () => {
+    let proto;
+    let draw;
+    let draws;
+    beforeEach(() => {
+      proto = CanvasRenderingContext2D.prototype;
+      draw = proto.drawElementImage;
+      draws = [];
+      proto.drawElementImage = (...args) => draws.push(args);
+    });
+    afterEach(() => {
+      proto.drawElementImage = draw;
+      delete document.body.getBoundingClientRect;
+      document.body.removeAttribute("style");
+      document.documentElement.removeAttribute("style");
+    });
+
+    /** A body centred by a 40px auto margin, in a 400px wide document. */
+    async function drawn(css) {
       const { root } = makePage();
+      root.style.cssText = `margin: 40px auto; overflow: hidden auto; ${css}`;
+      stubRect(root, { x: 100, y: 40, width: 200, height: 500 });
       const source = new LiveContentSource();
       sources.push(source);
       await source.capture(root, 400, 600, 2, {
-        source: { x: 10, y: 20, width: 380, height: 580 },
-        rootSize: { width: "364px", height: "564px" },
+        source: { x: 100, y: 0, width: 200, height: 580 },
+        rootSize: { width: "200px", height: "500px" },
         filter: rejectIgnored,
       });
-
-      const [box, x, y] = draws[0];
-      expect([x, y]).toEqual([20, 40]);
-      expect(box.style.width).toBe("380px");
-      expect(box.children).toHaveLength(1);
-      expect(box.firstElementChild.tagName).toBe("BODY");
-      expect(box.firstElementChild.style.width).toBe("364px");
-    } finally {
-      proto.drawElementImage = draw;
+      const [element, x, y] = draws[0];
+      return { element, x, y };
     }
-  });
 
-  test("only its measured margins move the clone inside the drawn box", async () => {
-    // `source` is where the page ended up. An offset, a transform or a
-    // percentage of the narrower box would move the clone a second time, and a
-    // fixed clone gives the box no height of its own to be drawn with.
-    const proto = CanvasRenderingContext2D.prototype;
-    const draw = proto.drawElementImage;
-    const draws = [];
-    proto.drawElementImage = (...args) => draws.push(args);
-    const page = document.createElement("style");
-    page.textContent =
-      "body { position: fixed; top: -300px; left: 40px; margin: 5% 10%; padding: 0 10%; max-width: 60%; overflow: hidden auto }";
-    document.head.append(page);
-    try {
-      const { root } = makePage();
-      root.style.transform = "translate(50px, 20px)";
-      root.style.translate = "-50%";
-      const source = new LiveContentSource();
-      sources.push(source);
-      const rootSize = {
-        width: "600px",
-        height: "564px",
-        inset: "auto",
-        marginTop: "50px",
-        marginLeft: "100px",
-        marginRight: "100px",
-        padding: "0px 100px",
-        maxWidth: "none",
-        overflow: "visible",
-      };
-      await source.capture(root, 1000, 600, 1, {
-        source: { x: 0, y: 0, width: 800, height: 614 },
-        rootSize,
-        filter: rejectIgnored,
-      });
+    test("a positioned body is drawn in a box, which its margin counts in", async () => {
+      const { element, x, y } = await drawn("position: relative; top: 5px");
 
-      const [box] = draws[0];
-      const { style } = box.firstElementChild;
-      expect(box.style.width).toBe("800px");
-      expect(box.style.minHeight).toBe("614px");
-      expect(style.marginTop).toBe("50px");
-      expect(style.marginLeft).toBe("100px");
-      expect(style.marginRight).toBe("100px");
-      expect(style.paddingLeft).toBe("100px");
-      expect(style.maxWidth).toBe("none");
-      expect(style.inset).toBe("auto");
-      // Or a first child's margin would push the page down again.
-      expect(style.overflow).toBe("visible");
-      expect([style.transform, style.translate]).toEqual(["none", "none"]);
-      // A stylesheet's own `!important` must not win over the measurement.
-      expect(style.getPropertyPriority("margin-left")).toBe("important");
-    } finally {
-      proto.drawElementImage = draw;
-      page.remove();
-      document.body.removeAttribute("style");
-    }
+      expect([x, y]).toEqual([200, 0]);
+      expect([element.style.width, element.style.height]).toEqual(["400px", "600px"]);
+      const { style, tagName } = element.firstElementChild;
+      expect(tagName).toBe("BODY");
+      expect([style.marginTop, style.marginLeft, style.width]).toEqual(["40px", "0px", "200px"]);
+      // Its offset is part of that margin, and a first heading's margin has to
+      // collapse with it.
+      expect([style.inset, style.overflow]).toEqual(["auto", "visible"]);
+    });
+
+    test("a body that scrolls inside the page goes on clipping", async () => {
+      document.documentElement.style.overflow = "hidden";
+
+      const { element } = await drawn("position: relative");
+
+      expect(element.firstElementChild.style.overflow).toBe("hidden auto");
+    });
+
+    test("any other body is drawn as it is", async () => {
+      for (const css of ["", "position: relative; transform: translateY(40px)"]) {
+        draws.length = 0;
+        const { element, x, y } = await drawn(css);
+
+        expect(element.tagName).toBe("BODY");
+        expect([x, y]).toEqual([200, 0]);
+        expect(element.style.margin).toBe("40px auto");
+        document.body.replaceChildren();
+      }
+    });
   });
 
   test("the mirror is inert and hidden from assistive technology", async () => {

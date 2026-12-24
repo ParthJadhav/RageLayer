@@ -1094,29 +1094,23 @@ const checks = [
             frame.remove();
           }
         };
-        // Mounted outside the body, so its transform only applies to the copy.
-        const transformed = (css) => open('max-width:500px;margin:0;' + css,
-          "captureMode: 'snapshot', target: document.documentElement");
         // The first thing in the body has a margin, which collapses through it.
         const headed = '#mark{margin-top:21px}';
         const snapshot = "captureMode: 'snapshot'";
-        return {
-          centred: await open('max-width:500px;margin:20px auto'),
-          'default margin': await open('margin:8px'),
-          'percentage margins': await open('max-width:400px;margin:5% 10%;padding:0 5%'),
-          fixed: await open('position:fixed;inset:0;margin:0'),
-          absolute: await open('position:absolute;left:40px;top:30px;width:300px;margin:10px'),
-          'moved by a transform': await transformed('transform:translate(30px,40px)'),
-          'moved by translate': await transformed('translate:30px 40px'),
-          'scaled from its corner': await transformed('transform:scale(.8);transform-origin:0 0'),
-          'scaled from its top': await transformed('scale:.8;transform-origin:50% 0'),
-          'hiding its overflow': await open('margin:0;overflow-x:hidden;' + headed),
-          'hiding its overflow, snapshot': await open('margin:0;overflow-x:hidden;' + headed, snapshot),
-          'default margin, hiding its overflow': await open('margin:8px;overflow-x:hidden;' + headed, snapshot),
-          'static, hiding its overflow': await open('position:static;margin:0;overflow-x:hidden;' + headed),
-          'scrolling inside the page': await open(
-            'margin:0;overflow:hidden;' + headed + '}html{overflow-x:hidden', snapshot),
+        const pages = {
+          centred: 'max-width:500px;margin:0 auto',
+          'default margin': 'margin:8px',
+          'percentage margins': 'max-width:400px;margin:5% 10%;padding:0 5%',
+          'heading below a margin': 'max-width:500px;margin:40px auto}' + headed + 'x{',
+          'heading, hiding its overflow': 'margin:0;overflow-x:hidden}' + headed + 'x{',
+          fixed: 'position:fixed;inset:0;margin:0',
         };
+        const results = {};
+        for (const [name, body] of Object.entries(pages)) {
+          results[name] = await open(body);
+          results[name + ', snapshot'] = await open(body, snapshot);
+        }
+        return results;
       })()`);
       for (const [name, page] of Object.entries(pages)) {
         const detail = `${name}: ${JSON.stringify(page)}`;
@@ -1182,44 +1176,6 @@ const checks = [
           Math.abs(left) < 0.05 && Math.abs(width - 666.6667) < 0.05,
           `the overlay does not cover the window, ${detail}`,
         );
-      }
-    },
-  },
-  {
-    name: "the overlay stays over a body that is turned or flipped",
-    async run(run) {
-      const pages = await run(`(async () => {
-        const pages = {};
-        for (const transform of ['rotate(180deg)', 'scaleX(-1)', 'scaleY(-1)']) {
-          const frame = document.createElement('iframe');
-          frame.style.cssText = 'position:fixed;top:0;left:0;border:0;width:800px;height:400px';
-          frame.srcdoc = '<!doctype html><style>body{margin:0;transform:' + transform + '}</style>' +
-            '<div style="height:1000px"></div>';
-          document.documentElement.append(frame);
-          try {
-            await new Promise((resolve) => (frame.onload = resolve));
-            const script = frame.contentDocument.createElement('script');
-            script.type = 'module';
-            script.textContent = "import { RageLayerEngine } from '/dist/index.js';" +
-              "window.engine = new RageLayerEngine({ captureContent: false });";
-            frame.contentDocument.head.append(script);
-            const deadline = performance.now() + 30000;
-            while (!frame.contentWindow.engine && performance.now() < deadline) {
-              await new Promise((resolve) => setTimeout(resolve, 50));
-            }
-            const { engine } = frame.contentWindow;
-            for (let i = 0; i < 3; i++) frame.contentWindow.dispatchEvent(new Event('resize'));
-            const { left, top, right, bottom } = engine.container.getBoundingClientRect();
-            pages[transform] = [left, top, right, bottom].map(Math.round);
-            engine.dispose();
-          } finally {
-            frame.remove();
-          }
-        }
-        return pages;
-      })()`);
-      for (const [transform, edges] of Object.entries(pages)) {
-        assert(edges.join() === "0,0,800,1000", `${transform} left the overlay at ${edges}`);
       }
     },
   },
