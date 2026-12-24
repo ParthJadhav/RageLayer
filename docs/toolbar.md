@@ -26,11 +26,13 @@ Qwik, Astro, or plain HTML — because it is just an element.
 <button id="destroy" type="button">Destroy this page</button>
 
 <script type="module">
-  import "https://cdn.jsdelivr.net/npm/ragelayer@2/dist/element/index.js";
+  import "https://unpkg.com/ragelayer@2/dist/element/index.js";
 
   const rageLayer = document.createElement("rage-layer");
   rageLayer.setAttribute("initial-tool", "hammer");
-  rageLayer.addEventListener("ragelayer-close", () => rageLayer.remove());
+  rageLayer.addEventListener("ragelayer-close", () => {
+    rageLayer.remove();
+  });
 
   document.querySelector("#destroy").addEventListener("click", () => {
     if (!rageLayer.isConnected) document.body.append(rageLayer);

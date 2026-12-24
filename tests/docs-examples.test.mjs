@@ -14,8 +14,7 @@ const { defineRageLayerElement, TAG_NAME } = await import("../src/element.ts");
 
 defineRageLayerElement();
 
-const CDN_IMPORT =
-  /^\s*import "https:\/\/cdn\.jsdelivr\.net\/npm\/ragelayer@(\d+(?:\.\d+)*)\/([^"]+)";$/m;
+const CDN_IMPORT = /^\s*import "https:\/\/unpkg\.com\/ragelayer@(\d+(?:\.\d+)*)\/([^"]+)";$/m;
 
 function readText(path) {
   return readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
