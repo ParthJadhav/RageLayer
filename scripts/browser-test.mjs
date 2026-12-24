@@ -845,6 +845,8 @@ const checks = [
           '</style></head><body><div style="height:120px"></div>' +
           '<header style="inset:var(--inset);transition:var(--slide)"></header>' +
           '<aside style="width:40px;height:40px"></aside>' +
+          '<output style="position:fixed;bottom:0;left:380px;width:40px;height:40px;' +
+          'background:#00f;transition:opacity 1000s linear"></output>' +
           '<div style="height:1000px"></div>' +
           // Sticks to a scroller in the shadow root, which the copy starts at 0.
           '<my-panel style="display:block"><template shadowrootmode="open">' +
@@ -869,6 +871,11 @@ const checks = [
           // Overriding one longhand leaves the others set but unreadable.
           const aside = doc.querySelector('aside');
           Object.assign(aside.style, { position: 'sticky', inset: 'var(--inset)', left: '0px' });
+          // A toast that has only just begun to fade out.
+          const toast = doc.querySelector('output');
+          const opacity = () => Number(view.getComputedStyle(toast).opacity);
+          opacity();
+          toast.style.opacity = '0';
           const script = doc.createElement('script');
           script.type = 'module';
           script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
@@ -883,6 +890,8 @@ const checks = [
           const pixel = (y) => [...contentLayer.ctx.getImageData(
             Math.round(400 * contentLayer.dpr), Math.round(y * contentLayer.dpr), 1, 1).data].join();
           const result = {
+            toast: opacity(),
+            toastCopy: pixel(real + 580),
             real,
             stuck: pixel(real + 20),
             below: pixel(real + 60),
@@ -916,6 +925,10 @@ const checks = [
       assert(
         header.after === 900 && header.inlineAfter === header.inline,
         `the real header was left at ${header.after}px with style "${header.inlineAfter}", not "${header.inline}"`,
+      );
+      assert(
+        header.toast > 0.9 && parseInt(header.toastCopy, 10) < 30,
+        `the toast's fade was cut short: opacity ${header.toast}, copied as rgba(${header.toastCopy})`,
       );
       assert(
         header.aside === 30,

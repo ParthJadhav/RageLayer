@@ -203,9 +203,10 @@ describe("pinFixedDescendants", () => {
 
   /**
    * A sticky box as a browser lays it out: held at `stuck` while sticky, and at
-   * its natural place plus its own offsets once it is relative.
+   * its natural place plus its own offsets once it is relative. An ancestor's
+   * `scale` applies to those offsets, but not to the measured rectangle.
    */
-  function stickyBox(parent, { stuck, natural }) {
+  function stickyBox(parent, { stuck, natural, scale = 1 }) {
     const element = document.createElement("header");
     element.style.position = "sticky";
     parent.appendChild(element);
@@ -214,8 +215,8 @@ describe("pinFixedDescendants", () => {
       const { position, left, top } = element.style;
       const relative = position === "relative";
       return new DOMRect(
-        relative ? Number.parseFloat(left) : 0,
-        relative ? natural + Number.parseFloat(top) : stuck,
+        relative ? Number.parseFloat(left) * scale : 0,
+        relative ? natural + Number.parseFloat(top) * scale : stuck,
         1000,
         40,
       );
@@ -239,8 +240,7 @@ describe("pinFixedDescendants", () => {
     expect(header.style.left).toBe("0px");
     expect(header.style.width).toBe("50%");
     expect(header.style.height).toBe("");
-    // Otherwise the copy is taken at the start of a slide to the new offset.
-    expect(header.style.getPropertyValue("transition-property")).toBe("none");
+    expect(header.style.getPropertyValue("transition-property")).toBe("all");
     expect(header.getBoundingClientRect().top).toBe(0);
 
     release();
@@ -254,6 +254,86 @@ describe("pinFixedDescendants", () => {
     for (const property of ["left", "right", "bottom"]) {
       expect(header.style.getPropertyValue(property)).toBe("");
     }
+  });
+
+  /**
+   * Transitions as a browser runs them: writing an offset starts one, which
+   * holds the box where it was until it is cancelled, and an element whose
+   * `transition-property` no longer lists a running one loses it.
+   */
+  function runTransitions(element, ...active) {
+    const running = new Map();
+    const start = (name, from) => {
+      running.set(name, { transitionProperty: name, from, cancel: () => running.delete(name) });
+    };
+    for (const name of active) start(name);
+    const { style } = element;
+    const used = (name) => running.get(name)?.from ?? style.getPropertyValue(name);
+    for (const method of ["setProperty", "removeProperty"]) {
+      const original = style[method].bind(style);
+      style[method] = (name, value, ...rest) => {
+        const from = used(name);
+        original(name, value, ...rest);
+        if (name === "transition-property" && value === "none") running.clear();
+        if (style.getPropertyValue("transition-property") === "none") return;
+        if (["left", "top"].includes(name) && from !== style.getPropertyValue(name)) {
+          start(name, from);
+        }
+      };
+    }
+    // A keyframe animation has no `transitionProperty`, and is the page's own.
+    const keyframes = { cancel: () => running.clear() };
+    element.getAnimations = () => [keyframes, ...running.values()];
+    return { used, running: () => [...running.keys()] };
+  }
+
+  test("only the transitions that pinning starts are stopped", () => {
+    // A toast that is fading out must neither vanish from the page nor be
+    // copied as if it already had.
+    for (const position of ["sticky", "fixed"]) {
+      const toast = stickyBox(document.body, { stuck: 0, natural: -780 });
+      toast.style.position = position;
+      toast.style.top = "0px";
+      toast.style.setProperty("transition", "all 1s");
+      const { used, running } = runTransitions(toast, "opacity");
+      toast.getBoundingClientRect = () => {
+        const pinned = toast.style.position !== position;
+        return new DOMRect(0, pinned ? -780 + Number.parseFloat(used("top")) : 0, 1000, 40);
+      };
+
+      const release = pinFixedDescendants(document.body);
+      // Not at the start of a slide to the new offset either.
+      expect(used("top")).toBe("780px");
+      expect(running()).toEqual(["opacity"]);
+      expect(toast.style.getPropertyValue("transition")).toBe("all 1s");
+
+      release();
+      expect(used("top")).toBe("0px");
+      expect(running()).toEqual(["opacity"]);
+      expect(toast.style.getPropertyValue("transition")).toBe("all 1s");
+      toast.remove();
+    }
+  });
+
+  test("a sticky element that offsets cannot hold in place is left alone", () => {
+    // Under a scaled or rotated ancestor a CSS pixel is not a pixel on screen,
+    // so the measured distance would push the real header somewhere else.
+    const header = stickyBox(document.body, { stuck: 0, natural: -780, scale: 2 });
+    header.style.top = "0px";
+    const plain = stickyBox(document.body, { stuck: 0, natural: -780 });
+
+    const release = pinFixedDescendants(document.body);
+    expect(header.getBoundingClientRect().top).toBe(0);
+    expect(header.style.position).toBe("sticky");
+    expect(header.style.top).toBe("0px");
+    expect(header.style.left).toBe("");
+    expect(plain.style.top).toBe("780px");
+
+    // What the page writes in the meantime is not ours to undo.
+    header.style.top = "8px";
+    release();
+    expect(header.style.top).toBe("8px");
+    expect(plain.style.position).toBe("sticky");
   });
 
   test("a pinned element still keeps its negative layers above the page", () => {
@@ -322,7 +402,7 @@ describe("pinFixedDescendants", () => {
 
       const release = pinFixedDescendants(document.body);
       expect(element.style.getPropertyValue("inset")).toBe("");
-      expect(element.style.getPropertyValue("transition")).toBe("");
+      expect(element.style.getPropertyValue("transition")).toBe("var(--t)");
 
       release();
       expect(element.style.getPropertyValue("inset")).toBe("var(--i)");
@@ -347,23 +427,34 @@ describe("pinFixedDescendants", () => {
     test("leaves a sticky element alone, as it could not be put back", () => {
       // The page may change the variable later, at a breakpoint for example, so
       // a copy of what it resolves to now is not the same declaration.
-      for (const mixed of [inset, transition]) {
-        for (const scripted of [false, true]) {
-          const element = mixedBox(`position:sticky; ${mixed}`);
-          // A script's write replaces the attribute with generated text.
-          if (scripted) element.setAttribute("style", element.style.cssText);
-          const before = element.getAttribute("style");
+      for (const scripted of [false, true]) {
+        const element = mixedBox(`position:sticky; ${inset}`);
+        // A script's write replaces the attribute with generated text.
+        if (scripted) element.setAttribute("style", element.style.cssText);
+        const before = element.getAttribute("style");
 
-          const release = pinFixedDescendants(document.body);
-          expect(element.getAttribute("style")).toBe(before);
-          element.style.setProperty("opacity", "0.5");
-          const written = element.getAttribute("style");
+        const release = pinFixedDescendants(document.body);
+        expect(element.getAttribute("style")).toBe(before);
+        element.style.setProperty("opacity", "0.5");
+        const written = element.getAttribute("style");
 
-          release();
-          expect(element.getAttribute("style")).toBe(written);
-          element.remove();
-        }
+        release();
+        expect(element.getAttribute("style")).toBe(written);
+        element.remove();
       }
+    });
+
+    test("does not matter for a transition, which is never overwritten", () => {
+      const element = mixedBox(`position:sticky; ${transition}`);
+
+      const release = pinFixedDescendants(document.body);
+      expect(element.style.top).toBe("780px");
+      expect(element.style.cssText).toContain("transition: var(--t)");
+
+      release();
+      expect(element.style.position).toBe("sticky");
+      expect(element.style.cssText).toContain("transition: var(--t)");
+      expect(element.style.getPropertyValue("transition-delay")).toBe(".1s");
     });
 
     test("leaves a fixed element with the offsets in use and its own transition", () => {

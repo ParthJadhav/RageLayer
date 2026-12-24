@@ -116,7 +116,7 @@ export function defaultCaptureFilter(node: Node): boolean {
  * wipe longhands the page set inline itself. Margins need no override at all:
  * whatever they shift the box by is absorbed by the re-measure in pass 2.
  */
-const PIN_PROPS = ["position", "left", "top", "right", "bottom", "z-index", "transition-property"];
+const PIN_PROPS = ["position", "left", "top", "right", "bottom", "z-index"];
 
 /**
  * The exception to longhands only: an inline `inset: var(--i)` leaves `top` and
@@ -127,7 +127,6 @@ const PIN_SHORTHANDS: Record<string, string> = {
   top: "inset",
   right: "inset",
   bottom: "inset",
-  "transition-property": "transition",
 };
 
 /** Overwritten on fixed elements only: a sticky one keeps its size in the flow. */
@@ -167,6 +166,25 @@ function sticksToCopiedScroller(el: HTMLElement, root: HTMLElement): boolean {
   return false;
 }
 
+function putBack({ el, prev }: Pinned) {
+  for (const [prop, savedAs, value, priority] of prev) {
+    el.style.removeProperty(prop);
+    if (value) el.style.setProperty(savedAs, value, priority);
+  }
+}
+
+/**
+ * Skip the slide our own writes start on a `transition: all` element, which
+ * would be measured and copied where it begins. Turning transitions off instead
+ * would also end the page's own, such as a toast halfway through fading out.
+ */
+function stopSlide({ el, prev }: Pinned) {
+  for (const animation of el.getAnimations()) {
+    const { transitionProperty } = animation as Partial<CSSTransition>;
+    if (prev.some(([prop]) => prop === transitionProperty)) animation.cancel();
+  }
+}
+
 /**
  * Re-anchor every `position: fixed` or stuck `position: sticky` descendant of
  * `root` to the document, so a rasterizer that has no viewport and no scroll
@@ -195,7 +213,7 @@ function sticksToCopiedScroller(el: HTMLElement, root: HTMLElement): boolean {
  *
  * Sticky elements get the same treatment with `relative` instead of `absolute`:
  * unlike fixed they are *in-flow*, and taking them out of it would collapse the
- * layout around them.
+ * layout around them. One that this does not hold in place is left untouched.
  *
  * Returns a restore function; call it as soon as the raster (or the clone) is
  * taken. Pseudo-elements are deliberately out of scope: a
@@ -230,9 +248,8 @@ export function pinFixedDescendants(root: HTMLElement): () => void {
       // `inset: var(--i); top: 0` sets `left` too, but it reads empty under both
       // names, and overwriting it would lose the variable for good. A fixed
       // element has to move all the same: what the variable resolved to is the
-      // closest there is to put back, and its transition stays as it is.
+      // closest there is to put back.
       exact = false;
-      if (p === "transition-property") continue;
       prev.push([p, p, computed.getPropertyValue(p), el.style.getPropertyPriority(p)]);
     }
     // Better a sticky element out of place in the copy than a changed page.
@@ -245,13 +262,9 @@ export function pinFixedDescendants(root: HTMLElement): () => void {
   // border-box size — `right`/`bottom` anchoring is about to be dropped, and
   // without an explicit size an `inset: 0` backdrop would shrink to fit. Sticky
   // goes to its natural place in the flow, which sizes it as before.
-  for (const { el, fixed, prev } of pinned) {
+  for (const { el, fixed } of pinned) {
     const width = el.offsetWidth;
     const height = el.offsetHeight;
-    // A `transition: all` header would be copied at the start of its slide.
-    if (prev.some(([p]) => p === "transition-property")) {
-      el.style.setProperty("transition-property", "none", "important");
-    }
     el.style.setProperty("position", fixed ? "absolute" : "relative", "important");
     el.style.setProperty("left", "0px", "important");
     el.style.setProperty("top", "0px", "important");
@@ -266,28 +279,32 @@ export function pinFixedDescendants(root: HTMLElement): () => void {
     el.style.setProperty("width", `${width}px`, "important");
     el.style.setProperty("height", `${height}px`, "important");
   }
+  pinned.forEach(stopSlide);
   // Pass 2: correct by however far that moved it. In document order, so a pin
   // inside another one is measured after its ancestor is back in place.
-  for (const { el, rect } of pinned) {
+  const held: Pinned[] = [];
+  for (const pin of pinned) {
+    const { el, fixed, rect } = pin;
     const now = el.getBoundingClientRect();
     el.style.setProperty("left", `${rect.left - now.left}px`, "important");
     el.style.setProperty("top", `${rect.top - now.top}px`, "important");
-  }
-
-  const putBack = (transitions: boolean) => {
-    for (const { el, prev } of pinned) {
-      for (const [prop, savedAs, value, priority] of prev) {
-        if ((prop === "transition-property") !== transitions) continue;
-        el.style.removeProperty(prop);
-        if (value) el.style.setProperty(savedAs, value, priority);
+    stopSlide(pin);
+    if (!fixed) {
+      // Offsets are in CSS pixels, which a scaled or rotated ancestor turns into
+      // some other distance on screen. The real header must not jump for that.
+      const { left, top } = el.getBoundingClientRect();
+      if (Math.abs(left - rect.left) > 1 || Math.abs(top - rect.top) > 1) {
+        putBack(pin);
+        stopSlide(pin);
+        continue;
       }
     }
-  };
+    held.push(pin);
+  }
+
   return () => {
-    putBack(false);
-    // Settle the layout first, or the real elements would slide back into place.
-    root.getBoundingClientRect();
-    putBack(true);
+    held.forEach(putBack);
+    held.forEach(stopSlide);
   };
 }
 
