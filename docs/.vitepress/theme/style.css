@@ -29,3 +29,9 @@
   display: table;
   width: 100%;
 }
+
+/* Reserve height so lazy images do not move the page as they load; every screenshot but the phone one is 16:10. */
+.vp-doc img {
+  width: 100%;
+  aspect-ratio: auto 16 / 10;
+}

@@ -6,6 +6,7 @@ export default defineConfig({
   base: "/RageLayer/",
   cleanUrls: true,
   lastUpdated: true,
+  markdown: { image: { lazyLoading: true } },
   head: [
     ["meta", { name: "theme-color", content: "#171310" }],
     ["meta", { property: "og:type", content: "website" }],
