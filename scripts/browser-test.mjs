@@ -1239,6 +1239,9 @@ const checks = [
             box.left + box.width / 2,
             box.top + box.height / 2,
           ) === link,
+          fontSizes: ['#rl-name', '#rl-get a', '#rl-command'].map(
+            (selector) => getComputedStyle(document.querySelector(selector)).fontSize,
+          ),
         };
       })()`);
 
@@ -1253,6 +1256,10 @@ const checks = [
       assert(result.ignored, "the package link is part of the destructible page");
       assert(!result.insideBar, "the package link is mixed in with the tools");
       assert(result.reachable, "something covers the package link");
+      assert(
+        new Set(result.fontSizes).size === 1,
+        `the pills beside each other use ${result.fontSizes.join(", ")} text`,
+      );
     },
   },
   {
