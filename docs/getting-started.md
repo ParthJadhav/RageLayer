@@ -5,7 +5,7 @@ destructible canvas, hides the real DOM (layout and scroll survive), and lets vi
 shoot, burn, soak, saw, paint, corrode, bomb — and then sweep it all up. Zero assets, zero
 runtime dependencies, framework-agnostic core with drop-in React and Vue components.
 
-![The demo page mid-destruction](./screenshots/aftermath.png)
+![The demo page mid-destruction](./screenshots/aftermath.webp)
 
 ## Install
 

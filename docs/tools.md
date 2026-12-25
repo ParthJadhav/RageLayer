@@ -137,4 +137,4 @@ timing are predictable across a page. Nearby effects can still combine; see the
 Gun, hammer, flamethrower and paintball together — smoke plumes, live fires, crack webs,
 splats, and the debris heap at the bottom of the window.
 
-![Aftermath of a mixed destruction session](./screenshots/aftermath.png)
+![Aftermath of a mixed destruction session](./screenshots/aftermath.webp)
