@@ -154,6 +154,7 @@ export class ContentLayer {
   height = 0;
   ready = false;
   private disposed = false;
+  private unpin: (() => void) | null = null;
 
   constructor() {
     this.surface = document.createElement("canvas");
@@ -401,10 +402,12 @@ export class ContentLayer {
     // html-to-image rasterizes into a foreignObject the size of the whole
     // document, which is what viewport-anchored boxes then resolve against.
     // Re-anchor them to the document first — invisibly, see the helper — and
-    // put them back once the raster exists.
-    const unpin = pinFixedDescendants(root);
+    // put them back on completion or disposal, whichever comes first.
+    this.unpin = pinFixedDescendants(root);
     let raster: HTMLCanvasElement;
     try {
+      // A custom element can dispose the layer in response to a style change.
+      if (this.disposed) return;
       raster = await toCanvas(root, {
         width: source.width,
         height: source.height,
@@ -422,7 +425,7 @@ export class ContentLayer {
         } as unknown as Partial<CSSStyleDeclaration>,
       });
     } finally {
-      unpin();
+      this.releasePins();
     }
     if (this.disposed) {
       raster.width = 0;
@@ -431,6 +434,13 @@ export class ContentLayer {
     }
 
     this.composeSnapshot(raster, width, height, source, backdrop.color);
+  }
+
+  private releasePins() {
+    // A late raster must leave subsequent page edits and newer captures alone.
+    const unpin = this.unpin;
+    this.unpin = null;
+    unpin?.();
   }
 
   private composeSnapshot(
@@ -1295,6 +1305,7 @@ export class ContentLayer {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.releasePins();
     this.ready = false;
     this.releaseLayers();
     if (this.base) {
