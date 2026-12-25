@@ -79,6 +79,10 @@ export interface CaptureOptions {
   backdrop?: PageBackdrop;
 }
 
+// A caller can retain a drawing context across gestures, clears and recaptures.
+// Once the surface escapes, keep the pointer safety net for this layer's lifetime.
+export const exposedSurfaces = new WeakSet<ContentLayer>();
+
 export class ContentLayer {
   /**
    * The 2D page raster every tool draws into. Offscreen whenever the shader
@@ -183,7 +187,10 @@ export class ContentLayer {
 
   /** The canvas to mount: the shaded output, or the raw surface as a fallback. */
   get canvas(): HTMLCanvasElement {
-    return this.renderer.available ? this.renderer.canvas : this.surface;
+    if (this.renderer.available) return this.renderer.canvas;
+    // A context obtained from the mounted fallback still works after GL recovers.
+    exposedSurfaces.add(this);
+    return this.surface;
   }
 
   /**
@@ -194,6 +201,7 @@ export class ContentLayer {
    * vanishing with the next `recompose`.
    */
   get toolCtx(): CanvasRenderingContext2D {
+    exposedSurfaces.add(this);
     if (!this.live) return this.ctx;
     // The decals side is a recorder rather than the buffer context itself, so
     // the buffers can stay unallocated (and damage-rect sized) until a mark
