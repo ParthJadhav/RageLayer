@@ -1034,6 +1034,214 @@ const checks = [
     },
   },
   {
+    name: "a positioned body does not shift or clip the copy",
+    async run(run) {
+      const pages = await run(`(async () => {
+        const open = async (body, options = '') => {
+          const frame = document.createElement('iframe');
+          frame.style.cssText = 'position:fixed;top:0;left:0;border:0;width:800px;height:400px';
+          frame.srcdoc = '<!doctype html><html style="background:#fff"><head><style>' +
+            'body{position:relative;' + body + '}</style></head><body>' +
+            '<div id="mark" style="height:40px;background:#f00"></div>' +
+            '<div style="height:1000px"></div></body></html>';
+          document.documentElement.append(frame);
+          try {
+            await new Promise((resolve) => (frame.onload = resolve));
+            const view = frame.contentWindow;
+            const doc = frame.contentDocument;
+            const root = doc.documentElement;
+            view.scrollTo(0, 10);
+            // Left, right, top and bottom in the document.
+            const edges = (el) => {
+              const { left, right, top, bottom } = el.getBoundingClientRect();
+              return [left + view.scrollX, right + view.scrollX, top + view.scrollY, bottom + view.scrollY];
+            };
+            const real = edges(doc.querySelector('#mark'));
+            const size = [root.scrollWidth, root.scrollHeight];
+            const script = doc.createElement('script');
+            script.type = 'module';
+            script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
+              "window.engine = mountRageLayer({ initialTool: null," + options + " }); await engine.whenReady(); window.done = true;";
+            doc.head.append(script);
+            const deadline = performance.now() + 30000;
+            while (!view.done && performance.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            const { container, contentLayer } = view.engine;
+            const overlay = edges(container);
+            const { dpr } = contentLayer;
+            const { data, width } = contentLayer.ctx.getImageData(0, 0, 800 * dpr, 100 * dpr);
+            const xs = [];
+            const ys = [];
+            for (let i = 0; i < data.length; i += 4) {
+              if (data[i] < 240 || data[i + 1] > 20) continue;
+              xs.push((i / 4) % width);
+              ys.push(Math.floor(i / 4 / width));
+            }
+            const least = (list) => list.reduce((a, b) => Math.min(a, b), Infinity) / dpr;
+            const most = (list) => (list.reduce((a, b) => Math.max(a, b), -Infinity) + 1) / dpr;
+            // As shown: moved along with the overlay, and cut off where it ends.
+            const copy = [
+              overlay[0] + least(xs),
+              Math.min(overlay[1], overlay[0] + most(xs)),
+              overlay[2] + least(ys),
+              overlay[2] + most(ys),
+            ];
+            const mode = view.engine.captureStatus;
+            const result = { mode, real, copy, overlay, size, open: [root.scrollWidth, root.scrollHeight] };
+            view.engine.dispose();
+            return result;
+          } finally {
+            frame.remove();
+          }
+        };
+        // The first thing in the body has a margin, which collapses through it.
+        const headed = '#mark{margin-top:21px}';
+        const snapshot = "captureMode: 'snapshot'";
+        const pages = {
+          centred: 'max-width:500px;margin:0 auto',
+          'default margin': 'margin:8px',
+          'percentage margins': 'max-width:400px;margin:5% 10%;padding:0 5%',
+          'heading below a margin': 'max-width:500px;margin:40px auto}' + headed + 'x{',
+          'heading, hiding its overflow': 'margin:0;overflow-x:hidden}' + headed + 'x{',
+          fixed: 'position:fixed;inset:0;margin:0',
+          'bar across the window': 'max-width:500px;margin:0 auto}#mark{position:fixed;left:0;right:0}x{',
+        };
+        const results = {};
+        for (const [name, body] of Object.entries(pages)) {
+          results[name] = await open(body);
+          results[name + ', snapshot'] = await open(body, snapshot);
+        }
+        return results;
+      })()`);
+      for (const [name, page] of Object.entries(pages)) {
+        const detail = `${name}: ${JSON.stringify(page)}`;
+        assert(
+          page.overlay.join() === [0, page.size[0], 0, page.size[1]].join(),
+          `the overlay does not cover the document, ${detail}`,
+        );
+        // A snapshot ends at the body's edges, and live mode has fixed content
+        // where it is in a page that is not scrolled.
+        const bar = name.startsWith("bar across the window");
+        const compared = !bar ? 4 : page.mode === "live" ? 2 : 0;
+        assert(
+          page.copy.slice(0, compared).every((edge, i) => Math.abs(edge - page.real[i]) <= 1),
+          `the copy is not where the page is, ${detail}`,
+        );
+        assert(page.open.join() === page.size.join(), `opening resized the document, ${detail}`);
+      }
+    },
+  },
+  {
+    name: "a body that scrolls itself gets no scrollbar from the overlay",
+    async run(run) {
+      const pages = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;top:0;left:0;border:0;width:800px;height:400px';
+        const pages = {};
+        try {
+          // <html> sets an overflow too, so the body keeps its own.
+          for (const [name, body] of Object.entries({
+            'full width': 'margin:0;height:100%;overflow:auto',
+            centred: 'max-width:500px;margin:0 auto;height:100%;overflow:auto',
+            'sideways only': 'max-width:500px;margin:0 auto;overflow-x:auto',
+          })) {
+            const loaded = new Promise((resolve) => (frame.onload = resolve));
+            // A scrollbar that takes up space on every platform.
+            frame.srcdoc = '<!doctype html><style>html{height:100%;overflow:hidden}' +
+              'body::-webkit-scrollbar{width:15px;height:15px}' +
+              'body{position:relative;' + body + '}</style><div style="height:1000px"></div>';
+            if (!frame.isConnected) document.documentElement.append(frame);
+            await loaded;
+            const view = frame.contentWindow;
+            const doc = frame.contentDocument;
+            const size = () => [doc.documentElement, doc.body].flatMap((el) =>
+              [el.clientWidth, el.clientHeight, el.scrollWidth, el.scrollHeight]);
+            const page = size();
+            const script = doc.createElement('script');
+            script.type = 'module';
+            script.textContent = "import { RageLayerEngine } from '/dist/index.js';" +
+              "window.engine = new RageLayerEngine({ captureContent: false });";
+            doc.head.append(script);
+            const deadline = performance.now() + 30000;
+            while (!view.engine && performance.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            const open = size();
+            view.dispatchEvent(new Event('resize'));
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            const resized = size();
+            doc.body.scrollTo(100, 0);
+            pages[name] = { page, open, resized, scrolled: doc.body.scrollLeft };
+            view.engine.dispose();
+          }
+          return pages;
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      for (const [name, { page, open, resized, scrolled }] of Object.entries(pages)) {
+        const detail = `${name}: ${JSON.stringify({ page, open, resized, scrolled })}`;
+        assert(open.join() === page.join(), `opening resized the page, ${detail}`);
+        assert(resized.join() === page.join(), `a resize added a scrollbar, ${detail}`);
+        assert(scrolled === 0, `the body now scrolls sideways, ${detail}`);
+      }
+    },
+  },
+  {
+    name: "a zoomed window gets no scrollbar from the overlay",
+    async run(run) {
+      const pages = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        // 1000 screen pixels at 150%: 666.67px, which clientWidth calls 667.
+        frame.style.cssText = 'position:fixed;top:0;left:0;border:0;width:666.6667px;height:400px;zoom:1.5';
+        const pages = {};
+        try {
+          for (const [name, body] of Object.entries({
+            static: 'margin:8px',
+            positioned: 'position:relative;margin:8px',
+            centred: 'position:relative;max-width:500px;margin:0 auto',
+          })) {
+            const loaded = new Promise((resolve) => (frame.onload = resolve));
+            frame.srcdoc = '<!doctype html><style>body{' + body + '}</style><div style="height:300px"></div>';
+            if (!frame.isConnected) document.documentElement.append(frame);
+            await loaded;
+            const root = frame.contentDocument.documentElement;
+            const size = () => [root.clientWidth, root.clientHeight, root.scrollWidth, root.scrollHeight];
+            const page = size();
+            const script = frame.contentDocument.createElement('script');
+            script.type = 'module';
+            script.textContent = "import { RageLayerEngine } from '/dist/index.js';" +
+              "window.engine = new RageLayerEngine({ captureContent: false });";
+            frame.contentDocument.head.append(script);
+            const deadline = performance.now() + 30000;
+            while (!frame.contentWindow.engine && performance.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            const { engine } = frame.contentWindow;
+            const { left, width } = engine.container.getBoundingClientRect();
+            const open = size();
+            frame.contentWindow.scrollTo(100, 0);
+            pages[name] = { page, open, left, width, scrolled: frame.contentWindow.scrollX };
+            engine.dispose();
+          }
+          return pages;
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      for (const [name, { page, open, left, width, scrolled }] of Object.entries(pages)) {
+        const detail = `${name}: ${JSON.stringify({ page, open, left, width, scrolled })}`;
+        assert(open.join() === page.join(), `opening resized the document, ${detail}`);
+        assert(scrolled === 0, `the page now scrolls sideways, ${detail}`);
+        assert(
+          Math.abs(left) < 0.05 && Math.abs(width - 666.6667) < 0.05,
+          `the overlay does not cover the window, ${detail}`,
+        );
+      }
+    },
+  },
+  {
     name: "disposing puts the real page back and leaves nothing behind",
     async run(run) {
       await run("__dd.engine.dispose()");

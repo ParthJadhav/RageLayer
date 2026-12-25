@@ -94,6 +94,11 @@ export class Overlay {
    */
   originX = 0;
   originY = 0;
+  /**
+   * Where a positioned <body> is in the layers, when `place` moved them off its
+   * corner and onto the document's. Null when they were left where they are.
+   */
+  bodyAt: { x: number; y: number } | null = null;
   /** Where the fx canvas is currently parked. -1 forces the next reposition. */
   fxOffsetX = -1;
   fxOffsetY = -1;
@@ -211,19 +216,68 @@ export class Overlay {
   /**
    * Run `read` with the container collapsed, so the document measures as the
    * page alone. The container is part of the document's scrollable area: it
-   * would hold the document at the last height it was given, and can be all
-   * that is keeping a scrollbar there. Collapsed by height, because
+   * would hold the document at the last size it was given, and can be all
+   * that is keeping a scrollbar there. Collapsed by size, because
    * `display: none` would cancel the vignette's fade.
    */
   measureWithout<T>(read: () => T): T {
     const { style } = this.container;
-    const height = style.height;
-    style.height = "0";
+    const { width, height } = style;
+    style.width = style.height = "0";
     try {
       return read();
     } finally {
+      style.width = width;
       style.height = height;
     }
+  }
+
+  /**
+   * Move the container from the corner of a positioned body onto the document.
+   * Not while the body is transformed: where that shows it, often only for the
+   * length of an animation, is not where it is laid out. Nor where <html> and
+   * the body both set an overflow: that makes the body scroll itself, and an
+   * overlay wider than the body would give it a scrollbar.
+   *
+   * A copy of the page fits only the corner it was drawn for, so which one it
+   * is changes with the document's size alone, as that takes a new copy.
+   */
+  private place(documentWidth: number, resized: boolean) {
+    const { container } = this;
+    const { style } = container;
+    const { position, overflow, transform, translate, rotate, scale } = getComputedStyle(
+      document.body,
+    );
+    const transformed = [transform, translate, rotate, scale].some((v) => v && v !== "none");
+    const scrolls =
+      overflow !== "visible" && getComputedStyle(document.documentElement).overflow !== "visible";
+    const skip = transformed || scrolls;
+    if (!resized && (skip || !this.bodyAt)) return;
+
+    Object.assign(style, { top: "0", left: "0", width: "100%" });
+    const positioned = container.offsetParent === document.body && position !== "static";
+    if (resized && (skip || !positioned)) {
+      this.bodyAt = null;
+      return;
+    }
+
+    // Collapsed, so that it can't add a scrollbar while it is measured.
+    const { height } = style;
+    style.height = "0";
+    const body = document.body.getBoundingClientRect();
+    const { left, top, width } = container.getBoundingClientRect();
+    const html = document.documentElement.getBoundingClientRect().width;
+    style.height = height;
+    this.bodyAt = { x: body.left + window.scrollX, y: body.top + window.scrollY };
+    if (!positioned) return;
+
+    // `clientWidth` is rounded, and in a zoomed window that can be just enough
+    // wider than the window to add a scrollbar. <html> has the exact width,
+    // unless the page gives it another one altogether.
+    const full = Math.abs(html - documentWidth) < 1 ? html : documentWidth;
+    style.left = `${-(left + window.scrollX)}px`;
+    style.top = `${-(top + window.scrollY)}px`;
+    style.width = `calc(100% + ${full - width}px)`;
   }
 
   /**
@@ -232,6 +286,8 @@ export class Overlay {
    */
   resize(width: number, height: number, effectsPixelRatio: number): boolean {
     if (width === 0 || height === 0) return false;
+    // Even at an unchanged size: the body can move without resizing the document.
+    this.place(width, width !== this.width || height !== this.height);
     const dpr = pickPixelRatio(width, height);
     if (width === this.width && height === this.height && dpr === this.dpr) {
       this.resizeFx(effectsPixelRatio);
@@ -493,7 +549,9 @@ export class Overlay {
   measureOrigin() {
     let x = 0;
     let y = 0;
-    let element: HTMLElement | null = this.container;
+    // `place` put it at the document's corner. Browsers leave the body's own
+    // offset out of this chain, so adding it up would come to something else.
+    let element: HTMLElement | null = this.bodyAt ? null : this.container;
     while (element) {
       x += element.offsetLeft;
       y += element.offsetTop;
