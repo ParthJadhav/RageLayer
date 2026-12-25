@@ -138,6 +138,35 @@ describe("repair", () => {
 });
 
 describe("bounded history", () => {
+  test("flattened and off-page wounds leave no operation slots behind", () => {
+    // Each group of 33 flattens the only cell in use. Count slots, since
+    // replacing old operations with undefined still grows the backing array.
+    for (let i = 0; i < 33 * 10; i++) {
+      removeDisc(map, 64, 64, 8);
+      removeDisc(map, -32, 64, 8);
+    }
+
+    expect(map.cells.size).toBe(1);
+    expect(map.cells.get(0)).toHaveLength(0);
+    expect(map.operations?.length ?? 0).toBe(0);
+    expect(map.sample(64, 64)).toBe(0);
+  });
+
+  test("a shared wound survives when only its first cell flattens", () => {
+    for (let i = 0; i < 32; i++) removeDisc(map, 32, 64, 8);
+    removeDisc(map, 128, 64, 24);
+
+    expect(map.cells.get(0)).toHaveLength(0);
+    expect(map.cells.get(1)).toHaveLength(1);
+    expect(map.sample(124, 64)).toBe(0);
+    expect(map.sample(132, 64)).toBe(0);
+
+    map.restoreDisc(128, 64, 10);
+    expect(map.sample(124, 64)).toBe(1);
+    expect(map.sample(132, 64)).toBe(1);
+    expect(map.sample(148, 64)).toBe(0);
+  });
+
   test("sustained damage in one cell keeps answering correctly after flattening", () => {
     // Well past the per-cell flatten threshold: the oldest wounds are
     // rasterized into the resolved plane and their Path2D state is dropped.
