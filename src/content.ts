@@ -55,6 +55,10 @@ const LAYER_PAD = 64;
 /** Pending tee ops beyond this force a flush, bounding the log's memory. */
 const DECAL_LOG_CAP = 4096;
 
+// A caller can retain a drawing context across gestures, clears and recaptures.
+// Once the surface escapes, keep the pointer safety net for this layer's lifetime.
+export const exposedSurfaces = new WeakSet<ContentLayer>();
+
 /** One recorded call or property write against the tee's decals side. */
 interface DecalOp {
   set: boolean;
@@ -78,10 +82,6 @@ export interface CaptureOptions {
   /** The backdrop the browser paints behind the root (see `resolvePageBackdrop`). */
   backdrop?: PageBackdrop;
 }
-
-// A caller can retain a drawing context across gestures, clears and recaptures.
-// Once the surface escapes, keep the pointer safety net for this layer's lifetime.
-export const exposedSurfaces = new WeakSet<ContentLayer>();
 
 export class ContentLayer {
   /**
