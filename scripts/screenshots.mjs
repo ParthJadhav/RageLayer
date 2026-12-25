@@ -5,7 +5,9 @@
 //   RAGELAYER_CHROME_PATH=/path/to/chrome node scripts/screenshots.mjs
 //
 // Every shot loads a fresh demo page, selects a tool, performs a scripted
-// gesture and captures a PNG — so the images always reflect the current build.
+// gesture and captures it — so the images always reflect the current build.
+// Shots are WebP to keep the docs pages light. The aftermath shot stays PNG
+// because the README uses it.
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -93,14 +95,14 @@ try {
     await wait(300);
   };
 
-  const shoot = async (name) => {
+  const shoot = async (name, format = "webp") => {
     const { data } = await cdp.send(
       "Page.captureScreenshot",
-      { format: "png", optimizeForSpeed: false },
+      { format, quality: 85, optimizeForSpeed: false },
       sessionId,
     );
-    await writeFile(join(outputDir, `${name}.png`), Buffer.from(data, "base64"));
-    console.log(`captured ${name}.png`);
+    await writeFile(join(outputDir, `${name}.${format}`), Buffer.from(data, "base64"));
+    console.log(`captured ${name}.${format}`);
   };
 
   const selectTool = (id) => evaluate(`window.ddDemo.select(${JSON.stringify(id)})`);
@@ -307,7 +309,7 @@ try {
   await click(380, 540);
   await click(720, 560);
   await wait(1600);
-  await shoot("aftermath");
+  await shoot("aftermath", "png");
 
   console.log(`\nWrote screenshots to ${outputDir}`);
 } catch (error) {

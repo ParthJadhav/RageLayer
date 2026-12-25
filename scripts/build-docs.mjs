@@ -18,11 +18,7 @@ function run(command, args) {
  */
 function checkScreenshots() {
   const shotsDir = resolve(root, "docs/screenshots");
-  const available = new Set(
-    readdirSync(shotsDir)
-      .filter((file) => file.endsWith(".png"))
-      .map((file) => file.slice(0, -4)),
-  );
+  const available = new Set(readdirSync(shotsDir).filter((file) => /\.(png|webp)$/.test(file)));
   const referenced = new Map();
   const pages = [
     "README.md",
@@ -33,14 +29,16 @@ function checkScreenshots() {
   for (const page of pages) {
     const path = resolve(root, page);
     if (!existsSync(path)) continue;
-    for (const match of readFileSync(path, "utf8").matchAll(/screenshots\/([\w-]+)\.png/g)) {
+    for (const match of readFileSync(path, "utf8").matchAll(
+      /screenshots\/([\w-]+\.(?:png|webp))/g,
+    )) {
       referenced.set(match[1], page);
     }
   }
 
   const missing = [...referenced].filter(([name]) => !available.has(name));
   if (missing.length > 0) {
-    const detail = missing.map(([name, page]) => `${name}.png (${page})`).join(", ");
+    const detail = missing.map(([name, page]) => `${name} (${page})`).join(", ");
     throw new Error(`documentation references screenshots that do not exist: ${detail}`);
   }
   const unused = [...available].filter((name) => !referenced.has(name));

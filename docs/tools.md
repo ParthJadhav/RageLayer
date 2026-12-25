@@ -18,14 +18,14 @@ RageLayer ships 15 built-in tools in three entry-point groups:
 The engine is open (toolbar at the bottom) but nothing has been destroyed yet — an undamaged
 page is bit-identical to the raster.
 
-![Pristine demo page with the tool toolbar](./screenshots/demo-page.png)
+![Pristine demo page with the tool toolbar](./screenshots/demo-page.webp)
 
 ## Hammer
 
 Each spot takes escalating blows — dent, spreading cracks, deep splintering — then fractures
 into rigid-body debris that tumbles and piles up.
 
-![Hammer cracks and fractured debris](./screenshots/hammer.png)
+![Hammer cracks and fractured debris](./screenshots/hammer.webp)
 
 ## Gun
 
@@ -33,28 +33,28 @@ A click fires one aimed round; hold briefly for full-auto spray, transparent hol
 content, ejected casings, and barrel smoke. The procedural pistol has a detailed frame, open trigger
 guard, working slide, and recoil timed to the firing cadence.
 
-![Full-auto bullet spray across the hero](./screenshots/gun.png)
+![Full-auto bullet spray across the hero](./screenshots/gun.webp)
 
 ## Flamethrower
 
 Fire catches, burns, deepens, then breaks through to the void. It spreads on its own fuel
 field and keeps eating the page after you release.
 
-![Fire spreading across the page](./screenshots/flamethrower.png)
+![Fire spreading across the page](./screenshots/flamethrower.webp)
 
 ## Chainsaw
 
 Tears gashes and strips — close a loop and the enclosed piece drops out whole, carrying its
 slice of the page with it.
 
-![A closed chainsaw loop dropping a piece out of the page](./screenshots/chainsaw.png)
+![A closed chainsaw loop dropping a piece out of the page](./screenshots/chainsaw.webp)
 
 ## Paintball
 
 Click for one splat or hold for automatic paintball fire. Every hit drips and dries, clipped to
 surviving page pixels.
 
-![Paint splats across the page](./screenshots/paintball.png)
+![Paint splats across the page](./screenshots/paintball.webp)
 
 ## Water hose
 
@@ -62,7 +62,7 @@ The compact pistol-grip pressure nozzle sprays a tight ballistic stream that bre
 puts out fires it reaches, and rinses paint and soot off surviving pixels. Washing cleans stains but
 does not repair structure, so a hole stays a hole.
 
-![Water sheeting down the page and dousing a fire](./screenshots/water.png)
+![Water sheeting down the page and dousing a fire](./screenshots/water.webp)
 
 ## Broom
 
@@ -70,21 +70,21 @@ Drag to sweep. The only genuinely restorative tool: it repairs the page back to 
 capture under the bristles, and swats any bugs it passes over. Sweeping intact page leaves it
 exactly intact, with no seam where the sweep passed.
 
-![A half-swept page: bullet holes on the right, repaired page on the left](./screenshots/broom.png)
+![A half-swept page: bullet holes on the right, repaired page on the left](./screenshots/broom.webp)
 
 ## Black hole
 
 Held: thin-lens gravitational deflection, frame-dragging swirl, photon ring, opaque horizon.
 It rips elements loose and hauls debris in on an inverse-linear pull with a capture funnel at the horizon, then detonates on release.
 
-![Black hole lensing the page mid-hold](./screenshots/blackhole.png)
+![Black hole lensing the page mid-hold](./screenshots/blackhole.webp)
 
 ## Lightning
 
 A forking bolt with sub-branches and restrike flicker, an ionized burn channel, ground
 crawlers, a crater, and fires.
 
-![Lightning strike with forked branches](./screenshots/lightning.png)
+![Lightning strike with forked branches](./screenshots/lightning.webp)
 
 ## Rocket launcher
 
@@ -92,7 +92,7 @@ Click to launch. The rocket leaves the muzzle along the tool's aim with a backbl
 arms only once it has actually flown, then detonates on impact — so the crater is never where the
 click was.
 
-![A rocket mid-flight, trailing smoke away from the launch point](./screenshots/rocket.png)
+![A rocket mid-flight, trailing smoke away from the launch point](./screenshots/rocket.webp)
 
 ## Demolition
 
@@ -100,14 +100,14 @@ Click page furniture — cards, images, paragraphs — to knock the whole elemen
 rigid body rather than fracturing it. Elements are measured from the live layout at capture time,
 so what you can see is what you can pull out.
 
-![Whole cards knocked loose from the page and falling](./screenshots/demolition.png)
+![Whole cards knocked loose from the page and falling](./screenshots/demolition.webp)
 
 ## Bugs
 
 Click to release a bug. They crawl over the surviving page, avoid the void, and can be squashed
 with any impact tool, shot, or swept up with the broom.
 
-![Bugs crawling across the surviving page](./screenshots/bugs.png)
+![Bugs crawling across the surviving page](./screenshots/bugs.webp)
 
 ## Laser cutter
 
