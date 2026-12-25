@@ -79,6 +79,15 @@ export interface CaptureOptions {
   backdrop?: PageBackdrop;
 }
 
+/**
+ * Whether a computed background colour certainly has full alpha. Browsers
+ * serialize opaque sRGB as `rgb(r, g, b)`; any other notation may carry alpha,
+ * so it answers no and the capture's own pixels decide.
+ */
+function isOpaqueColor(color: string | undefined): boolean {
+  return color !== undefined && /^rgb\(\d+, \d+, \d+\)$/.test(color);
+}
+
 export class ContentLayer {
   /**
    * The 2D page raster every tool draws into. Offscreen whenever the shader
@@ -450,6 +459,11 @@ export class ContentLayer {
     const sourceWidth = Math.round((source.x + source.width) * this.dpr) - sourceX;
     const sourceHeight = Math.round((source.y + source.height) * this.dpr) - sourceY;
 
+    // The backdrop is filled across the whole bitmap before the page is drawn
+    // on top: by html-to-image on its raster (after any size cap) and below on
+    // the composed one. Drawing over an opaque pixel leaves it opaque.
+    const opaque = isOpaqueColor(background);
+
     // Most hosts capture <body> at the document origin and its raster already
     // is the final layer. Adopting it directly avoids allocating and copying a
     // second document-sized canvas during startup (up to 80 MB at the capture
@@ -462,7 +476,7 @@ export class ContentLayer {
       raster.width === pixelWidth &&
       raster.height === pixelHeight;
     if (fillsLayer) {
-      this.adopt(raster, width, height);
+      this.install(raster, width, height, opaque);
       return;
     }
 
@@ -485,7 +499,7 @@ export class ContentLayer {
     raster.width = 0;
     raster.height = 0;
 
-    this.adopt(snap, width, height);
+    this.install(snap, width, height, opaque);
   }
 
   /**
@@ -494,6 +508,11 @@ export class ContentLayer {
    * hands one straight over.
    */
   adopt(raster: HTMLCanvasElement, width: number, height: number) {
+    this.install(raster, width, height, false);
+  }
+
+  /** `opaque`: every raster pixel is known to have full alpha (see `composeSnapshot`). */
+  private install(raster: HTMLCanvasElement, width: number, height: number, opaque: boolean) {
     if (this.disposed) return;
     // A full re-capture (first run, or a reflow) starts from an intact page, so
     // any accumulated wounds are stale — and possibly the wrong size.
@@ -510,7 +529,7 @@ export class ContentLayer {
     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
     this.ctx.drawImage(raster, 0, 0);
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    this.opacity.reset(raster, width, height);
+    this.opacity.reset(raster, width, height, opaque);
     // Sized from the raster's backing store, not from `width * dpr`: a tall
     // page has its ratio stepped down by `pickPixelRatio`, and the shader's
     // texel size has to match the texture it is actually sampling.

@@ -308,3 +308,66 @@ describe("scaled snapshot composition", () => {
     expect(pixel(1, 1)).toEqual([0, 0, 255, 255]);
   });
 });
+
+describe("opaque backdrops", () => {
+  /** Compose a see-through page onto `background` and count alpha readbacks. */
+  function compose(background, { inset = 0, painted = background } = {}) {
+    const target = new ContentLayer();
+    let scans = 0;
+    const readAlpha = target.opacity.readAlpha;
+    target.opacity.readAlpha = function (...args) {
+      scans++;
+      return readAlpha.apply(this, args);
+    };
+    // html-to-image fills the backdrop itself, so a full-page raster arrives
+    // with it already under the content.
+    const page = makeCanvas(WIDTH - inset * 2, HEIGHT - inset * 2, painted);
+    const source = { x: inset, y: inset, width: page.width, height: page.height };
+    target.composeSnapshot(page, WIDTH, HEIGHT, source, background);
+    return { target, scans };
+  }
+
+  for (const inset of [0, 20]) {
+    test(`skip the alpha scan with a root inset by ${inset}px`, () => {
+      const { target, scans } = compose("rgb(255, 255, 255)", { inset });
+
+      expect(scans).toBe(0);
+      expect(readPixels(target.surface).every((value, i) => i % 4 !== 3 || value === 255)).toBe(
+        true,
+      );
+      expect(target.opacityAt(5, 5)).toBe(1);
+      target.punch(200, 150, 30);
+      expect(target.opacityAt(200, 150)).toBe(0);
+    });
+  }
+
+  for (const color of [
+    "rgba(255, 255, 255, 0.5)",
+    "rgba(0, 0, 0, 0)",
+    "rgb(255 255 255 / 0.5)",
+    "color(srgb 1 1 1)",
+    "oklch(0.9 0.05 200)",
+    "#fff",
+    undefined,
+  ]) {
+    test(`scan the pixels when the backdrop is ${color}`, () => {
+      expect(compose(color, { painted: "#ffffff" }).scans).toBe(1);
+    });
+  }
+
+  test("a translucent backdrop keeps its real alpha", () => {
+    const { target } = compose("rgba(255, 255, 255, 0.5)");
+
+    expect(target.opacityAt(200, 150)).toBeCloseTo(0.5, 1);
+  });
+
+  test("a raster handed over directly, as live mode does, is always scanned", () => {
+    const seeThrough = makeCanvas(WIDTH, HEIGHT, "#3d6fb5");
+    seeThrough.getContext("2d").clearRect(0, 0, 100, 100);
+
+    layer.adopt(seeThrough, WIDTH, HEIGHT);
+
+    expect(layer.opacityAt(50, 50)).toBe(0);
+    expect(layer.opacityAt(200, 150)).toBe(1);
+  });
+});

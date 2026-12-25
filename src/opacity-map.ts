@@ -98,12 +98,14 @@ export class OpacityMap {
   private pristineMask = new Uint8Array(0);
   private maskRows = 0;
 
-  reset(source: HTMLCanvasElement, width: number, height: number) {
+  /**
+   * Start over from a pristine capture. `opaque` is the caller's promise that
+   * every pixel of `source` has full alpha, which leaves nothing to read back.
+   */
+  reset(source: HTMLCanvasElement, width: number, height: number, opaque = false) {
     const scale = Math.min(1, Math.sqrt(2_000_000 / Math.max(1, width * height)));
     const mapWidth = Math.max(1, Math.ceil(width * scale));
     const mapHeight = Math.max(1, Math.ceil(height * scale));
-    this.raster.width = mapWidth;
-    this.raster.height = mapHeight;
     this.width = width;
     this.height = height;
     this.mapWidth = mapWidth;
@@ -115,29 +117,38 @@ export class OpacityMap {
     this.cells.clear();
     this.dropRemovedPlane();
 
-    // Preserve transparent areas in unusual captures instead of assuming that
-    // every pristine page is opaque. This one downscaled read happens during
-    // capture, never in an interaction frame.
+    const alpha = new Uint8Array(mapWidth * mapHeight);
+    if (opaque) alpha.fill(255);
+    else this.readAlpha(source, alpha);
+    this.baseAlpha = alpha;
+    this.maskRows = Math.max(1, Math.ceil(height / 128));
+    this.pristineMask = new Uint8Array(this.cols * this.maskRows);
+    if (!opaque) this.seedMaskFromAlpha(this.pristineMask, alpha, 250);
+    this.maskCells = this.pristineMask.slice();
+    this.rebuildTopology(opaque);
+  }
+
+  /**
+   * Preserve transparent areas in unusual captures instead of assuming that
+   * every pristine page is opaque. This one downscaled read happens during
+   * capture, never in an interaction frame.
+   */
+  private readAlpha(source: HTMLCanvasElement, alpha: Uint8Array) {
+    this.raster.width = this.mapWidth;
+    this.raster.height = this.mapHeight;
     const ctx = this.rasterCtx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(source, 0, 0, mapWidth, mapHeight);
-    const alpha = new Uint8Array(mapWidth * mapHeight);
+    ctx.drawImage(source, 0, 0, this.mapWidth, this.mapHeight);
     try {
-      const pixels = ctx.getImageData(0, 0, mapWidth, mapHeight).data;
+      const pixels = ctx.getImageData(0, 0, this.mapWidth, this.mapHeight).data;
       for (let src = 3, dst = 0; dst < alpha.length; src += 4, dst++) alpha[dst] = pixels[src];
     } catch {
       // Cross-origin pixels can taint an otherwise usable capture. Match the
       // old fallback and treat the pristine page as intact.
       alpha.fill(255);
     }
-    this.baseAlpha = alpha;
-    this.maskRows = Math.max(1, Math.ceil(height / 128));
-    this.pristineMask = new Uint8Array(this.cols * this.maskRows);
-    this.seedMaskFromAlpha(this.pristineMask, alpha, 250);
-    this.maskCells = this.pristineMask.slice();
-    this.rebuildTopology();
     // Only the Uint8 alpha plane is retained; release the temporary RGBA
     // backing immediately (up to 8 MB at the map budget).
     this.raster.width = 0;
@@ -480,7 +491,8 @@ export class OpacityMap {
     return base[py * this.mapWidth + px] >= 77 ? 1 : 0;
   }
 
-  private rebuildTopology() {
+  /** `opaque` skips sampling a pristine plane already known to be all material. */
+  private rebuildTopology(opaque = false) {
     if (!this.baseAlpha || this.width <= 0 || this.height <= 0) {
       this.topology = new Uint8Array(0);
       this.topologyCols = this.topologyRows = 0;
@@ -490,6 +502,11 @@ export class OpacityMap {
     this.topologyRows = Math.max(1, Math.ceil(this.height / TOPOLOGY_CELL));
     const size = this.topologyCols * this.topologyRows;
     const topology = this.topology.length === size ? this.topology : new Uint8Array(size);
+    this.topology = topology;
+    if (opaque) {
+      topology.fill(1);
+      return;
+    }
     for (let r = 0; r < this.topologyRows; r++) {
       const y = Math.min(this.height - 0.01, (r + 0.5) * TOPOLOGY_CELL);
       for (let c = 0; c < this.topologyCols; c++) {
@@ -497,7 +514,6 @@ export class OpacityMap {
         topology[r * this.topologyCols + c] = this.pristineStateAt(x, y);
       }
     }
-    this.topology = topology;
   }
 
   private rasterizeTopology(operation: OpacityOperation) {
