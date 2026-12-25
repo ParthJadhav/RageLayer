@@ -15,7 +15,7 @@ The built-in views keep the current control's name and gesture visible instead o
 to decode icon silhouettes. On narrow screens the controls stay in one horizontally scrollable row,
 retain 44 px targets, and raise the guide text to 14 px.
 
-![The focused Classic toolbar on a phone viewport](./screenshots/demo-mobile.png)
+![The focused Classic toolbar on a phone viewport](./screenshots/demo-mobile.webp)
 
 ## The custom element
 
