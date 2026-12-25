@@ -3,7 +3,24 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Acme Analytics — RageLayer demo</title>
+    <title>RageLayer live demo: smash, burn and cut a real web page</title>
+    <meta
+      name="description"
+      content="Try RageLayer in your browser. Pick from 15 tools and smash, burn, cut and shoot this page, then repair it. One npm package adds it to any site."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="RageLayer live demo" />
+    <meta
+      property="og:description"
+      content="Smash, burn, cut and shoot a real web page with 15 tools, then add it to your own site with one npm package."
+    />
+    <meta property="og:url" content="https://parthjadhav.github.io/RageLayer/demo/" />
+    <!-- Share previews need an absolute address. The docs build publishes docs/screenshots there. -->
+    <meta property="og:image" content="https://parthjadhav.github.io/RageLayer/screenshots/aftermath.png" />
+    <meta property="og:image:width" content="2560" />
+    <meta property="og:image:height" content="1600" />
+    <meta property="og:image:alt" content="A web page smashed, burned and painted with RageLayer" />
+    <meta name="twitter:card" content="summary_large_image" />
     <style>
       :root {
         --bg: #f6f4ef;
@@ -145,6 +162,37 @@
         font: 500 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
         letter-spacing: 0.05em; text-transform: uppercase;
       }
+      /* Side by side where both pills fit, stacked on a phone. */
+      #rl-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; }
+      #rl-get {
+        display: flex; height: 32px; font-size: clamp(11px, 3.4vw, 12px);
+        border: 1px solid var(--rl-hairline); border-radius: 999px;
+        background: var(--rl-surface);
+        backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+        box-shadow: 0 12px 32px -16px rgba(0, 0, 0, 0.7);
+      }
+      #rl-get a, #rl-get button {
+        display: flex; align-items: center; gap: 8px; padding: 0 clamp(9px, 3vw, 12px);
+        border: 0; border-radius: 999px; font-size: inherit; white-space: nowrap; cursor: pointer;
+      }
+      #rl-get a {
+        background: var(--rl-accent); color: #1c0f05;
+        font-weight: 650; text-decoration: none;
+      }
+      #rl-get a:hover { background: #ff9450; }
+      #rl-get button { background: transparent; color: var(--rl-ink); }
+      #rl-get button:hover, #rl-get button[data-copied="true"] { color: var(--rl-ink-strong); }
+      #rl-get :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+      /* Selectable even inside a button, for when the clipboard is blocked. */
+      #rl-command {
+        font: 500 1em/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+        -webkit-user-select: text; user-select: text;
+      }
+      #rl-command::selection { background: var(--rl-accent); color: #1c0f05; }
+      #rl-copy-status {
+        position: absolute; width: 1px; height: 1px; overflow: hidden;
+        clip-path: inset(50%); white-space: nowrap;
+      }
       #rl-guide {
         max-width: min(620px, calc(100vw - 32px)); padding: 6px 14px; border-radius: 999px;
         border: 1px solid var(--rl-hairline); background: var(--rl-surface);
@@ -173,7 +221,7 @@
       @media (max-width: 700px) {
         header { padding: 14px 20px; }
         nav { display: none; }
-        main { padding: 36px 20px 180px; }
+        main { padding: 36px 20px 260px; }
         h1 { font-size: 36px; }
         .grid { grid-template-columns: 1fr; margin-top: 40px; }
         .card[style] { grid-column: auto !important; }
@@ -187,6 +235,7 @@
         #rl-bar button { width: 44px; height: 44px; }
         #rl-guide { font-size: 14px; }
         #rl-meta { max-width: calc(100vw - 24px); }
+        #rl-get { height: 46px; }
       }
     </style>
   </head>
@@ -268,7 +317,12 @@
       guide.setAttribute("aria-hidden", "true");
       const meta = document.createElement("div");
       meta.id = "rl-meta";
-      host.append(guide, meta, bar);
+      const get = document.createElement("div");
+      get.id = "rl-get";
+      const row = document.createElement("div");
+      row.id = "rl-row";
+      row.append(meta, get);
+      host.append(guide, row, bar);
       // The tool name carries the weight; the gesture reads as supporting text.
       const showGuide = (name, hint) => {
         const strong = document.createElement("b");
@@ -383,6 +437,57 @@
       });
 
       restoreGuide();
+
+      // The way out of the demo. The link opens a new tab so the wreckage stays.
+      const repo = document.createElement("a");
+      repo.href = "https://github.com/ParthJadhav/RageLayer";
+      repo.target = "_blank";
+      repo.rel = "noopener";
+      repo.title = "RageLayer on GitHub";
+      repo.textContent = "Get RageLayer";
+
+      const COPY_ICON =
+        "M10 8.5h8.5A1.5 1.5 0 0 1 20 10v8.5a1.5 1.5 0 0 1-1.5 1.5H10a1.5 1.5 0 0 1-1.5-1.5V10A1.5 1.5 0 0 1 10 8.5ZM5.5 15.5A1.5 1.5 0 0 1 4 14V5.5A1.5 1.5 0 0 1 5.5 4H14a1.5 1.5 0 0 1 1.5 1.5";
+      const COPIED_ICON = "m5 12.5 4.5 4.5L19 7.5";
+      const command = document.createElement("code");
+      command.id = "rl-command";
+      command.textContent = "npm install ragelayer";
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.title = "Copy the install command";
+      copy.setAttribute("aria-label", `Copy ${command.textContent}`);
+      copy.append(command, toolbarIconElement(COPY_ICON, 14));
+      const copyStatus = document.createElement("span");
+      copyStatus.id = "rl-copy-status";
+      copyStatus.setAttribute("role", "status");
+      get.append(repo, copy, copyStatus);
+
+      let copyTimer = 0;
+      const showCopyResult = (copied, title, hint) => {
+        copy.dataset.copied = String(copied);
+        copy.lastChild.replaceWith(toolbarIconElement(copied ? COPIED_ICON : COPY_ICON, 14));
+        showGuide(title, hint);
+        const shown = guide.textContent;
+        copyStatus.textContent = shown;
+        clearTimeout(copyTimer);
+        copyTimer = setTimeout(() => {
+          copy.dataset.copied = "false";
+          copy.lastChild.replaceWith(toolbarIconElement(COPY_ICON, 14));
+          copyStatus.textContent = "";
+          // A tool hovered in the meantime keeps its own explanation.
+          if (guide.textContent === shown) restoreGuide();
+        }, 4000);
+      };
+      copy.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(command.textContent);
+          showCopyResult(true, "Copied", "paste it in your project’s terminal");
+        } catch {
+          // No clipboard on an insecure origin, or the browser refused.
+          getSelection().selectAllChildren(command);
+          showCopyResult(false, "Couldn’t copy", "the command is selected, so copy it by hand");
+        }
+      });
 
       const status = document.createElement("div");
       status.id = "rl-status";
