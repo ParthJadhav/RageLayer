@@ -40,7 +40,6 @@ type DrawElementImageCtx = CanvasRenderingContext2D & {
  * but detected separately — a build could have one without the other.
  */
 type PaintableCanvas = HTMLCanvasElement & {
-  onpaint: (() => void) | null;
   requestPaint(): void;
 };
 
@@ -262,14 +261,10 @@ export class LiveContentSource {
   private ctx: DrawElementImageCtx | null = null;
   private mounted: HTMLElement | null = null;
   private disposed = false;
-  /**
-   * Everything a repaint needs to reproduce the last capture's geometry. Set by
-   * `capture`, read by the `onpaint` handler — which Chrome may call at any
-   * time, including on frames we did not ask for.
-   */
+  /** Geometry for the next refresh of the mounted mirror. */
   private last: { dx: number; dy: number; backdrop?: PageBackdrop } | null = null;
-  /** True once `onpaint` is wired up on the host canvas. */
-  private painting = false;
+  /** A successful draw on a browser that can keep the clone's paint record current. */
+  private reusable = false;
   /**
    * Watches the real page for changes the mounted clone cannot show. A repaint
    * only redraws the clone, so without this a counter ticking in page DOM — or
@@ -294,7 +289,7 @@ export class LiveContentSource {
    * change, this reports false and the next refresh re-clones.
    */
   get canRepaint(): boolean {
-    return this.painting && !this.stale && this.mounted !== null && this.last !== null;
+    return this.reusable && !this.stale && this.mounted !== null && this.last !== null;
   }
 
   /**
@@ -335,7 +330,8 @@ export class LiveContentSource {
     // syncs their clocks (below, once the cascade has built them); a mirror
     // that is redrawn by re-cloning has to be pinned to the current frame
     // instead, or every refresh restarts every animation from zero.
-    if (!supportsPaintEvents()) freezeAnimations(root, clone);
+    const reusable = supportsPaintEvents();
+    if (!reusable) freezeAnimations(root, clone);
     prune(clone, options.filter);
 
     // The engine hides the real root with `visibility: hidden` in content mode,
@@ -365,7 +361,7 @@ export class LiveContentSource {
     // The cascade has now built the clone's own animations, so their clocks can
     // be put in step with the page's. Only meaningful on the repaint path — the
     // re-clone path froze them above instead.
-    if (supportsPaintEvents()) syncAnimationClocks(root, clone);
+    if (reusable) syncAnimationClocks(root, clone);
 
     // Everything below is in *device* pixels, under an identity transform.
     this.last = {
@@ -376,11 +372,13 @@ export class LiveContentSource {
     // A missing paint record must not look like a successful blank capture.
     // Allow one extra rendering update before the controller uses snapshot.
     if (!this.paint()) {
-      if (supportsPaintEvents()) (host as PaintableCanvas).requestPaint();
+      if (reusable) (host as PaintableCanvas).requestPaint();
       await nextFrame();
       if (this.disposed || !this.paint()) throw new Error("Could not draw live capture");
     }
-    this.listenForPaints();
+    // An animated clone can fire onpaint every frame. Only a refresh copies
+    // the host into the visible layer, so leave those events unhandled.
+    this.reusable = reusable;
 
     // Hand back a detached copy: the host canvas is reused by the next refresh,
     // and the caller keeps this one as its pristine base.
@@ -402,10 +400,7 @@ export class LiveContentSource {
   repaint(): HTMLCanvasElement | null {
     if (!this.canRepaint || this.disposed) return null;
     const host = this.host!;
-    // Ask Chrome for an `onpaint` on the next rendering update, so a mirror
-    // whose own layout has moved on gets a fresh paint record before the draw.
-    // The immediate draw below is what actually produces this frame's pixels;
-    // the requested paint keeps the *next* one current.
+    // Draw the latest paint record now and request a fresh one for next time.
     (host as PaintableCanvas).requestPaint();
     return this.paint() ? host : null;
   }
@@ -451,23 +446,9 @@ export class LiveContentSource {
       // The paint record can go stale (a reflow, a subtree Chrome stopped
       // painting). Losing one frame is fine — the caller keeps the last good
       // pixels — but a mirror that cannot be drawn must stop claiming it can.
-      this.painting = false;
+      this.reusable = false;
       return false;
     }
-  }
-
-  /**
-   * Let Chrome drive redraws: it fires `onpaint` whenever the canvas's element
-   * content needs repainting, which is how canvasui.dev's components stay live
-   * without polling. Registered once; the handler reads `this.last`, so it stays
-   * correct across re-captures.
-   */
-  private listenForPaints() {
-    if (this.painting || !this.host || !supportsPaintEvents()) return;
-    (this.host as PaintableCanvas).onpaint = () => {
-      this.paint();
-    };
-    this.painting = true;
   }
 
   /**
@@ -546,7 +527,6 @@ export class LiveContentSource {
     if (this.disposed) return;
     this.disposed = true;
     if (this.host) {
-      if (this.painting) (this.host as PaintableCanvas).onpaint = null;
       this.host.replaceChildren();
       this.host.width = 0;
       this.host.height = 0;
@@ -555,7 +535,7 @@ export class LiveContentSource {
     this.observer?.disconnect();
     this.observer = null;
     this.watched = null;
-    this.painting = false;
+    this.reusable = false;
     this.host = null;
     this.ctx = null;
     this.mounted = null;

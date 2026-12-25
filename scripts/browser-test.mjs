@@ -145,6 +145,9 @@ const checks = [
         // A solid backdrop alone can pass the opacity test below. Check that
         // changing the mounted mirror actually changes its rasterized pixels.
         const drawn = await run(`(async () => {
+          // Hiding the original page can invalidate the first clone. Refresh
+          // before attaching the marker so it survives subsequent redraws.
+          await __dd.engine.refreshContent();
           const mirror = document.querySelector('canvas[content="drawable"] > [drawable]');
           if (!mirror) return false;
           const host = mirror.parentElement;
@@ -160,8 +163,8 @@ const checks = [
               // A cold page can take longer than a few frames to paint once.
               const deadline = performance.now() + 5000;
               for (;;) {
-                host.requestPaint?.();
                 await __dd.frames(3);
+                await __dd.engine.refreshContent();
                 const pixel = ctx.getImageData(32, 32, 1, 1).data;
                 if (pixel[red ? 0 : 1] >= 250 && pixel[red ? 1 : 0] <= 5 && pixel[2] <= 5) break;
                 if (performance.now() > deadline) return false;
@@ -170,6 +173,8 @@ const checks = [
             return true;
           } finally {
             marker.remove();
+            await __dd.frames(3);
+            await __dd.engine.refreshContent();
           }
         })()`);
         assert(drawn, "drawable mirror did not repaint the test marker");
