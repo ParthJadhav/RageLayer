@@ -233,8 +233,7 @@ export async function launchChrome({ url, flags = [], cpuRate = 1 } = {}) {
       close: () => shutdown(socket, chrome, profileDir),
     };
   } catch (error) {
-    chrome.kill();
-    await rm(profileDir, { recursive: true, force: true });
+    await shutdown(null, chrome, profileDir);
     throw new Error(`${error.message}\n${stderr}`);
   }
 }
@@ -247,22 +246,30 @@ export async function launchChrome({ url, flags = [], cpuRate = 1 } = {}) {
  * to SIGKILL if it does not go quietly.
  */
 async function shutdown(socket, chrome, profileDir) {
-  socket.close();
+  socket?.close();
   chrome.kill("SIGTERM");
   await exitedWithin(chrome, 2_000);
-  if (chrome.exitCode === null) {
+  if (chrome.exitCode === null && chrome.signalCode === null) {
     chrome.kill("SIGKILL");
     await exitedWithin(chrome, 2_000);
   }
+  // Chrome helpers can inherit stderr and outlive the browser. Keeping the
+  // read end open pins Node even after the harness has printed its results.
+  chrome.stderr.destroy();
   await rm(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
 
 function exitedWithin(chrome, timeoutMs) {
-  if (chrome.exitCode !== null) return Promise.resolve();
-  return Promise.race([
-    new Promise((exited) => chrome.once("exit", exited)),
-    new Promise((timedOut) => setTimeout(timedOut, timeoutMs)),
-  ]);
+  if (chrome.exitCode !== null || chrome.signalCode !== null) return Promise.resolve();
+  return new Promise((resolveExit) => {
+    const timer = setTimeout(done, timeoutMs);
+    function done() {
+      clearTimeout(timer);
+      chrome.off("exit", done);
+      resolveExit();
+    }
+    chrome.once("exit", done);
+  });
 }
 
 /** Evaluate an expression in the page and return its value, throwing on error. */
