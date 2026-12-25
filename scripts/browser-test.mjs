@@ -121,7 +121,71 @@ window.__dd = {
 true;
 `;
 
+// Count the rasterizer's fetches separately from <img> loads by the page and its clone.
+const imageFetches = { red: 0, blue: 0 };
+function snapshotImage(request, response) {
+  const url = new URL(request.url, "http://localhost");
+  if (url.pathname !== "/snapshot-image") return false;
+  const color = url.searchParams.get("color") === "red" ? "red" : "blue";
+  if (request.headers["sec-fetch-dest"] === "empty") {
+    imageFetches[color]++;
+    if (color === "red" && imageFetches.red === 1) {
+      response.writeHead(404, { "Cache-Control": "no-store" });
+      response.end();
+      return true;
+    }
+  }
+  response.writeHead(200, { "Content-Type": "image/svg+xml", "Cache-Control": "no-store" });
+  response.end(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="${color}"/></svg>`,
+  );
+  return true;
+}
+
 const checks = [
+  {
+    name: "snapshot images share a fetch per URL, retry failures and keep query variants distinct",
+    async run(run) {
+      const captures = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.srcdoc = '<!doctype html><style>body{margin:0;display:flex}</style>' +
+          '<img src="/snapshot-image?color=red">'.repeat(2) +
+          '<img src="/snapshot-image?color=blue">' +
+          '<script type="module">import { RageLayerEngine } from "/dist/index.js";' +
+          'window.Engine = RageLayerEngine;</script>';
+        const loaded = new Promise(resolve => frame.onload = resolve);
+        document.documentElement.append(frame);
+        try {
+          await loaded;
+          const captures = [];
+          for (let i = 0; i < 3; i++) {
+            const engine = new frame.contentWindow.Engine({ captureMode: 'snapshot', surface: false });
+            try {
+              const status = await engine.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS}));
+              const layer = engine.content;
+              captures.push(layer ? [10, 30, 50].map(x =>
+                [...layer.ctx.getImageData(x * layer.dpr, 10 * layer.dpr, 1, 1).data].join()
+              ) : status);
+            } finally {
+              engine.dispose();
+            }
+          }
+          return captures;
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      const pixels = ["255,0,0,255", "255,0,0,255", "0,0,255,255"];
+      assert(
+        JSON.stringify(captures) === JSON.stringify(["idle", pixels, pixels]),
+        `unexpected snapshot results ${JSON.stringify(captures)}`,
+      );
+      assert(
+        imageFetches.red === 3 && imageFetches.blue === 3,
+        `expected one fetch per URL per capture, got ${JSON.stringify(imageFetches)}`,
+      );
+    },
+  },
   {
     name: "the live DOM is captured into a destructible surface",
     async run(run) {
@@ -1229,7 +1293,7 @@ const customElementChecks = [
 
 const selected = (list) => list.filter((check) => !filter || check.name.includes(filter));
 
-const server = await startStaticServer("/demo/index.html");
+const server = await startStaticServer("/demo/index.html", { onRequest: snapshotImage });
 const browser = await launchChrome({
   url: `${server.origin}/demo/index.html`,
   // Software GL: CI runners have no GPU, and the surface shader must still
