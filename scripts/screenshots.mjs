@@ -6,8 +6,8 @@
 //
 // Every shot loads a fresh demo page, selects a tool, performs a scripted
 // gesture and captures it — so the images always reflect the current build.
-// Shots are WebP to keep the docs pages light. The aftermath shot stays PNG
-// because the README uses it.
+// Shots are WebP to keep the docs pages light. The aftermath shot is also saved
+// as PNG because the README uses it.
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -310,6 +310,7 @@ try {
   await click(720, 560);
   await wait(1600);
   await shoot("aftermath", "png");
+  await shoot("aftermath");
 
   console.log(`\nWrote screenshots to ${outputDir}`);
 } catch (error) {
