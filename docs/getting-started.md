@@ -57,7 +57,7 @@ document.querySelector("#destroy")?.addEventListener("click", () => rageLayer.to
 ```
 
 The controller registers all 15 tools and handles repeated open/close cycles. Build whatever UI
-you like on top—the [live demo](./demo/) is a complete example with a hand-rolled toolbar.
+you like on top—the [live demo](https://parthjadhav.github.io/RageLayer/demo/) is a complete example with a hand-rolled toolbar.
 
 ## The toolset
 

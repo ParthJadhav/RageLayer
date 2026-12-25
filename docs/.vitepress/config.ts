@@ -53,7 +53,7 @@ export default defineConfig({
       { text: "Toolbars", link: "/toolbar" },
       { text: "API", link: "/api" },
       { text: "Compatibility", link: "/compatibility" },
-      { text: "Live demo", link: "/demo/" },
+      { text: "Live demo", link: "/demo/", target: "_self" },
     ],
     sidebar: [
       {
