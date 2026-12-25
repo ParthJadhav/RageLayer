@@ -151,13 +151,15 @@ For a ready-made toolbar, use the custom element — it needs no Svelte-specific
 
 ```svelte
 <script lang="ts">
-  import { onMount } from "svelte";
-
   let open = $state(false);
-  onMount(() => import("ragelayer/element"));
+
+  async function destroy() {
+    await import("ragelayer/element");
+    open = true;
+  }
 </script>
 
-<button onclick={() => (open = true)}>Destroy this page</button>
+<button onclick={destroy}>Destroy this page</button>
 {#if open}
   <rage-layer initial-tool="hammer" onragelayer-close={() => (open = false)}></rage-layer>
 {/if}

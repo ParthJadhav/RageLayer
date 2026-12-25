@@ -125,22 +125,24 @@ The custom element is a complete toolbar that needs no framework wrapper:
 <button id="destroy" type="button">Destroy this page</button>
 
 <script type="module">
-  import "https://unpkg.com/ragelayer@2/dist/element/index.js";
-
   const rageLayer = document.createElement("rage-layer");
   rageLayer.setAttribute("initial-tool", "hammer");
   rageLayer.addEventListener("ragelayer-close", () => {
     rageLayer.remove();
   });
 
-  document.querySelector("#destroy").addEventListener("click", () => {
+  document.querySelector("#destroy").addEventListener("click", async () => {
+    await import(
+      "https://unpkg.com/ragelayer@2/dist/element/index.js"
+    );
     if (!rageLayer.isConnected) document.body.append(rageLayer);
   });
 </script>
 ```
 
-Paste it into an HTML file; it needs no build step. With a bundler, install `ragelayer` from npm and
-use `import "ragelayer/element";` instead of the URL; the rest is unchanged.
+Paste it into an HTML file without a build step. The first click downloads the toolbar, so it can
+take a moment to appear. With a bundler, install `ragelayer` from npm and replace the URL with
+`"ragelayer/element"`.
 
 The element builds its UI in a shadow root, emits `ragelayer-close` when the visitor closes it, and
 disposes the engine when it leaves the document.

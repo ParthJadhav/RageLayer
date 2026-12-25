@@ -9,8 +9,8 @@ bun run dev
 ```
 
 Svelte has no first-party component, and does not need one: the `<rage-layer>` custom
-element is a full toolbar that works here unchanged. It is imported inside `onMount` so the
-registration side effect never runs on the server.
+element is a full toolbar that works here unchanged. The first click imports and
+registers the element in the browser.
 
 `src/routes/+page.svelte` also shows the `use:rageLayer` action, which turns any button
 into a launcher when you want to supply your own UI.

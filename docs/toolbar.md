@@ -26,22 +26,24 @@ Qwik, Astro, or plain HTML — because it is just an element.
 <button id="destroy" type="button">Destroy this page</button>
 
 <script type="module">
-  import "https://unpkg.com/ragelayer@2/dist/element/index.js";
-
   const rageLayer = document.createElement("rage-layer");
   rageLayer.setAttribute("initial-tool", "hammer");
   rageLayer.addEventListener("ragelayer-close", () => {
     rageLayer.remove();
   });
 
-  document.querySelector("#destroy").addEventListener("click", () => {
+  document.querySelector("#destroy").addEventListener("click", async () => {
+    await import(
+      "https://unpkg.com/ragelayer@2/dist/element/index.js"
+    );
     if (!rageLayer.isConnected) document.body.append(rageLayer);
   });
 </script>
 ```
 
-Paste it into an HTML file; it needs no build step. With a bundler, install `ragelayer` from npm and
-use `import "ragelayer/element";` instead of the URL; the rest is unchanged.
+Paste it into an HTML file without a build step. The first click downloads the toolbar, so it can
+take a moment to appear. With a bundler, install `ragelayer` from npm and replace the URL with
+`"ragelayer/element"`.
 
 Importing the entry registers `<rage-layer>`. It builds its UI in a shadow root, so the host
 page's CSS cannot reach in and its own styles cannot leak out, and it disposes the engine when the
