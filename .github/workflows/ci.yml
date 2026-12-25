@@ -82,6 +82,7 @@ jobs:
         with:
           name: dist
           path: dist
+          if-no-files-found: error
           retention-days: 7
 
   # `engines` promises Node 20; the consumer type tests and the packaged build
@@ -92,11 +93,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: build
+    # These are required checks. A failed producer must fail them explicitly
+    # because GitHub accepts skipped dependent jobs for branch protection.
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
         node: ["20", "22", "24"]
     steps:
+      - name: Require the shared build to succeed
+        if: needs.build.result != 'success'
+        run: |
+          echo "::error::The shared dist build failed or was skipped."
+          exit 1
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
