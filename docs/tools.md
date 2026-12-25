@@ -2,7 +2,7 @@
 
 Every screenshot below is generated from the current build by
 [`scripts/screenshots.mjs`](https://github.com/ParthJadhav/RageLayer/blob/main/scripts/screenshots.mjs), which drives the
-[demo page](./demo/) with real pointer input in headless Chrome.
+[demo page](https://parthjadhav.github.io/RageLayer/demo/) with real pointer input in headless Chrome.
 Regenerate them any time with `bun run screenshots`.
 
 RageLayer ships 15 built-in tools in three entry-point groups:

@@ -12,6 +12,7 @@ hero:
     - theme: brand
       text: Try the live demo
       link: /demo/
+      target: _self
     - theme: alt
       text: Get started
       link: /getting-started
