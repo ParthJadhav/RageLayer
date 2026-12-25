@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { OpacityMap } from "../src/opacity-map.ts";
+import { pointInPolygon } from "../src/topology.ts";
 import { makeCanvas } from "./support/dom.mjs";
 
 /**
@@ -185,6 +186,66 @@ describe("structural topology", () => {
     map.restoreDisc(200, 150, 30);
 
     expect(map.stateAt(200, 150)).toBe(1);
+  });
+});
+
+describe("polygon topology", () => {
+  // Both dimensions leave a partial 3px cell whose centre is clamped to the page.
+  const width = 40;
+  const height = 31;
+  const bounds = { x0: 0, y0: 0, x1: width, y1: height };
+
+  beforeEach(() => {
+    const page = makeCanvas(width, height, "#204080");
+    page.getContext("2d").clearRect(9, 9, 9, 9);
+    map.reset(page, width, height);
+  });
+
+  function checkRemoval(...polygons) {
+    const path = new Path2D();
+    for (const p of polygons) {
+      path.moveTo(p[0], p[1]);
+      for (let i = 2; i < p.length; i += 2) path.lineTo(p[i], p[i + 1]);
+      path.closePath();
+    }
+    const expected = [];
+    for (let row = 0; row < height; row += 3) {
+      const y = Math.min(height - 0.01, row + 1.5);
+      for (let col = 0; col < width; col += 3) {
+        const x = Math.min(width - 0.01, col + 1.5);
+        const hit = polygons.some((p) => pointInPolygon(p, x, y));
+        expected.push([x, y, hit ? 2 : map.stateAt(x, y)]);
+      }
+    }
+    map.remove(path, bounds, polygons);
+    for (const [x, y, state] of expected) expect(map.stateAt(x, y)).toBe(state);
+  }
+
+  test("vertices on centres, horizontal edges and repeated crossings match pointInPolygon", () => {
+    checkRemoval([1.5, 1.5, 34.5, 1.5, 34.5, 25.5, 16.5, 7.5, 1.5, 25.5]);
+    map.restoreAll();
+    checkRemoval([1.5, 1.5, 25.5, 25.5, 1.5, 25.5, 25.5, 1.5]);
+  });
+
+  test("a doubled-back edge to an inner loop leaves a hole", () => {
+    const outer = [0, 0, 39, 0, 39, 30, 0, 30, 0, 0];
+    const inner = [6, 6, 6, 21, 27, 21, 27, 6, 6, 6];
+    checkRemoval([...outer, ...inner]);
+  });
+
+  test("clipping keeps the final partial row and column and ignores off-page polygons", () => {
+    checkRemoval([-8, 30.5, 39.5, 30.5, 39.5, -5, 40, -5, 40, 31, -8, 31]);
+    checkRemoval([2, -30, 30, -30, 12, -10]);
+  });
+
+  test("overlaps remove their union across transparent regions and repairs", () => {
+    const left = [-3, 3, 24, 3, 24, 25, -3, 25];
+    const right = [12, 6, 48, 6, 36, 28, 12, 28];
+    checkRemoval(left, right);
+    map.restoreDisc(15, 15, 9);
+    expect(map.stateAt(13.5, 13.5)).toBe(0);
+    expect(map.stateAt(19.5, 13.5)).toBe(1);
+    checkRemoval(right);
   });
 });
 

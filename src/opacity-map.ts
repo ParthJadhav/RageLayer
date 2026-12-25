@@ -16,7 +16,6 @@
 
 import { TAU } from "./math";
 import type { PerfCounterSink } from "./perf-counters";
-import { pointInPolygon } from "./topology";
 
 /** Coarse enough to resolve the chainsaw's 4–7px kerf, compact enough for tall pages. */
 const TOPOLOGY_CELL = 3;
@@ -534,7 +533,7 @@ export class OpacityMap {
     }
   }
 
-  /** Fast path for engine-generated polygons whose vertices are already known. */
+  /** Scan each edge once per row instead of once per cell for large cutouts. */
   private rasterizeTopologyPolygon(points: number[]) {
     if (this.topology.length === 0 || points.length < 6) return;
     let minX = Infinity;
@@ -551,11 +550,30 @@ export class OpacityMap {
     const r0 = Math.max(0, Math.floor(minY / TOPOLOGY_CELL));
     const c1 = Math.min(this.topologyCols - 1, Math.floor(maxX / TOPOLOGY_CELL));
     const r1 = Math.min(this.topologyRows - 1, Math.floor(maxY / TOPOLOGY_CELL));
+    if (c1 < c0 || r1 < r0) return;
+
+    const crossings: number[] = [];
+    const n = points.length >> 1;
     for (let r = r0; r <= r1; r++) {
       const y = Math.min(this.height - 0.01, (r + 0.5) * TOPOLOGY_CELL);
-      for (let c = c0; c <= c1; c++) {
+      crossings.length = 0;
+      for (let i = 0, j = n - 1; i < n; j = i++) {
+        const yi = points[i * 2 + 1];
+        const yj = points[j * 2 + 1];
+        if (yi > y === yj > y) continue;
+        const xi = points[i * 2];
+        const xj = points[j * 2];
+        crossings.push(((xj - xi) * (y - yi)) / (yj - yi) + xi);
+      }
+
+      // Match pointInPolygon's even-odd rule, including centres exactly on an
+      // edge. Sweeping left counts crossings strictly to the right of each x.
+      crossings.sort((a, b) => b - a);
+      let hits = 0;
+      for (let c = c1; c >= c0 && hits < crossings.length; c--) {
         const x = Math.min(this.width - 0.01, (c + 0.5) * TOPOLOGY_CELL);
-        if (pointInPolygon(points, x, y)) this.topology[r * this.topologyCols + c] = 2;
+        while (hits < crossings.length && x < crossings[hits]) hits++;
+        if (hits & 1) this.topology[r * this.topologyCols + c] = 2;
       }
     }
   }
