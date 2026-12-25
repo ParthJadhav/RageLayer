@@ -1,0 +1,17 @@
+diff --git a/es/clone-node.js b/es/clone-node.js
+--- a/es/clone-node.js
++++ b/es/clone-node.js
+@@ -96,9 +96,10 @@
+                 const reducedFont = Math.floor(parseFloat(value.substring(0, value.length - 2))) - 0.1;
+                 value = `${reducedFont}px`;
+             }
+-            if (isInstanceOfElement(nativeNode, HTMLIFrameElement) &&
+-                name === 'display' &&
+-                value === 'inline') {
++            // Only inline display needs the cross-realm iframe prototype walk.
++            if (name === 'display' &&
++                value === 'inline' &&
++                isInstanceOfElement(nativeNode, HTMLIFrameElement)) {
+                 value = 'block';
+             }
+             if (name === 'd' && clonedNode.getAttribute('d')) {

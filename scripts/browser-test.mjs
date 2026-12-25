@@ -794,6 +794,45 @@ const checks = [
     },
   },
   {
+    name: "snapshot capture keeps inline frame sizes with bounded iframe checks",
+    async run(run) {
+      const result = await run(`(async () => {
+        const layer = new window.engine.contentLayer.constructor();
+        const root = document.createElement('div');
+        root.style.cssText = 'position:absolute;left:0;top:0;width:120px;height:80px;background:white';
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'display:inline;width:80px;height:40px;border:none;background:red';
+        frame.srcdoc = '<!doctype html><body style="margin:0">';
+        const loaded = new Promise((resolve) => (frame.onload = resolve));
+        const span = document.createElement('span');
+        span.textContent = 'A';
+        root.append(frame, span);
+        document.documentElement.append(root);
+        let checks = 0;
+        try {
+          await loaded;
+          Object.defineProperty(HTMLIFrameElement, Symbol.hasInstance, {
+            configurable: true,
+            value(node) {
+              if (node === span) checks++;
+              return Function.prototype[Symbol.hasInstance].call(this, node);
+            },
+          });
+          await layer.capture(root, 120, 80, () => true);
+          const pixel = layer.ctx.getImageData(40 * layer.dpr, 20 * layer.dpr, 1, 1);
+          return { checks, color: pixel.data.join() };
+        } finally {
+          delete HTMLIFrameElement[Symbol.hasInstance];
+          root.remove();
+          layer.dispose();
+        }
+      })()`);
+      // An inline iframe becomes a body in the copy. It needs display:block to keep its size.
+      assert(result.color === "255,0,0,255", `inline frame pixel was rgba(${result.color})`);
+      assert(result.checks < 10, `checked one span for iframe identity ${result.checks} times`);
+    },
+  },
+  {
     name: "opening does not move a page whose first margin collapses through the body",
     async run(run) {
       const top = await run(`(async () => {
