@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "tsdown";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -49,22 +50,20 @@ function checkScreenshots() {
 }
 
 /**
- * npm consumers bundle the package themselves, but the live demo loads it straight
- * from the site: one minified file saves visitors a chain of module requests.
+ * The live demo loads the package directly in the browser. tsdown keeps shared
+ * helpers in the entry so startup takes one request and capture loads on demand.
  */
 async function bundleDemoPackage() {
-  run("bun", [
-    "build",
-    packageEntry,
-    "--outdir",
-    publicDist,
-    "--minify",
-    "--splitting",
-    "--format",
-    "esm",
-    "--target",
-    "browser",
-  ]);
+  await build({
+    cwd: root,
+    config: false,
+    entry: [packageEntry],
+    outDir: publicDist,
+    platform: "browser",
+    target: "es2020",
+    minify: true,
+    dts: false,
+  });
 
   const [expected, bundled] = await Promise.all(
     [packageEntry, resolve(publicDist, "index.js")].map(async (path) =>
