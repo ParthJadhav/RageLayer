@@ -391,7 +391,9 @@ export class ContentLayer {
     options: CaptureOptions = {},
   ) {
     if (this.disposed) return;
-    const { toCanvas } = await import("html-to-image");
+    const { toCanvas, snapshotFontCSS } = await import("./snapshot");
+    if (this.disposed) return;
+    const fontEmbedCSS = await snapshotFontCSS(root).catch(() => undefined);
     if (this.disposed) return;
     const source = options.source ?? { x: 0, y: 0, width, height };
     const backdrop = options.backdrop ?? {};
@@ -406,6 +408,7 @@ export class ContentLayer {
     let raster: HTMLCanvasElement;
     try {
       raster = await toCanvas(root, {
+        fontEmbedCSS,
         width: source.width,
         height: source.height,
         pixelRatio: this.dpr,

@@ -1,0 +1,162 @@
+import { afterEach, expect, test } from "bun:test";
+import "./support/dom.mjs";
+import { snapshotFontCSS } from "../src/snapshot.ts";
+
+const originalFetch = globalThis.fetch;
+const requests = [];
+const roots = [];
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  requests.length = 0;
+  for (const root of roots.splice(0)) root.remove();
+});
+
+function serve(files = {}) {
+  globalThis.fetch = async (url, options) => {
+    requests.push([url, options?.cache]);
+    const body = files[url];
+    if (body === false) throw new TypeError("offline");
+    return new window.Response(body ?? "font", { headers: { "Content-Type": "font/woff2" } });
+  };
+}
+
+function face(overrides = {}) {
+  return {
+    family: "Test Face",
+    style: "normal",
+    weight: "normal",
+    stretch: "normal",
+    unicodeRange: "U+0-10FFFF",
+    status: "unloaded",
+    ...overrides,
+  };
+}
+
+function rule(src, overrides = {}) {
+  const props = { "font-family": '"Test Face"', src, ...overrides };
+  return {
+    type: CSSRule.FONT_FACE_RULE,
+    style: { getPropertyValue: (name) => props[name] ?? "" },
+    cssText: `@font-face { ${Object.entries(props)
+      .map(([name, value]) => `${name}: ${value};`)
+      .join(" ")} }`,
+  };
+}
+
+function blockedSheet(href) {
+  return {
+    href,
+    get cssRules() {
+      throw new DOMException("cross-origin", "SecurityError");
+    },
+  };
+}
+
+function fixture(fonts, ...styleSheets) {
+  const root = document.createElement("div");
+  root.style.fontFamily = '"Test Face", serif';
+  document.body.append(root);
+  roots.push(root);
+  Object.defineProperty(root, "ownerDocument", {
+    value: { fonts: fonts && new Set(fonts), baseURI: "https://host.test/", styleSheets },
+  });
+  return root;
+}
+
+test("only an unambiguous unloaded match can exclude a font source", async () => {
+  serve();
+  const root = fixture(
+    [
+      face({ status: "loaded", unicodeRange: "U+0-40, U+5B-FF" }),
+      face({ unicodeRange: "U+41-5A" }),
+      face({ status: "loading", weight: "700" }),
+      face({ style: "italic" }),
+      face({ stretch: "condensed" }),
+      face({ family: "TestFace" }),
+    ],
+    {
+      cssRules: [
+        rule('url("letters")', { "unicode-range": "U+0-40,U+5B-FF" }),
+        rule('url("unused")', { "unicode-range": "U+41-5A" }),
+        rule('url("bold")', { "font-weight": "700" }),
+        rule('url("italic")', { "font-style": "italic" }),
+        rule('url("condensed")', { "font-stretch": "condensed" }),
+        rule('url("unknown")'),
+        rule('url("unrelated")', { "font-family": "Other" }),
+      ],
+    },
+  );
+  const css = await snapshotFontCSS(root);
+  expect(requests).toEqual(
+    ["letters", "bold", "unknown"].map((name) => [`https://host.test/${name}`, "force-cache"]),
+  );
+  expect(css).toContain("unicode-range: U+0-40,U+5B-FF");
+  expect(css).toContain("font-weight: 700");
+});
+
+test("ambiguous faces retain source order, local, data and format fallbacks after a drop", async () => {
+  serve({ "https://cdn.test/fonts/broken": false });
+  const src =
+    'local("url(not-a-fetch)"), url("broken") format("woff2"), url("valid(1).ttf?v=2") format("truetype"), url("data:font/woff;base64,AA==")';
+  const sheet = { href: "https://cdn.test/fonts/main.css", cssRules: [rule(src)] };
+  const root = fixture([face({ status: "loaded" }), face()], {
+    cssRules: [{ type: CSSRule.IMPORT_RULE, styleSheet: sheet }],
+  });
+  const css = await snapshotFontCSS(root);
+  expect(requests.map(([url]) => url)).toEqual([
+    "https://cdn.test/fonts/broken",
+    "https://cdn.test/fonts/valid(1).ttf?v=2",
+  ]);
+  expect(css).toContain('local("url(not-a-fetch)")');
+  expect(css).toContain('url("data:font/woff2;base64,Zm9udA==") format("truetype")');
+  expect(css).toContain("data:font/woff;base64,AA==");
+  expect(css).not.toContain("broken");
+  expect(sheet.cssRules[0].style.getPropertyValue("src")).toBe(src);
+});
+
+test("a blocked sheet cannot suppress fonts from a readable sibling", async () => {
+  const href = "https://blocked.test/style.css";
+  serve({ [href]: false });
+  const root = fixture([face({ status: "error" })], blockedSheet(href), {
+    cssRules: [rule('url("retry")')],
+  });
+  expect(await snapshotFontCSS(root)).toContain("data:font/woff2;base64,Zm9udA==");
+});
+
+test("a missing FontFaceSet leaves font discovery to the rasterizer", async () => {
+  expect(await snapshotFontCSS(fixture(undefined))).toBeUndefined();
+});
+
+test("a CORS-readable stylesheet is parsed off the page on every open", async () => {
+  const href = "https://cdn.test/css/web.css";
+  serve({ [href]: '@font-face { font-family: "Test Face"; src: url(../web.woff2); }' });
+  const host = new CSSStyleSheet();
+  const root = fixture([face({ status: "loaded" })], blockedSheet(href), host);
+  for (let open = 0; open < 2; open++) {
+    expect(await snapshotFontCSS(root)).toContain("data:font/woff2;base64,Zm9udA==");
+    expect(host.cssRules.length).toBe(0);
+  }
+  expect(requests.map(([url]) => url)).toEqual([
+    href,
+    "https://cdn.test/web.woff2",
+    href,
+    "https://cdn.test/web.woff2",
+  ]);
+});
+
+test("a cached link without CORS headers gets a normal stylesheet request", async () => {
+  const href = "https://cdn.test/fonts.css";
+  serve({ [href]: '@font-face { font-family: "Test Face"; src: url(font.woff2); }' });
+  const fetchFile = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    if (url === href && options?.cache === "force-cache") throw new TypeError("opaque");
+    return fetchFile(url, options);
+  };
+  const root = fixture([face({ status: "loaded" })], blockedSheet(href));
+  expect(await snapshotFontCSS(root)).toContain("data:font/woff2;base64,Zm9udA==");
+  expect(requests).toEqual([
+    [href, undefined],
+    ["https://cdn.test/font.woff2", "force-cache"],
+  ]);
+});
