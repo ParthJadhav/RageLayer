@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { broom, hammer } from "../src/tools.ts";
 import { setViewport } from "./support/dom.mjs";
 
@@ -160,10 +160,16 @@ describe("accessibility", () => {
     // `aria-disabled` rather than `disabled` keeps the control discoverable
     // for screen-reader users, so the press has to be refused in code.
     mount((node) => node.configure({ tools: [hammer], captureContent: false, history: true }));
-    const undo = buttons().find((button) => button.getAttribute("aria-disabled") === "true");
-
-    expect(undo).toBeDefined();
-    expect(() => undo.click()).not.toThrow();
+    const undo = buttonNamed("Undo destruction");
+    expect(undo.getAttribute("aria-disabled")).toBe("true");
+    expect(undo.disabled).toBe(false);
+    const action = spyOn(element.rageLayerEngine, "undo");
+    try {
+      undo.click();
+      expect(action).not.toHaveBeenCalled();
+    } finally {
+      action.mockRestore();
+    }
   });
 
   test("translated strings include the toolbar's accessible name", () => {

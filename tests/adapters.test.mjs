@@ -47,7 +47,6 @@ describe("framework adapters", () => {
 
     expect(rageLayer.engine.value).toBeNull();
     expect(rageLayer.isOpen.value).toBe(false);
-    expect(typeof rageLayer.open).toBe("function");
     scope.stop();
   });
 

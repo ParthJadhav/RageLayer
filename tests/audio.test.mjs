@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { SoundEngine } from "../src/audio.ts";
 import "./support/dom.mjs";
 
@@ -67,22 +67,26 @@ describe("looped audio lifecycle", () => {
   let original;
 
   beforeEach(() => {
+    jest.useFakeTimers();
     original = window.AudioContext;
     window.AudioContext = fakeAudioContext();
   });
 
   afterEach(() => {
     window.AudioContext = original;
+    jest.useRealTimers();
   });
 
-  test("a faded loop is stopped, disconnected and removed", async () => {
+  test("a faded loop is stopped, disconnected and removed", () => {
     const sound = new SoundEngine();
     sound.enabled = true;
     sound.loop("water", 0.3);
     const source = window.AudioContext.sources[0];
 
     sound.loop("water", 0);
-    await Bun.sleep(360);
+    jest.advanceTimersByTime(319);
+    expect(source.stops).toBe(0);
+    jest.advanceTimersByTime(1);
 
     expect(source.stops).toBe(1);
     expect(source.disconnects).toBe(1);
@@ -90,16 +94,16 @@ describe("looped audio lifecycle", () => {
     sound.dispose();
   });
 
-  test("resuming during the fade keeps and reuses the existing source", async () => {
+  test("resuming during the fade keeps and reuses the existing source", () => {
     const sound = new SoundEngine();
     sound.enabled = true;
     sound.loop("saw", 0.25);
     const source = window.AudioContext.sources[0];
 
     sound.loop("saw", 0);
-    await Bun.sleep(80);
+    jest.advanceTimersByTime(80);
     sound.loop("saw", 0.2);
-    await Bun.sleep(300);
+    jest.advanceTimersByTime(300);
 
     expect(source.stops).toBe(0);
     expect(window.AudioContext.sources).toHaveLength(1);
@@ -117,7 +121,7 @@ describe("looped audio lifecycle", () => {
     sound.dispose();
   });
 
-  test("disposing during a fade cancels delayed teardown", async () => {
+  test("disposing during a fade cancels delayed teardown", () => {
     const sound = new SoundEngine();
     sound.enabled = true;
     sound.loop("void", 0.2);
@@ -125,7 +129,7 @@ describe("looped audio lifecycle", () => {
 
     sound.loop("void", 0);
     sound.dispose();
-    await Bun.sleep(360);
+    jest.advanceTimersByTime(360);
 
     expect(source.stops).toBe(1);
     expect(source.disconnects).toBe(1);

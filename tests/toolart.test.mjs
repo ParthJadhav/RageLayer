@@ -13,20 +13,11 @@ import "./support/dom.mjs";
  */
 
 describe("toolIconDataUrl", () => {
-  test("a built-in tool renders to a PNG data URL", () => {
-    const url = toolIconDataUrl(hammerArt, 30);
-
-    expect(url.startsWith("data:image/png;base64,")).toBe(true);
-    expect(url.length).toBeGreaterThan(100);
-  });
-
-  test("every built-in tool with art produces an icon", () => {
-    const withArt = [...baseTools, ...heavyTools, ...advancedTools].filter((tool) => tool.art);
-    expect(withArt.length).toBeGreaterThan(0);
-
-    for (const tool of withArt) {
+  test("every built-in tool renders a nonempty PNG icon", () => {
+    for (const tool of [...baseTools, ...heavyTools, ...advancedTools]) {
       const url = toolIconDataUrl(tool.art, 30);
-      expect(url.startsWith("data:image")).toBe(true);
+      expect(url.startsWith("data:image/png;base64,")).toBe(true);
+      expect(url.length).toBeGreaterThan(100);
     }
   });
 
@@ -83,7 +74,7 @@ describe("icon bounds manifest", () => {
   });
 
   test("built-in art ships measured bounds so icons need no canvas readback", () => {
-    // The readback is a 256×256 getImageData per tool; on a 19-tool toolbar
+    // The readback is a 256×256 getImageData per tool; on a full toolbar
     // that is the difference between an instant open and a visible stall.
     for (const tool of [...baseTools, ...heavyTools, ...advancedTools]) {
       expect(toolIconBounds(tool.art)).toBeDefined();

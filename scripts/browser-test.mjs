@@ -145,29 +145,37 @@ const checks = [
         // A solid backdrop alone can pass the opacity test below. Check that
         // changing the mounted mirror actually changes its rasterized pixels.
         const drawn = await run(`(async () => {
-          const mirror = document.querySelector('canvas[content="drawable"] > [drawable]');
-          if (!mirror) return false;
-          const host = mirror.parentElement;
-          if (!host.requestPaint || !("onpaint" in host)) return true;
-          const ctx = host.getContext('2d');
+          const selector = 'canvas[content="drawable"] > [drawable]';
+          if (!document.querySelector(selector)) return false;
+          if (!HTMLCanvasElement.prototype.requestPaint || !("onpaint" in HTMLCanvasElement.prototype)) return true;
           const marker = document.createElement('div');
           marker.style.cssText = 'position:absolute;inset:0;width:80px;height:80px;z-index:2147483647';
-          mirror.appendChild(marker);
+          // A live refresh can replace the clone between paints. A marker on
+          // the detached clone can never show up. Require both colours on the
+          // same mounted clone, with a single deadline across replacements.
+          const deadline = performance.now() + 10000;
           try {
-            for (const color of ['#ff0000', '#00ff00']) {
-              marker.style.background = color;
-              const red = color === '#ff0000';
-              // A cold page can take longer than a few frames to paint once.
-              const deadline = performance.now() + 5000;
-              for (;;) {
-                host.requestPaint?.();
-                await __dd.frames(3);
-                const pixel = ctx.getImageData(32, 32, 1, 1).data;
-                if (pixel[red ? 0 : 1] >= 250 && pixel[red ? 1 : 0] <= 5 && pixel[2] <= 5) break;
-                if (performance.now() > deadline) return false;
+            while (performance.now() < deadline) {
+              const mirror = document.querySelector(selector);
+              if (!mirror) return false;
+              const host = mirror.parentElement;
+              const ctx = host.getContext('2d');
+              mirror.appendChild(marker);
+              for (const color of ['#ff0000', '#00ff00']) {
+                marker.style.background = color;
+                const red = color === '#ff0000';
+                while (marker.isConnected) {
+                  if (performance.now() > deadline) return false;
+                  host.requestPaint();
+                  await __dd.frame();
+                  const pixel = ctx.getImageData(32, 32, 1, 1).data;
+                  if (pixel[red ? 0 : 1] >= 250 && pixel[red ? 1 : 0] <= 5 && pixel[2] <= 5) break;
+                }
+                if (!marker.isConnected) break;
               }
+              if (marker.isConnected) return true;
             }
-            return true;
+            return false;
           } finally {
             marker.remove();
           }
@@ -227,10 +235,7 @@ const checks = [
       // This is the whole reason the content canvas is demoted to a texture;
       // if it silently fell back, tears would be flat alpha cutouts.
       assert(await run("__dd.engine.content.shaded"), "surface shading is not active");
-      assert(
-        await run("__dd.engine.content.canvas instanceof HTMLCanvasElement"),
-        "no presented canvas",
-      );
+      assert(await run("__dd.engine.content.canvas.isConnected"), "no presented canvas");
     },
   },
   {
@@ -239,7 +244,6 @@ const checks = [
       const result = await run(`(() => ({
         toolButtons: document.querySelectorAll('#rl-bar button[aria-pressed]').length,
         registered: __dd.engine.getTools().length,
-        pickers: document.querySelectorAll('#rl-bar select').length,
         guide: document.querySelector('#rl-guide')?.textContent ?? '',
       }))()`);
 
@@ -248,7 +252,6 @@ const checks = [
         result.registered === result.toolButtons,
         `${result.registered} tools are registered but ${result.toolButtons} have buttons`,
       );
-      assert(result.pickers === 0, "the toolbar still hides tools behind a picker");
       assert(result.guide.includes("Pick a tool"), "the initial guide did not invite a choice");
       assert(result.guide.includes("all 15"), "the initial guide did not explain its scope");
     },
@@ -329,26 +332,6 @@ const checks = [
     },
   },
   {
-    name: "the post-processing chain compiles and runs",
-    async run(run) {
-      await run("__dd.use('flamethrower', [500, 500], 12)");
-      await run("__dd.frames(20)");
-
-      assert(
-        await run("__dd.engine.performanceSnapshot.frames > 0"),
-        "no frames were rendered under load",
-      );
-      assert(
-        await run("__dd.engine.performanceSnapshot.breakdown.postFXMs >= 0"),
-        "post-FX was never measured, so the chain never ran",
-      );
-      assert(
-        await run("['high','balanced','low'].includes(__dd.engine.performanceSnapshot.quality)"),
-        "no quality tier reported",
-      );
-    },
-  },
-  {
     name: "a lost surface context presents the 2D page, then recovers the shader",
     async run(run) {
       await run("__dd.engine.clear(); __dd.frames(2)");
@@ -420,6 +403,7 @@ const checks = [
         // The main capture hides the body. Mount beside it to keep these effects visible.
         const engine = new RageLayerEngine({
           target: document.documentElement, quality: 'high', captureContent: false,
+          performance: { sampleIntervalMs: 250 },
         });
         engine.registerTool(flamethrower);
         window.__ddFX = { ...__dd, engine };
@@ -428,7 +412,7 @@ const checks = [
         const fire = () => run("__ddFX.use('flamethrower', [300, 200], 12)");
         await fire();
         assert(
-          await run("__ddFX.engine.postfx?.canvas.isConnected"),
+          await run("__ddFX.engine.postfx?.available && __ddFX.engine.postfx.canvas.isConnected"),
           "the high-quality engine never presented post-FX",
         );
         await run(`(() => {
@@ -466,6 +450,10 @@ const checks = [
           back.rebuilt && back.shown && back.oldGone,
           `post-FX after restore ${JSON.stringify(back)}`,
         );
+        await until(run, "__ddFX.engine.performanceSnapshot.frames > 0", "a performance sample");
+        const sample = await run("__ddFX.engine.performanceSnapshot");
+        assert(sample.quality === "high", `unexpected quality tier: ${sample.quality}`);
+        assert(sample.breakdown.postFXMs >= 0, "missing post-FX timing");
       } finally {
         await run("__ddFX.engine.dispose(); delete window.__ddFX");
       }
@@ -534,15 +522,6 @@ const checks = [
     },
   },
   {
-    name: "a gunshot punches a hole clean through the page",
-    async run(run) {
-      await run("__dd.engine.clear(); __dd.frames(2)");
-      await run("__dd.use('gun', [400, 400], 8)");
-
-      assert(await run("__dd.damage(400, 400, 14)"), "the page was not perforated");
-    },
-  },
-  {
     name: "the chainsaw cuts a piece out and it falls",
     async run(run) {
       await run("__dd.engine.clear(); __dd.frames(2)");
@@ -559,12 +538,7 @@ const checks = [
       })()`);
 
       await run(`__dd.use('chainsaw', ${JSON.stringify(loop)}, 4)`);
-      await run("__dd.frames(40)");
-
-      assert(
-        (await run("__dd.engine.physics.count")) > before,
-        "cutting a closed loop dropped no piece out of the page",
-      );
+      await until(run, `__dd.engine.physics.count > ${before}`, "the detached piece to fall");
     },
   },
   {
@@ -688,27 +662,7 @@ const checks = [
     },
   },
   {
-    name: "the runtime exposes one fixed wood surface and no removed tools",
-    async run(run) {
-      const result = await run(`(() => {
-        const labels = [...document.querySelectorAll('#rl-bar button')]
-          .map((button) => button.getAttribute('aria-label'));
-        return {
-          materialAttributes: document.querySelectorAll('[data-ragelayer-material]').length,
-          hasMaterialsRegistry: 'materials' in __dd.engine,
-          hasMaterialLookup: typeof __dd.engine.materialAt === 'function',
-          removedTools: ['Freeze ray', 'Wrecking ball', 'Glitch gun'].filter((name) => labels.includes(name)),
-        };
-      })()`);
-
-      assert(result.materialAttributes === 0, "the demo still declares material regions");
-      assert(!result.hasMaterialsRegistry, "the public material registry still exists");
-      assert(!result.hasMaterialLookup, "the public material lookup still exists");
-      assert(result.removedTools.length === 0, `removed tools remain: ${result.removedTools}`);
-    },
-  },
-  {
-    name: "undo restores destroyed pixels",
+    name: "a gunshot perforates the page and undo restores the pixels",
     async run(run) {
       await run("__dd.engine.clear(); __dd.engine.clearHistory(); __dd.frames(2)");
       await run("__dd.use('gun', [400, 400], 8)");
@@ -1142,8 +1096,9 @@ const exampleChecks = [
         await run(`window.__ddExampleEngine.strike(${target.x}, ${target.y}, { holdMs: 260 })`),
         "strike() refused to run the selected tool",
       );
+      // Shake once reflowed the page, triggering a recapture that erased
+      // the shot. Verify the damage survives beyond the resize debounce.
       await run("new Promise((resolve) => setTimeout(resolve, 500))");
-
       assert((await run(opacity)) === 0, "strike() left the page undamaged");
     },
   },

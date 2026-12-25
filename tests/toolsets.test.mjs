@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { advancedTools } from "../src/advanced-tools.ts";
 import { defaultTools } from "../src/default-tools.ts";
 import { heavyTools } from "../src/heavy-tools.ts";
 import { loadAdvancedTools, loadBaseTools, loadDefaultTools, loadHeavyTools } from "../src/lazy.ts";
@@ -7,21 +8,22 @@ import { baseTools } from "../src/tools.ts";
 const ids = (tools) => tools.map((tool) => tool.id);
 
 describe("split and lazy toolsets", () => {
-  test("every built-in hint starts with its primary gesture", () => {
-    for (const tool of defaultTools) expect(tool.hint).toMatch(/^(click|hold|drag)\b/);
+  test("every toolbar tool has a name, icon and gesture hint", () => {
+    for (const tool of defaultTools) {
+      expect(tool.name.length).toBeGreaterThan(0);
+      expect(tool.icon.length).toBeGreaterThan(0);
+      expect(tool.hint).toMatch(/^(click|hold|drag)\b/);
+    }
   });
 
   test("the default toolbar holds every split set once, with the broom last", () => {
+    expect(ids(heavyTools)).toEqual(["demolition", "rocket", "lightning", "blackhole", "bugs"]);
+    expect(ids(advancedTools)).toEqual(["laser-cutter", "acid-sprayer", "sticky-bombs"]);
     const split = [...ids(baseTools), ...ids(heavyTools), ...ids(advancedTools)];
     expect(new Set(split).size).toBe(split.length);
     expect([...ids(defaultTools)].sort()).toEqual([...split].sort());
     expect(ids(defaultTools).slice(0, 2)).toEqual(["hammer", "gun"]);
     expect(ids(defaultTools).at(-1)).toBe("broom");
-  });
-
-  test("every built-in has scalable procedural art and a unique id", () => {
-    expect(defaultTools.every((tool) => typeof tool.art === "function")).toBe(true);
-    expect(new Set(ids(defaultTools)).size).toBe(defaultTools.length);
   });
 
   test("lazy loaders return independent arrays without mutating module presets", async () => {
@@ -46,5 +48,3 @@ describe("split and lazy toolsets", () => {
     expect(ids(defaultTools)).toHaveLength(all.length + 1);
   });
 });
-
-import { advancedTools } from "../src/advanced-tools.ts";

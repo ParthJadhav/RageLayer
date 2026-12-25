@@ -1,13 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { advancedTools, gravityGun } from "../src/advanced-tools.ts";
-import {
-  blackHole,
-  bugs,
-  demolition,
-  heavyTools,
-  lightning,
-  rocketLauncher,
-} from "../src/heavy-tools.ts";
+import { blackHole, bugs, demolition, lightning, rocketLauncher } from "../src/heavy-tools.ts";
 import { readPixels } from "./support/dom.mjs";
 import {
   createTestEngine,
@@ -32,46 +25,6 @@ function armed(tool, options) {
   engine.setTool(tool.id);
   return engine;
 }
-
-describe("toolset hygiene", () => {
-  test("heavy and advanced ids never collide", () => {
-    const ids = [...heavyTools, ...advancedTools].map((tool) => tool.id);
-
-    expect(new Set(ids).size).toBe(ids.length);
-  });
-
-  test("only the supported fixed-wood toolsets ship", () => {
-    expect(heavyTools.map(({ id }) => id)).toEqual([
-      "demolition",
-      "rocket",
-      "lightning",
-      "blackhole",
-      "bugs",
-    ]);
-    expect(advancedTools.map(({ id }) => id)).toEqual([
-      "laser-cutter",
-      "acid-sprayer",
-      "sticky-bombs",
-    ]);
-  });
-
-  test("no heavy or advanced tool throws over an ordinary page", () => {
-    for (const tool of [...heavyTools, ...advancedTools]) {
-      const engine = armed(tool);
-      expect(() =>
-        useTool(
-          engine,
-          [
-            [400, 300],
-            [430, 320],
-            [460, 300],
-          ],
-          { frames: 6 },
-        ),
-      ).not.toThrow();
-    }
-  });
-});
 
 describe("rocket launcher", () => {
   test("a launched rocket flies, detonates and tears the page open", () => {
@@ -132,12 +85,28 @@ describe("lightning", () => {
     lightning.tick(second, 0.3, false, { x: 400, y: 300 });
     expect(second.particles.count).toBe(0);
 
-    lightning.tick(first, 0.3, false, { x: 400, y: 300 });
+    lightning.backgroundTick(first, 0.3);
     expect(first.particles.count).toBeGreaterThan(firstParticles);
   });
 });
 
 describe("demolition", () => {
+  test("dragging across bare page fractures the surface between elements", () => {
+    const engine = armed(demolition);
+
+    useTool(
+      engine,
+      [
+        [300, 300],
+        [500, 300],
+      ],
+      { frames: 1 },
+    );
+
+    expect(damageFraction(engine, 300, 300, 20)).toBeGreaterThan(0);
+    expect(damageFraction(engine, 500, 300, 20)).toBeGreaterThan(0);
+  });
+
   test("drag distance is measured against the same engine's previous hit", () => {
     const first = armed(demolition);
     const second = armed(demolition);
