@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -48,9 +48,42 @@ function checkScreenshots() {
   console.log(`Screenshots: ${referenced.size} referenced, all present.`);
 }
 
+/**
+ * npm consumers bundle the package themselves, but the live demo loads it straight
+ * from the site: one minified file saves visitors a chain of module requests.
+ */
+async function bundleDemoPackage() {
+  run("bun", [
+    "build",
+    packageEntry,
+    "--outdir",
+    publicDist,
+    "--minify",
+    "--splitting",
+    "--format",
+    "esm",
+    "--target",
+    "browser",
+  ]);
+
+  const [expected, bundled] = await Promise.all(
+    [packageEntry, resolve(publicDist, "index.js")].map(async (path) =>
+      Object.keys(await import(pathToFileURL(path).href)),
+    ),
+  );
+  const missing = expected.filter((name) => !bundled.includes(name));
+  const extra = bundled.filter((name) => !expected.includes(name));
+  if (missing.length > 0 || extra.length > 0) {
+    throw new Error(
+      `demo bundle exports differ from dist/index.js: missing [${missing.join(", ")}], extra [${extra.join(", ")}]`,
+    );
+  }
+}
+
 checkScreenshots();
 run("bun", ["run", "build"]);
 
+const packageEntry = resolve(root, "dist/index.js");
 const publicDir = resolve(root, "docs/public");
 const publicDemo = resolve(publicDir, "demo");
 const publicDist = resolve(publicDir, "dist");
@@ -60,8 +93,8 @@ rmSync(publicDist, { recursive: true, force: true });
 rmSync(publicScreenshots, { recursive: true, force: true });
 mkdirSync(publicDemo, { recursive: true });
 cpSync(resolve(root, "demo/index.html"), resolve(publicDemo, "index.html"));
-cpSync(resolve(root, "dist"), publicDist, { recursive: true });
 cpSync(resolve(root, "docs/screenshots"), publicScreenshots, { recursive: true });
+await bundleDemoPackage();
 
 try {
   run("bunx", ["vitepress", "build", "docs"]);
