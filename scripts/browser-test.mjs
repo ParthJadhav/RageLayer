@@ -1988,17 +1988,76 @@ const checks = [
     },
   },
   {
-    name: "snapshots skip only hidden details content and keep the summary",
+    name: "snapshots skip plain hidden rows, cards and code but keep visible content and controls",
     async run(run) {
       const result = await run(`(async () => {
         const { RageLayerEngine, defaultCaptureFilter } = await import('/dist/index.js');
         const root = document.createElement('div');
         root.style.cssText = 'position:absolute;top:0;left:0;width:700px;background:white';
-        root.innerHTML = '<details><summary>More</summary><div>Row</div></details><b>After</b>';
+        root.innerHTML =
+          '<dialog><span>Closed</span></dialog>' +
+          '<table hidden><tr><td><span>Cell</span></td></tr></table>' +
+          '<form hidden><span>Hidden</span></form>' +
+          '<section hidden><article><h2>Balance</h2><time>2026</time></article></section>' +
+          '<pre hidden><code><span>const</span> x = 1;</code></pre>' +
+          '<section hidden style="display:block"><article><h2>News</h2></article></section>' +
+          '<pre style="content-visibility:hidden"><code><span>Reserved</span></code></pre>' +
+          '<dialog style="display:block;position:static"><span>Shown</span></dialog>' +
+          '<dialog open><span>Open</span></dialog>' +
+          '<form hidden><input type="hidden" name="closest"><span>Error</span></form>' +
+          '<input type="range" list="ticks"><datalist id="ticks"><option value="20"></option></datalist>';
+        document.documentElement.append(root);
+        const cloned = [];
+        for (const node of root.querySelectorAll('span, option, h2')) {
+          node.cloneNode = function(deep) {
+            cloned.push(this.textContent || this.value);
+            return Node.prototype.cloneNode.call(this, deep);
+          };
+        }
+        async function capture(captureFilter) {
+          const engine = new RageLayerEngine({
+            contentRoot: root, captureMode: 'snapshot', captureFilter, surface: false
+          });
+          try {
+            if (await engine.whenReady() !== 'snapshot') throw Error('capture failed');
+            return engine.content.ctx.canvas.toDataURL();
+          } finally {
+            engine.dispose();
+          }
+        }
+        try {
+          const image = await capture();
+          const kept = cloned.splice(0);
+          const full = await capture(node => defaultCaptureFilter(node));
+          return { kept, cloned, equal: image === full };
+        } finally {
+          root.remove();
+        }
+      })()`);
+      assert(result.equal, `hidden rows changed pixels: ${JSON.stringify(result)}`);
+      assert(result.kept.join() === "News,Reserved,Shown,Open,Error,20", `kept: ${result.kept}`);
+      assert(result.cloned.length === 11, `full: ${result.cloned}`);
+    },
+  },
+  {
+    name: "snapshots skip plain tables in hidden details content and keep the summary",
+    async run(run) {
+      const result = await run(`(async () => {
+        const { RageLayerEngine, defaultCaptureFilter } = await import('/dist/index.js');
+        const root = document.createElement('div');
+        root.style.cssText = 'position:absolute;top:0;left:0;width:700px;background:white';
+        root.innerHTML =
+          '<details style="overflow:auto"><summary>More</summary><div>Row</div>' +
+          '<table dir="rtl" style="border-collapse:collapse;width:900px">' +
+          '<caption style="caption-side:bottom">Sales</caption><colgroup><col></colgroup>' +
+          '<thead><tr><th>Price</th></tr></thead><tbody><tr><td>10</td></tr></tbody>' +
+          '<tfoot><tr><td>Total</td></tr></tfoot></table></details><b>After</b>';
         const details = root.firstChild;
-        const row = details.lastChild;
+        const row = details.querySelector('tbody tr');
         const style = document.createElement('style');
-        style.textContent = 'details.show-row::details-content { content-visibility:visible }';
+        style.textContent =
+          'details.show-row::details-content { content-visibility:visible }' +
+          'details.sized::details-content { height:40px }';
         document.head.append(style);
         document.documentElement.append(root);
         let clones = 0;
@@ -2023,7 +2082,12 @@ const checks = [
           const full = await capture(node => defaultCaptureFilter(node));
           details.className = 'show-row';
           await capture();
+          details.className = 'sized';
+          await capture();
           details.className = '';
+          row.style.display = 'list-item';
+          await capture();
+          row.style.display = '';
           details.open = true;
           const opened = await capture();
           return { closed, clones, equal: image === full, changed: image !== opened };
@@ -2033,7 +2097,7 @@ const checks = [
         }
       })()`);
       assert(result.equal && result.changed, `disclosure pixels: ${JSON.stringify(result)}`);
-      assert(result.closed === 0 && result.clones === 3, `clones: ${JSON.stringify(result)}`);
+      assert(result.closed === 0 && result.clones === 5, `clones: ${JSON.stringify(result)}`);
     },
   },
   {
