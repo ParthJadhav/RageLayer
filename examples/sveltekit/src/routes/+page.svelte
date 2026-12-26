@@ -1,14 +1,13 @@
 <script lang="ts">
 import { rageLayer } from "ragelayer/svelte";
-import { onMount } from "svelte";
 
 let open = $state(false);
 
-// Registering the custom element is a browser-only side effect, so it is
-// imported after mount rather than at module scope.
-onMount(() => {
-  import("ragelayer/element");
-});
+// Register the toolbar in the browser when the visitor asks for it.
+async function destroy() {
+  await import("ragelayer/element");
+  open = true;
+}
 </script>
 
 <main>
@@ -19,7 +18,7 @@ onMount(() => {
   </p>
 
   <!-- The ready-made toolbar, as an element. -->
-  <button type="button" aria-pressed={open} onclick={() => (open = true)}>
+  <button type="button" aria-pressed={open} onclick={destroy}>
     Destroy this page
   </button>
 
