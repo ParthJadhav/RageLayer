@@ -109,7 +109,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
  }
  function cloneCSSStyle(nativeNode, clonedNode, options) {
      const targetStyle = clonedNode.style;
-@@ -90,22 +83,46 @@
+@@ -90,22 +83,47 @@
          targetStyle.transformOrigin = sourceStyle.transformOrigin;
      }
      else {
@@ -117,9 +117,9 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 +        // Parsed names catch escaped, empty and important declarations but ignore var() references.
 +        const vars = options.vars;
 +        const props = getStyleProperties(options);
-+        // Index by the fixed property list. Reserve slots before recording values.
++        // Reserve 32 units for each Map entry, including shared arrays.
 +        let values = vars && !Array.prototype.some.call(targetStyle, name => name.startsWith('--')) &&
-+            (vars.left -= props.length) > 0 && (vars.last || []);
++            (vars.left -= 32) > 0 && (vars.last ||= []);
 +        props.forEach((name, i) => {
              let value = sourceStyle.getPropertyValue(name);
              if (name === 'font-size' && value.endsWith('px')) {
@@ -142,10 +142,11 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 -            targetStyle.setProperty(name, value, sourceStyle.getPropertyPriority(name));
 +            const priority = sourceStyle.getPropertyPriority(name);
 +            if (values && name.startsWith('--')) {
-+                // Consecutive nodes often inherit the entire set. Copy only at
-+                // the first difference, leaving previous nodes' values intact.
++                // Start with a shared empty array. Reserve a full property list
++                // on the first write, including the first copy of inherited values.
 +                if (!priority) {
 +                    if (value === values[i]) return;
++                    if (values === vars.last) vars.left -= props.length;
 +                    if ((vars.left -= value.length + 8) > 0) {
 +                        if (values === vars.last) values = values.slice();
 +                        values[i] = value;
@@ -162,7 +163,13 @@ diff --git a/es/clone-node.js b/es/clone-node.js
      }
  }
  function cloneInputValue(nativeNode, clonedNode) {
-@@ -147,8 +164,9 @@
+@@ -142,13 +160,13 @@
+     const processedDefs = {};
+-    for (let i = 0; i < uses.length; i++) {
+-        const use = uses[i];
++    for (const use of uses) {
+         const id = use.getAttribute('xlink:href');
+         if (id) {
              const exist = clone.querySelector(id);
              const definition = document.querySelector(id);
              if (!exist && definition && !processedDefs[id]) {
@@ -173,7 +180,17 @@ diff --git a/es/clone-node.js b/es/clone-node.js
              }
          }
      }
-@@ -175,9 +193,33 @@
+@@ -165,8 +183,6 @@
+         const defs = document.createElementNS(ns, 'defs');
+         svg.appendChild(defs);
+-        for (let i = 0; i < nodes.length; i++) {
+-            defs.appendChild(nodes[i]);
+-        }
++        for (const node of nodes) defs.appendChild(node);
+         clone.appendChild(svg);
+     }
+     return clone;
+@@ -175,9 +191,33 @@
      if (!isRoot && options.filter && !options.filter(node)) {
          return null;
      }

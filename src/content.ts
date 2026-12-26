@@ -91,8 +91,8 @@ function snapshotCloneOptions(root: HTMLElement) {
   const seen = new Set<Element>();
   let plainTree: boolean | undefined;
   return {
-    // Limit each capture to 2M property slots and new string code units
-    // combined, then continue with explicit declarations.
+    // Share 2M units across array slots, new strings and per-node metadata.
+    // Once exhausted, continue with explicit declarations.
     vars: {
       nodes: new Map<Element, string[]>(),
       left: 2e6,
