@@ -491,8 +491,9 @@ export class OpacityMap {
     return base[py * this.mapWidth + px] >= 77 ? 1 : 0;
   }
 
-  /** `opaque` skips sampling a pristine plane already known to be all material. */
-  private rebuildTopology(opaque = false) {
+  // Reset supplies its own hint. On restore, no pristine mask flags means
+  // every base alpha is at least 250, well above the material threshold of 77.
+  private rebuildTopology(opaque = !this.pristineMask.includes(1)) {
     if (!this.baseAlpha || this.width <= 0 || this.height <= 0) {
       this.topology = new Uint8Array(0);
       this.topologyCols = this.topologyRows = 0;
