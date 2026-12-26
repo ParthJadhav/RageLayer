@@ -129,8 +129,21 @@ true;
 const imageFetches = { red: 0, blue: 0, cyan: 0 };
 let heldImages = 0;
 let canceledImages = 0;
+let pendingFont;
+let pendingHost;
+let fontFetches = 0;
 function snapshotImage(request, response) {
   const url = new URL(request.url, "http://localhost");
+  if (url.pathname === "/pending-host") {
+    pendingHost = response;
+    return true;
+  }
+  if (url.pathname === "/pending.woff2") {
+    response.writeHead(200, { "Cache-Control": "no-store", "Content-Type": "font/woff2" });
+    if (++fontFetches === 1) pendingFont = response;
+    else response.end("probe");
+    return true;
+  }
   if (url.pathname === "/pending-image") {
     // Hold only the first capture's requests. The page, clone and reopen load normally.
     response.setHeader("Cache-Control", "no-store");
@@ -177,38 +190,76 @@ function snapshotImage(request, response) {
 
 const checks = [
   {
-    name: "disposing a snapshot cancels pending image and CSS downloads and permits reopening",
+    name: "disposing a snapshot cancels images and CSS but preserves font and host requests",
     async run(run) {
       try {
         await run(`(async () => {
           const frame = window.pendingFrame = document.createElement('iframe');
-          frame.srcdoc = '<!doctype html><img src="/pending-image?img">' +
-            '<div style="background:url(/pending-image?css);height:20px"></div>' +
-            '<script type="module">import { RageLayerEngine, defaultCaptureFilter } from "/dist/index.js";' +
-            'window.openLayer = () => new RageLayerEngine({ captureMode: "snapshot", surface: false,' +
+          // No glyphs, so only the rasterizer downloads the font. Keep that capture
+          // separate so the first engine can reach image embedding at the same time.
+          frame.srcdoc = '<!doctype html><style>@font-face{font-family:Probe;src:url(/pending.woff2)}</style>' +
+            '<aside style="font-family:Probe"></aside><main><img src="/pending-image?img">' +
+            '<div style="background:url(/pending-image?css);height:20px"></div></main>' +
+            '<script type="module">import { ContentLayer, RageLayerEngine, defaultCaptureFilter } from "/dist/index.js";' +
+            'window.fontLayer = new ContentLayer();' +
+            'window.openLayer = contentRoot => new RageLayerEngine({ contentRoot, captureMode: "snapshot", surface: false,' +
             'captureFilter: node => defaultCaptureFilter(node), onError: e => console.error(e.scope) });</script>';
           const loaded = new Promise(resolve => frame.onload = resolve);
           document.documentElement.append(frame);
           await loaded;
           const w = frame.contentWindow;
           w.console.warn = message => console.error(message);
-          w.layer = w.openLayer();
+          // Check the actual embedded bytes. A canceled font cached as an empty
+          // placeholder would also skip the second download.
+          const serialize = w.XMLSerializer.prototype.serializeToString;
+          w.embedded = false;
+          w.serialized = 0;
+          w.XMLSerializer.prototype.serializeToString = function(node) {
+            const xml = serialize.call(this, node);
+            w.serialized++;
+            w.embedded ||= xml.includes('base64,' + btoa('probe'));
+            return xml;
+          };
+          w.host = w.fetch('/pending-host').then(response => response.text());
+          w.fontReady = w.fontLayer.capture(w.document.querySelector('aside'), 20, 20, () => true);
+          w.layer = w.openLayer(w.document.querySelector('main'));
           w.ready = w.layer.whenReady().catch(error => error.name);
         })()`);
-        await waitUntil(() => heldImages === 2, "both snapshot image requests");
+        await waitUntil(
+          () => heldImages === 2 && pendingHost && pendingFont,
+          "concurrent image, CSS, font and host requests",
+        );
+        await run(
+          "pendingFrame.contentWindow.layer.dispose(); pendingFrame.contentWindow.fontLayer.dispose()",
+        );
+        await waitUntil(() => canceledImages === 2, "both image requests to disconnect");
+        assert(!pendingHost.destroyed && !pendingFont.destroyed, "unrelated request disconnected");
+        pendingHost.end("ok");
+        pendingFont.end("probe");
         const status = await run(`(async () => {
           const w = pendingFrame.contentWindow;
-          w.layer.dispose();
+          await w.fontReady;
           const reopened = w.openLayer();
           try {
-            return [await w.ready, await reopened.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS}))];
+            const mode = await reopened.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS}));
+            return { first: await w.ready, mode, host: await w.host, embedded: w.embedded, serialized: w.serialized };
           } finally {
             reopened.dispose();
           }
         })()`);
-        assert(status.join() === "AbortError,snapshot", `unexpected snapshot states ${status}`);
-        await waitUntil(() => canceledImages === 2, "both image requests to disconnect");
+        assert(
+          status.first === "AbortError" && status.mode === "snapshot" && status.serialized === 1,
+          `only the reopened snapshot should serialize, got ${JSON.stringify(status)}`,
+        );
+        assert(status.host === "ok", "host fetch did not complete");
+        assert(
+          status.embedded && fontFetches === 1,
+          "reopen did not reuse the original font bytes",
+        );
       } finally {
+        for (const response of [pendingHost, pendingFont]) {
+          if (response && !response.writableEnded) response.destroy();
+        }
         await run("window.pendingFrame?.remove(); delete window.pendingFrame");
       }
     },

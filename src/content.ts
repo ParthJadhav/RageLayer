@@ -477,7 +477,7 @@ export class ContentLayer {
     height: number,
     filter: (node: Node) => boolean,
     options: CaptureOptions,
-    imageSignal: AbortSignal,
+    signal: AbortSignal,
   ) {
     if (this.disposed) return;
     const { toCanvas } = await import("html-to-image");
@@ -487,11 +487,6 @@ export class ContentLayer {
     // Tall documents get a lower pixel ratio to bound canvas memory. Must
     // match the overlay's own ratio so the layers stay pixel-aligned.
     this.dpr = pickPixelRatio(width, height);
-    // The patched rasterizer keeps this signal out of shared font loads.
-    const imageOptions = {
-      imageSignal,
-      ...(filter === defaultCaptureFilter && snapshotSymbolOptions(root)),
-    };
     // html-to-image rasterizes into a foreignObject the size of the whole
     // document, which is what viewport-anchored boxes then resolve against.
     // Re-anchor them to the document first — invisibly, see the helper — and
@@ -504,7 +499,9 @@ export class ContentLayer {
         height: source.height,
         pixelRatio: this.dpr,
         filter,
-        ...imageOptions,
+        // The patched rasterizer strips this signal from shared font loads.
+        fetchRequestInit: { signal },
+        ...(filter === defaultCaptureFilter && snapshotSymbolOptions(root)),
         // Paints the page's real backdrop under the root, recovering a
         // background that CSS propagated to the viewport canvas (and which the
         // root therefore no longer paints inside its own box).

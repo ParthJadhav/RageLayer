@@ -46,7 +46,7 @@ diff --git a/es/dataurl.js b/es/dataurl.js
      }
      catch (error) {
 +        if (options.imageCache) delete options.imageCache[key];
-+        if (options.imageSignal?.aborted) throw error;
++        if (options.fetchRequestInit?.signal?.aborted) throw error;
          dataURL = options.imagePlaceholder || '';
          let msg = `Failed to fetch resource: ${resourceUrl}`;
 @@ -71,5 +98,4 @@
@@ -63,22 +63,22 @@ diff --git a/es/index.js b/es/index.js
  import { getImageSize, getPixelRatio, createImage, canvasToBlob, nodeToDataURL, checkCanvasDimensions, } from './util';
 +// Keep only the last successful set of reusable images for this capture root.
 +const previousImages = new WeakMap();
--export async function toSvg(node, options = {}) {
-+export async function toSvg(node, { imageSignal, ...options } = {}) {
+ export async function toSvg(node, options = {}) {
      const { width, height } = getImageSize(node, options);
 -    const clonedNode = (await cloneNode(node, options, true));
 +    const imageOptions = {
 +        ...options, includeQueryParams: true, imageCache: Object.create(null),
 +        previousImages: previousImages.get(node), reusableImages: new Map(),
-+        // The font cache outlives a snapshot. Only image requests belong to it.
-+        imageSignal, fetchRequestInit: { ...options.fetchRequestInit, signal: imageSignal },
 +    };
 +    const clonedNode = (await cloneNode(node, imageOptions, true));
-     await embedWebFonts(clonedNode, options);
+-    await embedWebFonts(clonedNode, options);
 -    await embedImages(clonedNode, options);
-+    if (imageSignal?.aborted) throw imageSignal.reason;
++    // Shared font loads outlive this snapshot. Keep all request options except its signal.
++    const { signal, ...fontInit } = options.fetchRequestInit || {};
++    await embedWebFonts(clonedNode, { ...options, fetchRequestInit: fontInit });
++    if (signal?.aborted) throw signal.reason;
 +    await embedImages(clonedNode, imageOptions);
-+    if (imageSignal?.aborted) throw imageSignal.reason;
++    if (signal?.aborted) throw signal.reason;
 +    previousImages.set(node, imageOptions.reusableImages);
      applyStyle(clonedNode, options);
      const datauri = await nodeToDataURL(clonedNode, width, height);
@@ -114,6 +114,6 @@ diff --git a/es/embed-resources.js b/es/embed-resources.js
      }
      catch (error) {
 -        // pass
-+        if (options.imageSignal?.aborted) throw error;
++        if (options.fetchRequestInit?.signal?.aborted) throw error;
      }
      return cssText;
