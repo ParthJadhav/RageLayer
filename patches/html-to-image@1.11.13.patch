@@ -172,7 +172,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
              }
          }
      }
-@@ -175,9 +193,35 @@
+@@ -175,9 +193,33 @@
      if (!isRoot && options.filter && !options.filter(node)) {
          return null;
      }
@@ -195,9 +195,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 +    await ensureSVGSymbols(clone, options);
 +    const vars = options.vars;
 +    if (isRoot && vars?.nodes.size) {
-+        // The SVG has its own document. Only styles copied into it can
-+        // register non-inheriting properties or select on style attributes.
-+        // Trust only this capture's own unchanged pseudo-element rules.
++        // Only unchanged pseudo rules from this clone are safe to inherit through.
 +        const plain = toArray(clone.querySelectorAll('style,link')).every(
 +            sheet => !sheet.childElementCount && vars.pseudos?.get(sheet) === sheet.textContent);
 +        const props = getStyleProperties(options);
