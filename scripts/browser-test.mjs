@@ -1241,7 +1241,8 @@ const checks = [
       const results = await run(`(async () => {
         // Use a fresh module because html-to-image enumerates :root's properties once.
         const frame = document.createElement('iframe');
-        frame.srcdoc = '<!doctype html><style>:root{--ink:red;--a:0;--b:0;--c:0;--d:0}main{display:flex}.local{--ink:blue!important}</style>' +
+        frame.srcdoc = '<!doctype html><style>:root{--a:0;--b:0;--c:0;--d:0}main{display:flex}.local{--ink:blue!important}' +
+          ':root:not(.changed){--ink:red}.changed{--other:lime}.changed main{--ink:lime}</style>' +
           '<main><div></div><div class="local"></div><div style="--ink:var(--absent,red)!important"></div></main>' +
           '<script type="module">import * as api from "/dist/index.js";window.api=api;</script>';
         const loaded = new Promise(resolve => frame.onload = resolve);
@@ -1259,7 +1260,7 @@ const checks = [
           const names = ['--a', '--b', '--c', '--d'];
           XMLSerializer.prototype.serializeToString = function(svg) {
             const nodes = [...svg.querySelectorAll('main,main>div')];
-            copied = nodes.map(n => !!n.style.getPropertyValue('--ink'));
+            copied = nodes.map(n => n.style.getPropertyValue('--ink'));
             lengths = nodes.flatMap(n => names.map(name => n.style.getPropertyValue(name).length));
             return serialize.call(this, svg);
           };
@@ -1272,13 +1273,16 @@ const checks = [
           try {
             const first = await capture();
             const custom = await capture(node => api.defaultCaptureFilter(node));
-            // The first child's value has already been read when its sibling changes the parent.
+            // The cloner indexes values by html-to-image's property list. Swap a
+            // name on :root after reading the first child but before its parent.
+            // Re-enumerating at this point would write red to the wrong property.
             const sibling = root.children[1];
             sibling.cloneNode = function(deep) {
-              doc.documentElement.style.setProperty('--ink', 'lime');
+              doc.documentElement.classList.add('changed');
               return Node.prototype.cloneNode.call(this, deep);
             };
             const changed = await capture();
+            doc.documentElement.classList.remove('changed');
             // This stylesheet only appears after the initial scan. The copied
             // selector should still see the first child's explicit declaration.
             root.insertAdjacentHTML('beforeend', '<form hidden><input name="localName"><input name="parentElement"></form>');
@@ -1312,14 +1316,14 @@ const checks = [
       })()`);
       const red = "255,0,0,255";
       const blue = "0,0,255,255";
-      const all = [true, true, true, true];
+      const all = ["red", "red", "blue", "red"];
       const expected = [
-        [[true, false, true, true], red, blue, red],
+        [["red", "", "blue", "red"], red, blue, red],
         [all, red, blue, red],
-        [all, red, blue, red],
+        [["lime", "red", "blue", "red"], red, blue, red],
         [all, blue, blue, blue],
         [all, blue, blue, blue],
-        [[false, true, true, false], blue, blue, "255,0,255,255"],
+        [["", "blue", "blue", ""], blue, blue, "255,0,255,255"],
         [...Array(4).fill(510000), 1, 1, 1, 1, ...Array(4).fill(510000)],
       ];
       assert(
