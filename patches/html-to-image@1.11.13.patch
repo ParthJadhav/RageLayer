@@ -18,19 +18,19 @@ diff --git a/es/embed-images.js b/es/embed-images.js
          (await embedProp('-webkit-mask-image', clonedNode, options));
  }
 +// A URL alone cannot identify the displayed image after a same-page account switch.
-+// One weak token per loaded <img>. A new load invalidates it even for the same URL.
++// Run before ordinary host load handlers which can stop event propagation.
 +const loads = new WeakMap();
 +function forgetLoad() {
++    this.removeEventListener('load', forgetLoad, true);
 +    loads.delete(this);
 +}
 +function imageLoad(source, url) {
 +    if (!source?.complete || !source.naturalWidth || source.currentSrc !== url) return;
-+    let token = loads.get(source);
-+    if (!token) {
-+        token = {};
-+        loads.set(source, token);
-+        source.addEventListener('load', forgetLoad, { once: true });
-+    }
++    const previous = loads.get(source);
++    if (previous) return previous;
++    const token = {};
++    loads.set(source, token);
++    source.addEventListener('load', forgetLoad, true);
 +    return token;
 +}
  async function embedImageNode(clonedNode, options) {
@@ -48,8 +48,8 @@ diff --git a/es/embed-images.js b/es/embed-images.js
 +    if (token && (reuse || options.reusableURLs.has(url))) {
 +        options.reusableImages.set(token, { url, dataURL });
 +    } else if (token && loads.get(source) === token) {
-+        source.removeEventListener('load', forgetLoad);
-+        loads.delete(source);
++        // Do not keep listeners for images with no reusable response.
++        forgetLoad.call(source);
 +    }
      await new Promise((resolve, reject) => {
          clonedNode.onload = resolve;
