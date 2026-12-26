@@ -1112,12 +1112,20 @@ const checks = [
             const inserted = await capture();
             delete sibling.cloneNode;
             const styled = await capture();
-            // Exceed the table's limit within one node. Already deferred
-            // values and the remaining values must all survive the fallback.
-            root.innerHTML = '<div>Large values</div>';
+            // Two siblings share their values. Clearing a property on the
+            // third must leave both earlier siblings and the fallback intact.
+            root.lastElementChild.remove();
+            doc.head.querySelector('style').textContent += '.reset{--ink:initial}.small{--a:1;--b:1;--c:1;--d:1}';
+            root.className = 'reset';
+            root.firstElementChild.className = 'local';
+            root.lastElementChild.removeAttribute('style');
+            const reset = await capture();
+            // Exceed the limit partway through replacing the previous sibling's
+            // values. Only the prefix read so far belongs to the large node.
+            root.innerHTML = '<div class="small"></div><div>Large values</div>';
             for (const name of names) doc.documentElement.style.setProperty(name, 'x'.repeat(510000));
             await capture();
-            return [first, custom, changed, inserted, styled, lengths];
+            return [first, custom, changed, inserted, styled, reset, lengths];
           } finally {
             layer.dispose();
           }
@@ -1134,7 +1142,8 @@ const checks = [
         [all, red, blue, red],
         [all, blue, blue, blue],
         [all, blue, blue, blue],
-        Array(8).fill(510000),
+        [[false, true, true, false], blue, blue, "255,0,255,255"],
+        [...Array(4).fill(510000), 1, 1, 1, 1, ...Array(4).fill(510000)],
       ];
       assert(
         JSON.stringify(results) === JSON.stringify(expected),

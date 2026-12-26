@@ -39,7 +39,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
      }
      if (children.length === 0 ||
          isInstanceOfElement(nativeNode, HTMLVideoElement)) {
-@@ -90,22 +88,42 @@
+@@ -90,22 +88,45 @@
          targetStyle.transformOrigin = sourceStyle.transformOrigin;
      }
      else {
@@ -48,11 +48,12 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 +        const vars = options.vars;
 +        const props = getStyleProperties(options);
 +        // Index by the fixed property list. Reserve slots before recording values.
-+        let values = vars && !targetStyle.length && (vars.left -= props.length) > 0 && [];
++        let values = vars && !targetStyle.length && (vars.left -= props.length) > 0 && (vars.last || []);
 +        props.forEach((name, i) => {
              let value = sourceStyle.getPropertyValue(name);
              if (name === 'font-size' && value.endsWith('px')) {
-                 const reducedFont = Math.floor(parseFloat(value.substring(0, value.length - 2))) - 0.1;
+-                const reducedFont = Math.floor(parseFloat(value.substring(0, value.length - 2))) - 0.1;
++                const reducedFont = Math.floor(parseFloat(value)) - 0.1;
                  value = `${reducedFont}px`;
              }
 -            if (isInstanceOfElement(nativeNode, HTMLIFrameElement) &&
@@ -69,16 +70,19 @@ diff --git a/es/clone-node.js b/es/clone-node.js
              }
 -            targetStyle.setProperty(name, value, sourceStyle.getPropertyPriority(name));
 +            const priority = sourceStyle.getPropertyPriority(name);
-+            if (values && name.startsWith('--') && value && !priority) {
-+                // Reuse equal strings across consecutive elements. Charge new
-+                // strings by length, plus a fixed cost even for tiny values.
-+                const old = vars.last?.[i];
-+                if (value === old || (vars.left -= value.length + 8) > 0) {
-+                    values[i] = value === old ? old : value;
-+                    return;
++            if (values && name.startsWith('--')) {
++                // Consecutive nodes often inherit the entire set. Copy only at
++                // the first difference, leaving previous nodes' values intact.
++                if (!priority) {
++                    if (value === values[i]) return;
++                    if ((vars.left -= value.length + 8) > 0) {
++                        if (values === vars.last) values = values.slice();
++                        values[i] = value;
++                        return;
++                    }
 +                }
-+                // Preserve declaration order if the budget runs out mid-node.
-+                values.forEach((value, i) => targetStyle.setProperty(props[i], value));
++                // Only the prefix belongs to this node at the point of fallback.
++                values.slice(0, i).forEach((value, i) => targetStyle.setProperty(props[i], value));
 +                values = null;
 +            }
 +            targetStyle.setProperty(name, value, priority);
@@ -87,7 +91,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
      }
  }
  function cloneInputValue(nativeNode, clonedNode) {
-@@ -147,8 +165,9 @@
+@@ -147,8 +168,9 @@
              const exist = clone.querySelector(id);
              const definition = document.querySelector(id);
              if (!exist && definition && !processedDefs[id]) {
@@ -98,7 +102,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
              }
          }
      }
-@@ -175,9 +194,35 @@
+@@ -175,9 +197,36 @@
      if (!isRoot && options.filter && !options.filter(node)) {
          return null;
      }
@@ -122,20 +126,21 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 +            return decorate(node, copy, options);
 +        })
 +        .then((copy) => ensureSVGSymbols(copy, options));
-+    const vars = isRoot && options.vars?.nodes;
-+    if (vars?.size) {
++    const vars = options.vars;
++    if (isRoot && vars?.nodes.size) {
 +        // The SVG has its own document. Only styles copied into it can
 +        // register non-inheriting properties or select on style attributes.
 +        const plain = !clone.querySelector('style,link');
 +        const props = getStyleProperties(options);
-+        for (const [el, values] of vars) {
++        for (const [el, values] of vars.nodes) {
 +            // Compare the actual clone parents, including flattened slots.
-+            const parent = plain ? vars.get(el.parentElement) : null;
++            const parent = plain ? vars.nodes.get(el.parentElement) : null;
++            if (values === parent) continue;
 +            values.forEach((value, i) => {
 +                if (value !== parent?.[i]) el.style.setProperty(props[i], value);
 +            });
 +        }
-+        options.vars.nodes = options.vars.last = null;
++        vars.nodes = vars.last = null;
 +    }
 +    return clone;
  }
