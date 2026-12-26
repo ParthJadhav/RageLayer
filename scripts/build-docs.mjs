@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "tsdown";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -18,11 +19,7 @@ function run(command, args) {
  */
 function checkScreenshots() {
   const shotsDir = resolve(root, "docs/screenshots");
-  const available = new Set(
-    readdirSync(shotsDir)
-      .filter((file) => file.endsWith(".png"))
-      .map((file) => file.slice(0, -4)),
-  );
+  const available = new Set(readdirSync(shotsDir).filter((file) => /\.(png|webp)$/.test(file)));
   const referenced = new Map();
   const pages = [
     "README.md",
@@ -33,14 +30,16 @@ function checkScreenshots() {
   for (const page of pages) {
     const path = resolve(root, page);
     if (!existsSync(path)) continue;
-    for (const match of readFileSync(path, "utf8").matchAll(/screenshots\/([\w-]+)\.png/g)) {
+    for (const match of readFileSync(path, "utf8").matchAll(
+      /screenshots\/([\w-]+\.(?:png|webp))/g,
+    )) {
       referenced.set(match[1], page);
     }
   }
 
   const missing = [...referenced].filter(([name]) => !available.has(name));
   if (missing.length > 0) {
-    const detail = missing.map(([name, page]) => `${name}.png (${page})`).join(", ");
+    const detail = missing.map(([name, page]) => `${name} (${page})`).join(", ");
     throw new Error(`documentation references screenshots that do not exist: ${detail}`);
   }
   const unused = [...available].filter((name) => !referenced.has(name));
@@ -50,9 +49,40 @@ function checkScreenshots() {
   console.log(`Screenshots: ${referenced.size} referenced, all present.`);
 }
 
+/**
+ * The live demo loads the package directly in the browser. tsdown keeps shared
+ * helpers in the entry so startup takes one request and capture loads on demand.
+ */
+async function bundleDemoPackage() {
+  await build({
+    cwd: root,
+    config: false,
+    entry: [packageEntry],
+    outDir: publicDist,
+    platform: "browser",
+    target: "es2020",
+    minify: true,
+    dts: false,
+  });
+
+  const [expected, bundled] = await Promise.all(
+    [packageEntry, resolve(publicDist, "index.js")].map(async (path) =>
+      Object.keys(await import(pathToFileURL(path).href)),
+    ),
+  );
+  const missing = expected.filter((name) => !bundled.includes(name));
+  const extra = bundled.filter((name) => !expected.includes(name));
+  if (missing.length > 0 || extra.length > 0) {
+    throw new Error(
+      `demo bundle exports differ from dist/index.js: missing [${missing.join(", ")}], extra [${extra.join(", ")}]`,
+    );
+  }
+}
+
 checkScreenshots();
 run("bun", ["run", "build"]);
 
+const packageEntry = resolve(root, "dist/index.js");
 const publicDir = resolve(root, "docs/public");
 const publicDemo = resolve(publicDir, "demo");
 const publicDist = resolve(publicDir, "dist");
@@ -62,8 +92,8 @@ rmSync(publicDist, { recursive: true, force: true });
 rmSync(publicScreenshots, { recursive: true, force: true });
 mkdirSync(publicDemo, { recursive: true });
 cpSync(resolve(root, "demo/index.html"), resolve(publicDemo, "index.html"));
-cpSync(resolve(root, "dist"), publicDist, { recursive: true });
 cpSync(resolve(root, "docs/screenshots"), publicScreenshots, { recursive: true });
+await bundleDemoPackage();
 
 try {
   run("bunx", ["vitepress", "build", "docs"]);

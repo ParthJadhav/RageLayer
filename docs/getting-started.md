@@ -5,7 +5,7 @@ destructible canvas, hides the real DOM (layout and scroll survive), and lets vi
 shoot, burn, soak, saw, paint, corrode, bomb — and then sweep it all up. Zero assets, zero
 runtime dependencies, framework-agnostic core with drop-in React and Vue components.
 
-![The demo page mid-destruction](./screenshots/aftermath.png)
+![The demo page mid-destruction](./screenshots/aftermath.webp)
 
 ## Install
 
@@ -57,7 +57,7 @@ document.querySelector("#destroy")?.addEventListener("click", () => rageLayer.to
 ```
 
 The controller registers all 15 tools and handles repeated open/close cycles. Build whatever UI
-you like on top—the [live demo](./demo/) is a complete example with a hand-rolled toolbar.
+you like on top—the [live demo](https://parthjadhav.github.io/RageLayer/demo/) is a complete example with a hand-rolled toolbar.
 
 ## The toolset
 

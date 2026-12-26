@@ -5,13 +5,11 @@ hero:
   name: RageLayer
   text: Introducing RageLayer.
   tagline: Demolish any web page with real page capture, rigid-body debris, procedural tools, and drop-in React, Vue, and Svelte integrations.
-  image:
-    src: /screenshots/aftermath.png
-    alt: A web page smashed, burned, frozen, and painted by RageLayer
   actions:
     - theme: brand
       text: Try the live demo
       link: /demo/
+      target: _self
     - theme: alt
       text: Get started
       link: /getting-started
