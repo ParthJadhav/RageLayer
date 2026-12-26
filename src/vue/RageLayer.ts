@@ -30,6 +30,8 @@ import { acquireToolbarStyles, BAR_CLASS, releaseToolbarStyles } from "./styles"
 
 export const RageLayer = defineComponent({
   name: "RageLayer",
+  // The Teleport has no root element to receive host attributes.
+  inheritAttrs: false,
   props: {
     tools: { type: Array as PropType<readonly Tool[]>, default: undefined },
     engineOptions: { type: Object as PropType<RageLayerEngineOptions>, default: undefined },
@@ -39,7 +41,8 @@ export const RageLayer = defineComponent({
   emits: ["close", "ready"],
   setup(props, { emit }) {
     const model = shallowRef<ToolbarModel | null>(null);
-    const state = ref<ToolbarState | null>(null);
+    // The model replaces the entire snapshot on each change.
+    const state = shallowRef<ToolbarState | null>(null);
     // SSR guard: nothing renders until the component is mounted in a browser,
     // so importing and rendering this on a server is safe.
     const mounted = ref(false);
@@ -134,10 +137,9 @@ export const RageLayer = defineComponent({
             : [button.toolIcon ?? ""],
       );
 
-    return () => {
-      const current = state.value;
-      if (!mounted.value || !current) return null;
-
+    // A host can pass fresh inline options on every render. Give Vue a stable
+    // child whose only prop changes when the toolbar actually needs an update.
+    const Toolbar = ({ current }: { current: ToolbarState }) => {
       const children: VNode[] = [];
       let previousKind: ToolbarButton["kind"] | null = null;
       current.buttons.forEach((button, index) => {
@@ -180,6 +182,11 @@ export const RageLayer = defineComponent({
           ),
         ]),
       ]);
+    };
+
+    return () => {
+      const current = state.value;
+      return mounted.value && current ? h(Toolbar, { current }) : null;
     };
   },
 });

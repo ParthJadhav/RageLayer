@@ -19,6 +19,10 @@ Use the Node version in `.nvmrc` (22): tsdown, which produces `dist/`, requires 
 That is a contributor requirement only — the published package supports Node 20+, which is what
 `engines` in `package.json` declares and what CI verifies on 20, 22, and 24.
 
+Use Bun for the install step. It applies the patch in `patches/` to the ESM build of `html-to-image` that
+tsdown bundles. When upgrading that dependency, review the patch and run `bun run test:browser`
+to check snapshot images, inline frame sizes and repeated SVG symbols.
+
 Toolchain: [Bun](https://bun.sh) (runtime + tests), [tsdown](https://tsdown.dev) (Rolldown
 build), [Biome](https://biomejs.dev) (lint + format), publint + arethetypeswrong (package
 correctness), [VitePress](https://vitepress.dev) (documentation), and

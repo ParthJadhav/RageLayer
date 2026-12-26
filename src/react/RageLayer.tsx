@@ -7,7 +7,7 @@ import type { RageLayerEngine } from "../engine";
 import type { RageLayerStrings } from "../strings";
 import type { ToolbarButton as ButtonState, ToolbarModel, ToolbarState } from "../toolbar";
 import { openToolbarSession, rovingFocusTarget } from "../toolbar-session";
-import type { RageLayerEngineOptions, Tool, ToolStyle } from "../types";
+import type { CaptureStatus, RageLayerEngineOptions, Tool, ToolStyle } from "../types";
 import {
   acquireStyles,
   barStyle,
@@ -81,6 +81,12 @@ function ToolbarButton({
   );
 }
 
+interface ToolbarView {
+  state: ToolbarState;
+  captureStatus: CaptureStatus;
+  model: ToolbarModel;
+}
+
 /**
  * Drop-in RageLayer: mounts the engine and renders `ToolbarModel` through
  * React. Vue, the custom element, and this component therefore expose the
@@ -95,10 +101,8 @@ export function RageLayer({
   toolStyle = "3d",
   debugGlobal = false,
 }: RageLayerProps) {
-  const engineRef = useRef<RageLayerEngine | null>(null);
-  const modelRef = useRef<ToolbarModel | null>(null);
   const toolbarRef = useRef<HTMLDivElement | null>(null);
-  const [state, setState] = useState<ToolbarState | null>(null);
+  const [view, setView] = useState<ToolbarView | null>(null);
   const [reducedMotion] = useState(() => {
     if (engineOptions?.reducedMotion === true) return true;
     if (engineOptions?.reducedMotion === false) return false;
@@ -118,11 +122,11 @@ export function RageLayer({
       onClose,
     });
     const { engine, model } = session;
-    engineRef.current = engine;
-    modelRef.current = model;
     acquireStyles();
 
-    const unsubscribe = model.subscribe(setState);
+    const unsubscribe = model.subscribe((state) => {
+      setView({ state, captureStatus: engine.captureStatus, model });
+    });
 
     const debugWindow = window as unknown as { __rageLayer?: RageLayerEngine };
     if (debugGlobal) debugWindow.__rageLayer = engine;
@@ -132,21 +136,30 @@ export function RageLayer({
       session.close();
       if (debugWindow.__rageLayer === engine) delete debugWindow.__rageLayer;
       releaseStyles();
-      modelRef.current = null;
-      engineRef.current = null;
     };
     // Engine options intentionally apply at mount. Change the component key to
     // replace a running destruction session with a different configuration.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const ready = state !== null;
+  const ready = view !== null;
   useEffect(() => {
     if (ready) toolbarRef.current?.querySelector<HTMLButtonElement>("button.rl-tool")?.focus();
   }, [ready]);
 
-  if (!state) return null;
+  // Only model notifications change the toolbar during a session. Reuse the
+  // portal when the host renders again with fresh inline options.
+  return useMemo(
+    () => view && renderToolbar(view, reducedMotion, toolbarRef),
+    [view, reducedMotion],
+  );
+}
 
+function renderToolbar(
+  { state, captureStatus, model }: ToolbarView,
+  reducedMotion: boolean,
+  toolbarRef: React.RefObject<HTMLDivElement | null>,
+) {
   const buttons = () =>
     Array.from(toolbarRef.current?.querySelectorAll<HTMLButtonElement>("button.rl-tool") ?? []);
 
@@ -158,7 +171,7 @@ export function RageLayer({
     // Arrows inside the toolbar navigate the toolbar; they must not reach
     // the document-level shortcut handler.
     event.stopPropagation();
-    modelRef.current?.setFocusIndex(next);
+    model.setFocusIndex(next);
     buttons()[next]?.focus();
   };
 
@@ -175,7 +188,7 @@ export function RageLayer({
         <div
           style={chipStyle}
           data-ragelayer-ignore=""
-          {...(chip ? { "data-ragelayer-capture-status": engineRef.current?.captureStatus } : {})}
+          {...(chip ? { "data-ragelayer-capture-status": captureStatus } : {})}
           role="status"
           aria-live="polite"
           title={chip?.title}
@@ -211,7 +224,7 @@ export function RageLayer({
                 tabIndex={index === state.focusIndex ? 0 : -1}
                 active={button.kind === "tool" && button.id === state.activeToolId}
                 onSelect={button.run}
-                onPreview={() => modelRef.current?.setFocusIndex(index)}
+                onPreview={() => model.setFocusIndex(index)}
               >
                 {button.icon ? (
                   // eslint-disable-next-line @next/next/no-img-element

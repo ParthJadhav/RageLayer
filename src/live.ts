@@ -26,7 +26,16 @@
  *   sits at `opacity: 0.005` behind every other layer instead.
  */
 
-import { type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
+import { defaultCaptureFilter, type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
+
+// The capture controller owns the transition to a hidden page.
+export const hideLiveRoot = Symbol();
+export const firstRepaint = Symbol();
+
+// Native HTML elements that can host a shadow root. Custom elements always
+// take the full capture path, including those not yet upgraded.
+const SHADOW_HOST =
+  /^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/;
 
 /** Shape of the experimental 2D-context method we depend on. */
 type DrawElementImageCtx = CanvasRenderingContext2D & {
@@ -40,7 +49,6 @@ type DrawElementImageCtx = CanvasRenderingContext2D & {
  * but detected separately — a build could have one without the other.
  */
 type PaintableCanvas = HTMLCanvasElement & {
-  onpaint: (() => void) | null;
   requestPaint(): void;
 };
 
@@ -153,6 +161,32 @@ function freezeAnimations(root: HTMLElement, clone: HTMLElement) {
   }
 }
 
+/** Keep subtree order within each target so clocks still pair by index. */
+function animationsByTarget(root: Element, side: "source" | "clone") {
+  const groups = new Map<Element, Animation[]>();
+  try {
+    for (const animation of root.getAnimations({ subtree: true })) {
+      const effect = animation.effect;
+      if (!(effect instanceof KeyframeEffect) || !(effect.target instanceof Element)) {
+        if (side === "clone") return null;
+        continue;
+      }
+      // Only the source used a subtree query before. Match twin.getAnimations()
+      // on the clone, falling back if we can't distinguish pseudo-elements.
+      if (side === "clone") {
+        if (effect.pseudoElement === undefined) return null;
+        if (effect.pseudoElement) continue;
+      }
+      const list = groups.get(effect.target);
+      if (list) list.push(animation);
+      else groups.set(effect.target, [animation]);
+    }
+  } catch {
+    return null;
+  }
+  return groups;
+}
+
 /**
  * Phase-lock the clone's animations to the live page's, instead of pinning them
  * to a still.
@@ -166,24 +200,11 @@ function freezeAnimations(root: HTMLElement, clone: HTMLElement) {
  * enough to put the two clocks together.
  */
 function syncAnimationClocks(root: HTMLElement, clone: HTMLElement) {
-  let animations: Animation[];
-  try {
-    animations = root.getAnimations({ subtree: true });
-  } catch {
-    return;
-  }
-  // Group by target first: `getAnimations` returns a flat list, and matching by
-  // index is only meaningful within one element's own list.
-  const byTarget = new Map<Element, Animation[]>();
-  for (const animation of animations) {
-    const effect = animation.effect;
-    if (!(effect instanceof KeyframeEffect)) continue;
-    const target = effect.target;
-    if (!(target instanceof Element)) continue;
-    const list = byTarget.get(target);
-    if (list) list.push(animation);
-    else byTarget.set(target, [animation]);
-  }
+  const byTarget = animationsByTarget(root, "source");
+  if (!byTarget?.size) return;
+  // Read before writing clocks. Each getAnimations() after a write can force
+  // another style recalculation and scan of every animation on the page.
+  const byTwin = animationsByTarget(clone, "clone");
 
   for (const [target, list] of byTarget) {
     const path = target === root ? [] : pathTo(root, target);
@@ -192,7 +213,7 @@ function syncAnimationClocks(root: HTMLElement, clone: HTMLElement) {
     if (!(twin instanceof Element)) continue;
     let twins: Animation[];
     try {
-      twins = twin.getAnimations();
+      twins = byTwin ? (byTwin.get(twin) ?? []) : twin.getAnimations();
     } catch {
       continue;
     }
@@ -262,14 +283,10 @@ export class LiveContentSource {
   private ctx: DrawElementImageCtx | null = null;
   private mounted: HTMLElement | null = null;
   private disposed = false;
-  /**
-   * Everything a repaint needs to reproduce the last capture's geometry. Set by
-   * `capture`, read by the `onpaint` handler — which Chrome may call at any
-   * time, including on frames we did not ask for.
-   */
+  /** Geometry for the next refresh of the mounted mirror. */
   private last: { dx: number; dy: number; backdrop?: PageBackdrop } | null = null;
-  /** True once `onpaint` is wired up on the host canvas. */
-  private painting = false;
+  /** A successful draw on a browser that can keep the clone's paint record current. */
+  private reusable = false;
   /**
    * Watches the real page for changes the mounted clone cannot show. A repaint
    * only redraws the clone, so without this a counter ticking in page DOM — or
@@ -280,6 +297,7 @@ export class LiveContentSource {
   private stale = false;
   /** What the observer is currently judging mutations against. */
   private watched: { root: HTMLElement; filter: (node: HTMLElement) => boolean } | null = null;
+  private cancelFirstPaint: (() => void) | null = null;
 
   /**
    * Can this source redraw without re-cloning the page?
@@ -294,7 +312,7 @@ export class LiveContentSource {
    * change, this reports false and the next refresh re-clones.
    */
   get canRepaint(): boolean {
-    return this.painting && !this.stale && this.mounted !== null && this.last !== null;
+    return this.reusable && !this.stale && this.mounted !== null && this.last !== null;
   }
 
   /**
@@ -335,7 +353,8 @@ export class LiveContentSource {
     // syncs their clocks (below, once the cascade has built them); a mirror
     // that is redrawn by re-cloning has to be pinned to the current frame
     // instead, or every refresh restarts every animation from zero.
-    if (!supportsPaintEvents()) freezeAnimations(root, clone);
+    const reusable = supportsPaintEvents();
+    if (!reusable) freezeAnimations(root, clone);
     prune(clone, options.filter);
 
     // The engine hides the real root with `visibility: hidden` in content mode,
@@ -365,7 +384,7 @@ export class LiveContentSource {
     // The cascade has now built the clone's own animations, so their clocks can
     // be put in step with the page's. Only meaningful on the repaint path — the
     // re-clone path froze them above instead.
-    if (supportsPaintEvents()) syncAnimationClocks(root, clone);
+    if (reusable) syncAnimationClocks(root, clone);
 
     // Everything below is in *device* pixels, under an identity transform.
     this.last = {
@@ -376,11 +395,13 @@ export class LiveContentSource {
     // A missing paint record must not look like a successful blank capture.
     // Allow one extra rendering update before the controller uses snapshot.
     if (!this.paint()) {
-      if (supportsPaintEvents()) (host as PaintableCanvas).requestPaint();
+      if (reusable) (host as PaintableCanvas).requestPaint();
       await nextFrame();
       if (this.disposed || !this.paint()) throw new Error("Could not draw live capture");
     }
-    this.listenForPaints();
+    // An animated clone can fire onpaint every frame. Only a refresh copies
+    // the host into the visible layer, so leave those events unhandled.
+    this.reusable = reusable;
 
     // Hand back a detached copy: the host canvas is reused by the next refresh,
     // and the caller keeps this one as its pristine base.
@@ -400,12 +421,10 @@ export class LiveContentSource {
    * for the caller to fall back to `capture`.
    */
   repaint(): HTMLCanvasElement | null {
+    this.checkPendingMutations();
     if (!this.canRepaint || this.disposed) return null;
     const host = this.host!;
-    // Ask Chrome for an `onpaint` on the next rendering update, so a mirror
-    // whose own layout has moved on gets a fresh paint record before the draw.
-    // The immediate draw below is what actually produces this frame's pixels;
-    // the requested paint keeps the *next* one current.
+    // Draw the latest paint record now and request a fresh one for next time.
     (host as PaintableCanvas).requestPaint();
     return this.paint() ? host : null;
   }
@@ -451,23 +470,9 @@ export class LiveContentSource {
       // The paint record can go stale (a reflow, a subtree Chrome stopped
       // painting). Losing one frame is fine — the caller keeps the last good
       // pixels — but a mirror that cannot be drawn must stop claiming it can.
-      this.painting = false;
+      this.reusable = false;
       return false;
     }
-  }
-
-  /**
-   * Let Chrome drive redraws: it fires `onpaint` whenever the canvas's element
-   * content needs repainting, which is how canvasui.dev's components stay live
-   * without polling. Registered once; the handler reads `this.last`, so it stays
-   * correct across re-captures.
-   */
-  private listenForPaints() {
-    if (this.painting || !this.host || !supportsPaintEvents()) return;
-    (this.host as PaintableCanvas).onpaint = () => {
-      this.paint();
-    };
-    this.painting = true;
   }
 
   /**
@@ -480,17 +485,7 @@ export class LiveContentSource {
   private watchForMutations(root: HTMLElement, filter: (node: HTMLElement) => boolean) {
     if (typeof MutationObserver === "undefined") return;
     this.watched = { root, filter };
-    this.observer ??= new MutationObserver((records) => {
-      const watched = this.watched;
-      if (this.stale || !watched) return;
-      for (const record of records) {
-        if (mutationTouchesCapture(watched.root, watched.filter, record)) {
-          this.stale = true;
-          this.observer?.disconnect();
-          return;
-        }
-      }
-    });
+    this.observer ??= new MutationObserver((records) => this.checkMutations(records));
     this.observer.disconnect();
     this.stale = false;
     this.observer.observe(root, {
@@ -499,6 +494,132 @@ export class LiveContentSource {
       attributes: true,
       characterData: true,
     });
+  }
+
+  private checkPendingMutations() {
+    // A manual refresh may run before the observer's microtask.
+    if (
+      this.watched?.filter === defaultCaptureFilter &&
+      this.watched.root === document.body &&
+      this.observer?.takeRecords
+    ) {
+      this.checkMutations(this.observer.takeRecords());
+    }
+  }
+
+  private checkMutations(records: MutationRecord[]) {
+    const watched = this.watched;
+    if (this.stale || !watched) return;
+    if (
+      records.some(
+        (record) =>
+          // Adding the exclusion marker can hide the change from the filter itself.
+          (watched.filter === defaultCaptureFilter &&
+            record.attributeName === RAGELAYER_IGNORE_ATTR) ||
+          mutationTouchesCapture(watched.root, watched.filter, record),
+      )
+    ) {
+      this.stale = true;
+      this.observer?.disconnect();
+    }
+  }
+
+  [hideLiveRoot](root: HTMLElement) {
+    const observer = this.observer;
+    if (
+      !observer?.takeRecords ||
+      root !== document.body ||
+      this.watched?.root !== root ||
+      this.watched.filter !== defaultCaptureFilter ||
+      root.hasAttribute("style")
+    ) {
+      root.style.visibility = "hidden";
+      return;
+    }
+
+    // The mirror explicitly sets visibility to visible. Only discard our one
+    // write, never a queued page edit or a synchronous reaction to the write.
+    this.checkMutations(observer.takeRecords());
+    root.style.visibility = "hidden";
+    if (this.stale) return;
+    const records = observer.takeRecords();
+    if (
+      records.length !== 1 ||
+      records[0].type !== "attributes" ||
+      records[0].target !== root ||
+      records[0].attributeName !== "style" ||
+      root.style.cssText !== "visibility: hidden;"
+    ) {
+      this.stale = true;
+      observer.disconnect();
+    }
+  }
+
+  async [firstRepaint](): Promise<HTMLCanvasElement | null> {
+    this.checkPendingMutations();
+    const root = this.watched?.root;
+    if (!root || !this.canRepaint) return null;
+    const clone = this.mounted!;
+    // Inspect the pruned mirror: the real body also contains our own canvases.
+    // Form state and canvas pixels can change without a DOM mutation.
+    if (!customElements.getName || clone.querySelector("input,textarea,select,canvas")) return null;
+
+    // A CSSOM edit or a class change on <html> can precede refresh in the
+    // same task. Drawing immediately would read the previous paint record.
+    // Bound the wait by the same two layout frames as a fresh capture.
+    const host = this.host! as PaintableCanvas;
+    const painted = await new Promise<boolean>((resolve) => {
+      const finish = (ok: boolean) => {
+        cancelAnimationFrame(frame);
+        host.removeEventListener("paint", ready);
+        this.cancelFirstPaint = null;
+        resolve(ok);
+      };
+      const ready = () => finish(true);
+      this.cancelFirstPaint = () => finish(false);
+      host.addEventListener("paint", ready);
+      let frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(ready);
+      });
+      try {
+        host.requestPaint();
+      } catch {
+        finish(false);
+      }
+    });
+    if (!painted) return null;
+    this.checkPendingMutations();
+    // Seeking even a paused animation leaves no mutation. Let capture sync
+    // the clocks, and settle transitions, whenever either tree is animated.
+    if (
+      !this.canRepaint ||
+      root.getAnimations({ subtree: true }).length ||
+      clone.getAnimations({ subtree: true }).length
+    ) {
+      return null;
+    }
+    // Check the page after the wait. Attaching a shadow root to an existing
+    // element, or editing inside one, is invisible to the body observer.
+    const inert = document.createElement("template").content.ownerDocument;
+    const elements = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    do {
+      const el = elements.currentNode as Element;
+      // A customized built-in created with { is } need not have an is attribute.
+      if (
+        el.shadowRoot ||
+        el.localName.includes("-") ||
+        customElements.getName(Object.getPrototypeOf(el).constructor)
+      )
+        return null;
+      if (SHADOW_HOST.test(el.localName)) {
+        // A clonable closed root survives a shallow import and refuses an open
+        // root. The controller falls back on any exception. Use an inert document
+        // so copying shadow children cannot run custom element constructors.
+        inert.importNode(el, false).attachShadow({ mode: "open" });
+      }
+    } while (elements.nextNode());
+    // We already requested a fresh record. repaint() would request another.
+    return this.paint() ? host : null;
   }
 
   private ensureHost(width: number, height: number, dpr: number): HTMLCanvasElement {
@@ -545,8 +666,9 @@ export class LiveContentSource {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    // Removing the enclosing iframe can stop both paint and frame callbacks.
+    this.cancelFirstPaint?.();
     if (this.host) {
-      if (this.painting) (this.host as PaintableCanvas).onpaint = null;
       this.host.replaceChildren();
       this.host.width = 0;
       this.host.height = 0;
@@ -555,7 +677,7 @@ export class LiveContentSource {
     this.observer?.disconnect();
     this.observer = null;
     this.watched = null;
-    this.painting = false;
+    this.reusable = false;
     this.host = null;
     this.ctx = null;
     this.mounted = null;

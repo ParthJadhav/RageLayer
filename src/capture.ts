@@ -228,7 +228,9 @@ function stopSlide({ el, prev }: Pinned) {
  */
 export function pinFixedDescendants(root: HTMLElement): () => void {
   const pinned: Pinned[] = [];
-  for (const el of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
+  // A form control named querySelectorAll shadows the instance method.
+  const descendants = Element.prototype.querySelectorAll.call(root, "*") as NodeListOf<HTMLElement>;
+  for (const el of descendants) {
     const computed = getComputedStyle(el);
     const { position } = computed;
     const fixed = position === "fixed";
@@ -275,8 +277,8 @@ export function pinFixedDescendants(root: HTMLElement): () => void {
   // without an explicit size an `inset: 0` backdrop would shrink to fit. Sticky
   // goes to its natural place in the flow, which sizes it as before.
   for (const { el, fixed, needsZIndex } of pinned) {
-    const width = el.offsetWidth;
-    const height = el.offsetHeight;
+    const width = fixed ? el.offsetWidth : 0;
+    const height = fixed ? el.offsetHeight : 0;
     el.style.setProperty("position", fixed ? "absolute" : "relative", "important");
     el.style.setProperty("left", "0px", "important");
     el.style.setProperty("top", "0px", "important");

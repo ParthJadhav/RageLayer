@@ -193,6 +193,33 @@ export interface RageLayerElementConfig extends RageLayerEngineOptions {
   strings?: Partial<RageLayerStrings>;
 }
 
+// The model builds fresh button objects even when only the hint and tab stop
+// move. Compare what the bar renders. Clicks read the latest action separately.
+function sameBarContent(previous: ToolbarState, next: ToolbarState): boolean {
+  return (
+    previous.flash === next.flash &&
+    previous.status?.label === next.status?.label &&
+    previous.status?.title === next.status?.title &&
+    previous.status?.color === next.status?.color &&
+    previous.buttons.length === next.buttons.length &&
+    previous.buttons.every((button, index) => {
+      const other = next.buttons[index];
+      return (
+        button.kind === other.kind &&
+        button.id === other.id &&
+        button.label === other.label &&
+        button.title === other.title &&
+        button.icon === other.icon &&
+        button.iconPath === other.iconPath &&
+        button.toolIcon === other.toolIcon &&
+        button.pressed === other.pressed &&
+        button.disabled === other.disabled &&
+        button.color === other.color
+      );
+    })
+  );
+}
+
 /**
  * `class X extends HTMLElement` is evaluated the moment the module loads, so
  * on a server — a Next.js server component, a SvelteKit SSR bundle, a Node
@@ -216,6 +243,7 @@ export class RageLayerElement extends ElementBase {
   private bar!: HTMLDivElement;
   private guide!: HTMLDivElement;
   private buttons: HTMLButtonElement[] = [];
+  private rendered: ToolbarState | null = null;
   private restoringFocus = false;
   private config: RageLayerElementConfig = {};
 
@@ -243,12 +271,33 @@ export class RageLayerElement extends ElementBase {
     this.setup();
   }
 
+  connectedMoveCallback() {
+    // This hook lets moveBefore() move the toolbar or an ancestor without
+    // disconnecting the session and discarding the visitor's work.
+  }
+
   disconnectedCallback() {
     this.teardown();
   }
 
-  attributeChangedCallback() {
-    if (!this.isConnected) return;
+  attributeChangedCallback(
+    name?: string,
+    oldValue?: string | null,
+    newValue?: string | null,
+    namespace?: string | null,
+  ) {
+    // During upgrade, attributes can be reported before connectedCallback.
+    // The first setup reads them all together.
+    if (!this.isConnected || !this.session || namespace) return;
+    if (name === "initial-tool" && oldValue === newValue) return;
+    if (name === "sound") {
+      // Only presence matters. Rewriting the value must not undo a visitor's
+      // mute choice. Match the config spread in setup, even for undefined.
+      if (oldValue !== null && newValue !== null) return;
+      if (Object.prototype.propertyIsEnumerable.call(this.config, "soundEnabled")) return;
+      this.session.model.setSound(newValue !== null);
+      return;
+    }
     this.teardown();
     this.setup();
   }
@@ -293,6 +342,7 @@ export class RageLayerElement extends ElementBase {
     this.unsubscribe = null;
     this.bar?.removeEventListener("keydown", this.onBarKeyDown);
     this.buttons = [];
+    this.rendered = null;
     this.session?.close();
     this.session = null;
   }
@@ -314,7 +364,18 @@ export class RageLayerElement extends ElementBase {
   };
 
   private render(state: ToolbarState) {
+    const previous = this.rendered;
+    this.rendered = state;
     this.guide.textContent = state.hint ?? "";
+
+    if (previous && sameBarContent(previous, state)) {
+      // Hover previews a control without moving keyboard focus.
+      if (previous.focusIndex !== state.focusIndex) {
+        this.buttons[previous.focusIndex].tabIndex = -1;
+        this.buttons[state.focusIndex].tabIndex = 0;
+      }
+      return;
+    }
 
     const focusedIndex = this.buttons.indexOf(this.shadowRoot?.activeElement as HTMLButtonElement);
     const nodes: Node[] = [];
@@ -388,8 +449,9 @@ export class RageLayerElement extends ElementBase {
     element.addEventListener("click", () => {
       // `aria-disabled` keeps the control focusable and discoverable, so the
       // press has to be refused here rather than by the `disabled` attribute.
-      if (button.disabled) return;
-      button.run();
+      const current = this.rendered?.buttons[index];
+      if (this.buttons[index] !== element || !current || current.disabled) return;
+      current.run();
     });
     element.addEventListener("focus", () => {
       if (!this.restoringFocus) this.model?.setFocusIndex(index);

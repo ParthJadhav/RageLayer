@@ -23,17 +23,32 @@
  * layer behaves exactly as it did before the renderer existed.
  */
 
-import { type PageBackdrop, pickPixelRatio, pinFixedDescendants } from "./capture";
+import {
+  defaultCaptureFilter,
+  type PageBackdrop,
+  pickPixelRatio,
+  pinFixedDescendants,
+  RAGELAYER_IGNORE_ATTR,
+} from "./capture";
 import { teeContexts } from "./ctx-proxy";
+import { carveIsland } from "./cutout";
 import { rand, TAU } from "./math";
 import { type OpacityBounds, OpacityMap } from "./opacity-map";
 import type { PerfCounterSink } from "./perf-counters";
+import { filterSnapshotJson } from "./snapshot-json";
 import { blit, sprites } from "./sprites";
 import { type SurfaceParams, SurfaceRenderer } from "./surface";
 import { findDetachedPolygons, polygonMaterialArea, type TopologyBounds } from "./topology";
 import type { ContentPatch, CutOptions } from "./types";
 
 export type { ContentPatch };
+
+/** Drop the backing store as soon as the layer no longer needs the pixels. */
+function releaseCanvas(canvas: HTMLCanvasElement | null | undefined) {
+  if (!canvas) return;
+  canvas.width = 0;
+  canvas.height = 0;
+}
 
 export interface ContentCheckpoint {
   surface: HTMLCanvasElement;
@@ -55,6 +70,10 @@ const LAYER_PAD = 64;
 /** Pending tee ops beyond this force a flush, bounding the log's memory. */
 const DECAL_LOG_CAP = 4096;
 
+// A caller can retain a drawing context across gestures, clears and recaptures.
+// Once the surface escapes, keep the pointer safety net for this layer's lifetime.
+export const exposedSurfaces = new WeakSet<ContentLayer>();
+
 /** One recorded call or property write against the tee's decals side. */
 interface DecalOp {
   set: boolean;
@@ -63,7 +82,75 @@ interface DecalOp {
   value: unknown;
 }
 
+const LOCAL_FRAGMENT = /^#[a-z_][\w-]*$/i;
+
+// Embedded CSS can observe the extra sibling (e.g. use:last-child). Frames,
+// flattened shadow trees and references outside the root can import more CSS.
+function canShareSymbols(root: HTMLElement) {
+  if (root.shadowRoot || Element.prototype.querySelector.call(root, "style, link, iframe"))
+    return false;
+  for (const el of Element.prototype.querySelectorAll.call(root, "*")) {
+    if (el.shadowRoot) return false;
+    if (el.localName !== "use") continue;
+    const id = el.getAttribute("xlink:href");
+    if (id && (!LOCAL_FRAGMENT.test(id) || !root.contains(document.querySelector(id))))
+      return false;
+  }
+  return true;
+}
+
+// html-to-image appends a hidden definition to each icon. Local fragments in
+// the serialized document all resolve to the first one, even for wrapped icons.
+function snapshotCloneOptions(root: HTMLElement) {
+  const seen = new Set<Element>();
+  let plainTree: boolean | undefined;
+  return {
+    // Share 2M units across array slots, new strings and per-node metadata.
+    // Once exhausted, continue with explicit declarations.
+    vars: {
+      nodes: new Map<Element, string[]>(),
+      left: 2e6,
+    },
+    skipRepeatedSymbol(use: Element, symbol: Element, id: string) {
+      const icon = use.parentElement;
+      if (
+        !(use instanceof SVGUseElement) ||
+        use.ownerDocument !== symbol.ownerDocument ||
+        !(icon instanceof SVGSVGElement) ||
+        icon.ownerSVGElement ||
+        icon.childElementCount !== 1 ||
+        use.childElementCount ||
+        use.hasAttribute("href") ||
+        use.hasAttribute(RAGELAYER_IGNORE_ATTR) ||
+        !(symbol instanceof SVGSymbolElement) ||
+        !(symbol.parentElement instanceof SVGSVGElement) ||
+        symbol.parentElement.ownerSVGElement ||
+        !LOCAL_FRAGMENT.test(id) ||
+        id !== `#${symbol.id}` ||
+        !root.contains(symbol)
+      )
+        return false;
+      if (!seen.has(symbol)) {
+        seen.add(symbol);
+        return false;
+      }
+
+      // Scan the tree only on the first repeat.
+      plainTree ??= canShareSymbols(root);
+      if (!plainTree || document.querySelectorAll(id).length !== 1) return false;
+      for (let el: Element | null = symbol; el && el !== root; el = el.parentElement) {
+        if (!defaultCaptureFilter(el)) return false;
+      }
+      return !symbol.querySelector(
+        `[id], [${RAGELAYER_IGNORE_ATTR}], :not(g, path, rect, circle, ellipse, line, polyline, polygon)`,
+      );
+    },
+  };
+}
+
 export interface CaptureOptions {
+  /** @internal Original filter before the controller adds snapshot-only pruning. */
+  hostFilter?: (node: Node) => boolean;
   /**
    * Where the rasterized root's border box sits inside the layer, in CSS px.
    * Defaults to the whole layer. Supplying the root's real document offset is
@@ -77,6 +164,17 @@ export interface CaptureOptions {
   rootSize?: { width: string; height: string };
   /** The backdrop the browser paints behind the root (see `resolvePageBackdrop`). */
   backdrop?: PageBackdrop;
+  /** Optional pure filter for font discovery. By default the rasterizer discovers fonts on its clone. */
+  fontFilter?: (node: Node) => boolean;
+}
+
+/**
+ * Whether a computed background colour certainly has full alpha. Browsers
+ * serialize opaque sRGB as `rgb(r, g, b)`; any other notation may carry alpha,
+ * so it answers no and the capture's own pixels decide.
+ */
+function isOpaqueColor(color: string | undefined): boolean {
+  return color !== undefined && /^rgb\(\d+, \d+, \d+\)$/.test(color);
 }
 
 export class ContentLayer {
@@ -147,13 +245,18 @@ export class ContentLayer {
   /** Damage accumulated since the mask cache last consumed it (device px). */
   private readonly maskDamage = { x0: 0, y0: 0, x1: 0, y1: 0 };
   private hasMaskDamage = false;
+  /** Each pending snapshot owns its image fetches, including CSS backgrounds. */
+  private readonly snapshots = new Set<AbortController>();
   /** Whether this layer keeps a refreshable base (see `wounds`). */
   live = false;
   dpr = 1;
   width = 0;
   height = 0;
   ready = false;
+  // Overlapping captures can all finish until the layer itself is disposed.
+  private readonly fontRequests = new AbortController();
   private disposed = false;
+  private unpin: (() => void) | null = null;
 
   constructor() {
     this.surface = document.createElement("canvas");
@@ -183,7 +286,10 @@ export class ContentLayer {
 
   /** The canvas to mount: the shaded output, or the raw surface as a fallback. */
   get canvas(): HTMLCanvasElement {
-    return this.renderer.available ? this.renderer.canvas : this.surface;
+    if (this.renderer.available) return this.renderer.canvas;
+    // A context obtained from the mounted fallback still works after GL recovers.
+    exposedSurfaces.add(this);
+    return this.surface;
   }
 
   /**
@@ -194,6 +300,7 @@ export class ContentLayer {
    * vanishing with the next `recompose`.
    */
   get toolCtx(): CanvasRenderingContext2D {
+    exposedSurfaces.add(this);
     if (!this.live) return this.ctx;
     // The decals side is a recorder rather than the buffer context itself, so
     // the buffers can stay unallocated (and damage-rect sized) until a mark
@@ -390,26 +497,65 @@ export class ContentLayer {
     filter: (node: Node) => boolean,
     options: CaptureOptions = {},
   ) {
+    const images = new AbortController();
+    this.snapshots.add(images);
+    try {
+      await this.rasterize(root, width, height, filter, options, images.signal);
+    } catch (error) {
+      if (this.disposed) return;
+      // One failed image can reject the capture while siblings are still loading.
+      images.abort();
+      throw error;
+    } finally {
+      this.snapshots.delete(images);
+    }
+  }
+
+  private async rasterize(
+    root: HTMLElement,
+    width: number,
+    height: number,
+    filter: (node: Node) => boolean,
+    options: CaptureOptions,
+    signal: AbortSignal,
+  ) {
     if (this.disposed) return;
-    const { toCanvas } = await import("html-to-image");
+    const { toCanvas, fontCSS } = await import("./snapshot");
+    if (this.disposed) return;
+    const fonts =
+      options.fontFilter &&
+      (await fontCSS(root, options.fontFilter, this.fontRequests.signal).catch(() => undefined));
     if (this.disposed) return;
     const source = options.source ?? { x: 0, y: 0, width, height };
     const backdrop = options.backdrop ?? {};
+    // Only controller snapshots carry the original host filter. Leave direct
+    // captures alone so other clone optimizations can recognize their filter.
+    if (options.hostFilter) filter = filterSnapshotJson(root, filter, options.hostFilter);
     // Tall documents get a lower pixel ratio to bound canvas memory. Must
     // match the overlay's own ratio so the layers stay pixel-aligned.
     this.dpr = pickPixelRatio(width, height);
     // html-to-image rasterizes into a foreignObject the size of the whole
     // document, which is what viewport-anchored boxes then resolve against.
     // Re-anchor them to the document first — invisibly, see the helper — and
-    // put them back once the raster exists.
-    const unpin = pinFixedDescendants(root);
+    // put them back on completion or disposal, whichever comes first.
+    this.unpin = pinFixedDescendants(root);
     let raster: HTMLCanvasElement;
     try {
+      // A custom element can dispose the layer in response to a style change.
+      if (this.disposed) return;
       raster = await toCanvas(root, {
+        // html-to-image reads this after cloning. If fonts changed while
+        // cloning, let the rasterizer use the styles on its filtered clone.
+        get fontEmbedCSS() {
+          return fonts?.();
+        },
         width: source.width,
         height: source.height,
         pixelRatio: this.dpr,
         filter,
+        // The patched rasterizer strips this signal from shared font loads.
+        fetchRequestInit: { signal },
+        ...((options.hostFilter ?? filter) === defaultCaptureFilter && snapshotCloneOptions(root)),
         // Paints the page's real backdrop under the root, recovering a
         // background that CSS propagated to the viewport canvas (and which the
         // root therefore no longer paints inside its own box).
@@ -422,15 +568,18 @@ export class ContentLayer {
         } as unknown as Partial<CSSStyleDeclaration>,
       });
     } finally {
-      unpin();
+      this.releasePins();
     }
-    if (this.disposed) {
-      raster.width = 0;
-      raster.height = 0;
-      return;
-    }
+    if (this.disposed) return releaseCanvas(raster);
 
     this.composeSnapshot(raster, width, height, source, backdrop.color);
+  }
+
+  private releasePins() {
+    // A late raster must leave subsequent page edits and newer captures alone.
+    const unpin = this.unpin;
+    this.unpin = null;
+    unpin?.();
   }
 
   private composeSnapshot(
@@ -450,6 +599,11 @@ export class ContentLayer {
     const sourceWidth = Math.round((source.x + source.width) * this.dpr) - sourceX;
     const sourceHeight = Math.round((source.y + source.height) * this.dpr) - sourceY;
 
+    // The backdrop is filled across the whole bitmap before the page is drawn
+    // on top: by html-to-image on its raster (after any size cap) and below on
+    // the composed one. Drawing over an opaque pixel leaves it opaque.
+    const opaque = isOpaqueColor(background);
+
     // Most hosts capture <body> at the document origin and its raster already
     // is the final layer. Adopting it directly avoids allocating and copying a
     // second document-sized canvas during startup (up to 80 MB at the capture
@@ -462,7 +616,7 @@ export class ContentLayer {
       raster.width === pixelWidth &&
       raster.height === pixelHeight;
     if (fillsLayer) {
-      this.adopt(raster, width, height);
+      this.install(raster, width, height, opaque);
       return;
     }
 
@@ -482,10 +636,9 @@ export class ContentLayer {
     // The composed snapshot owns the pixels now. Reset the html-to-image
     // intermediate immediately instead of waiting for GC to notice an enormous
     // detached backing store during the rest of capture setup.
-    raster.width = 0;
-    raster.height = 0;
+    releaseCanvas(raster);
 
-    this.adopt(snap, width, height);
+    this.install(snap, width, height, opaque);
   }
 
   /**
@@ -494,6 +647,11 @@ export class ContentLayer {
    * hands one straight over.
    */
   adopt(raster: HTMLCanvasElement, width: number, height: number) {
+    this.install(raster, width, height, false);
+  }
+
+  /** `opaque`: every raster pixel is known to have full alpha (see `composeSnapshot`). */
+  private install(raster: HTMLCanvasElement, width: number, height: number, opaque: boolean) {
     if (this.disposed) return;
     // A full re-capture (first run, or a reflow) starts from an intact page, so
     // any accumulated wounds are stale — and possibly the wrong size.
@@ -510,7 +668,7 @@ export class ContentLayer {
     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
     this.ctx.drawImage(raster, 0, 0);
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    this.opacity.reset(raster, width, height);
+    this.opacity.reset(raster, width, height, opaque);
     // Sized from the raster's backing store, not from `width * dpr`: a tall
     // page has its ratio stepped down by `pickPixelRatio`, and the shader's
     // texel size has to match the texture it is actually sampling.
@@ -664,9 +822,7 @@ export class ContentLayer {
       const cx = c.getContext("2d")!;
       if (previous) {
         cx.drawImage(previous, rect.x - x, rect.y - y);
-        // Release the old backing store now, not at the GC's leisure.
-        previous.width = 0;
-        previous.height = 0;
+        releaseCanvas(previous);
       }
       cx.setTransform(this.dpr, 0, 0, this.dpr, -x, -y);
       return [c, cx] as const;
@@ -680,11 +836,8 @@ export class ContentLayer {
   }
 
   private releaseLayers() {
-    for (const canvas of [this.wounds, this.decals]) {
-      if (!canvas) continue;
-      canvas.width = 0;
-      canvas.height = 0;
-    }
+    releaseCanvas(this.wounds);
+    releaseCanvas(this.decals);
     this.wounds = this.decals = null;
     this.woundsCtx = this.decalsCtx = null;
     this.layersRect.x = this.layersRect.y = this.layersRect.w = this.layersRect.h = 0;
@@ -838,10 +991,7 @@ export class ContentLayer {
       layersOrigin: wounds || decals ? { x: this.layersRect.x, y: this.layersRect.y } : null,
       pixelCost: canvases.reduce((total, canvas) => total + canvas.width * canvas.height, 0),
       dispose() {
-        for (const canvas of canvases) {
-          canvas.width = 0;
-          canvas.height = 0;
-        }
+        canvases.forEach(releaseCanvas);
       },
     };
   }
@@ -925,12 +1075,26 @@ export class ContentLayer {
     }
   }
 
+  [carveIsland](points: number[], bounds: OpacityBounds) {
+    if (!this.ready) return;
+    const path = this.opacity.removeCutout(points, bounds);
+    this.eraseShape(path);
+    this.recordWound(path, bounds);
+    this.touch(bounds.x0, bounds.y0, bounds.x1, bounds.y1);
+  }
+
   /**
    * The randomised geometry is built into a `Path2D` once and replayed against
    * both targets, so the visible canvas (immediate feedback) and the wound mask
    * (which survives a live refresh) can never drift apart.
    */
   private carve(path: Path2D, bounds: OpacityBounds, topologyPolygons?: number[][]) {
+    this.eraseShape(path);
+    this.opacity.remove(path, bounds, topologyPolygons);
+    this.recordWound(path, bounds);
+  }
+
+  private eraseShape(path: Path2D) {
     const ctx = this.ctx;
     // Composite mode is set and reset by hand rather than via save/restore:
     // these run against a document-sized canvas many times a second while fire
@@ -938,7 +1102,9 @@ export class ContentLayer {
     ctx.globalCompositeOperation = "destination-out";
     ctx.fill(path);
     ctx.globalCompositeOperation = "source-over";
-    this.opacity.remove(path, bounds, topologyPolygons);
+  }
+
+  private recordWound(path: Path2D, bounds: OpacityBounds) {
     if (!this.live) return;
     this.ensureLayers(bounds);
     const wctx = this.woundsCtx;
@@ -960,19 +1126,9 @@ export class ContentLayer {
       path.arc(x + Math.cos(a) * d, y + Math.sin(a) * d, br, 0, TAU);
     }
     const bounds = { x0: x - r * 1.7, y0: y - r * 1.7, x1: x + r * 1.7, y1: y + r * 1.7 };
-    const ctx = this.ctx;
-    ctx.globalCompositeOperation = "destination-out";
-    ctx.fill(path);
-    ctx.globalCompositeOperation = "source-over";
+    this.eraseShape(path);
     this.opacity.removeDisc(path, bounds, x, y, r);
-    if (this.live) {
-      this.ensureLayers(bounds);
-      const wctx = this.woundsCtx;
-      if (wctx) {
-        wctx.fillStyle = "#000";
-        wctx.fill(path);
-      }
-    }
+    this.recordWound(path, bounds);
     // Rim bites reach ~1.65r; the char below reaches 1.9r and marks its own.
     this.touchDisc(x, y, r * 1.7);
     this.char(x, y, r * 1.9, 0.45);
@@ -996,14 +1152,7 @@ export class ContentLayer {
    */
   detachedPolygons(bounds: TopologyBounds): number[][] {
     if (!this.ready) return [];
-    return findDetachedPolygons(
-      {
-        width: this.width,
-        height: this.height,
-        stateAt: (x, y) => this.opacity.stateAt(x, y),
-      },
-      bounds,
-    );
+    return findDetachedPolygons(this.opacity.topologyGrid(), bounds);
   }
 
   /** Darken surviving pixels around a wound (charred/bruised rim). */
@@ -1060,16 +1209,21 @@ export class ContentLayer {
     // A saw tears irregular nicks out beside its blade. A laser gets no
     // randomness at all: one constant-width path is its entire physical edge.
     const len = Math.hypot(x2 - x1, y2 - y1);
+    const jitter = 3;
+    const maxNickRadius = 4;
     const nicks = new Path2D();
+    // Only long torn cuts have enough arcs to justify probing them separately.
+    const circles: number[] | undefined = !clean && len > 96 ? [] : undefined;
     if (!clean) {
       const steps = Math.max(2, Math.floor(len / 6));
       for (let i = 0; i < steps; i++) {
         const t = i / steps;
-        const nx = x1 + (x2 - x1) * t + rand(-3, 3);
-        const ny = y1 + (y2 - y1) * t + rand(-3, 3);
-        const nr = rand(1, 4);
+        const nx = x1 + (x2 - x1) * t + rand(-jitter, jitter);
+        const ny = y1 + (y2 - y1) * t + rand(-jitter, jitter);
+        const nr = rand(1, maxNickRadius);
         nicks.moveTo(nx + nr, ny);
         nicks.arc(nx, ny, nr, 0, TAU);
+        circles?.push(nx, ny, nr);
       }
     }
 
@@ -1110,7 +1264,25 @@ export class ContentLayer {
       x1: Math.max(x1, x2) + reach,
       y1: Math.max(y1, y2) + reach,
     };
-    this.opacity.removeCut(kerf, nicks, lineWidth, box);
+    // These endpoints already include blade chatter and clipping. A single
+    // round-capped segment has no joins and stays within half its width of
+    // the line. Each filled nick can stray by the diagonal jitter plus its
+    // radius. The decorative heat strokes never remove material.
+    this.opacity.removeCut(
+      kerf,
+      nicks,
+      lineWidth,
+      box,
+      {
+        x1,
+        y1,
+        dx: x2 - x1,
+        dy: y2 - y1,
+        length: len,
+        radius: Math.max(lineWidth / 2, clean ? 0 : jitter * Math.SQRT2 + maxNickRadius),
+      },
+      circles,
+    );
     if (this.live) {
       this.ensureLayers(box);
       const wctx = this.woundsCtx;
@@ -1295,25 +1467,21 @@ export class ContentLayer {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.releasePins();
     this.ready = false;
+    for (const images of this.snapshots) images.abort();
     this.releaseLayers();
-    if (this.base) {
-      this.base.width = 0;
-      this.base.height = 0;
-      this.base.remove();
-      this.base = null;
-    }
+    this.fontRequests.abort();
+    releaseCanvas(this.base);
+    this.base?.remove();
+    this.base = null;
     this.teeCtx = null;
     this.decalRecorder = null;
-    if (this.stampCtx) {
-      this.stampCtx.canvas.width = 0;
-      this.stampCtx.canvas.height = 0;
-      this.stampCtx = null;
-    }
+    releaseCanvas(this.stampCtx?.canvas);
+    this.stampCtx = null;
     this.renderer.dispose();
     this.opacity.dispose();
-    this.surface.width = 0;
-    this.surface.height = 0;
+    releaseCanvas(this.surface);
     this.surface.remove();
     this.width = 0;
     this.height = 0;

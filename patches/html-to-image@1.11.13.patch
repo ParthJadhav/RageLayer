@@ -1,0 +1,637 @@
+diff --git a/es/clone-node.js b/es/clone-node.js
+--- a/es/clone-node.js
++++ b/es/clone-node.js
+@@ -2,32 +2,39 @@
+ import { createImage, toArray, isInstanceOfElement, getStyleProperties, } from './util';
+ import { getMimeType } from './mimes';
+ import { resourceToDataURL } from './dataurl';
+-async function cloneCanvasElement(canvas) {
+-    const dataURL = canvas.toDataURL();
+-    if (dataURL === 'data:,') {
+-        return canvas.cloneNode(false);
+-    }
+-    return createImage(dataURL);
+-}
+ async function cloneVideoElement(video, options) {
+     if (video.currentSrc) {
+         const canvas = document.createElement('canvas');
+         const ctx = canvas.getContext('2d');
+         canvas.width = video.clientWidth;
+         canvas.height = video.clientHeight;
+-        ctx === null || ctx === void 0 ? void 0 : ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
++        ctx?.drawImage(video, 0, 0, canvas.width, canvas.height);
+         const dataURL = canvas.toDataURL();
+-        return createImage(dataURL);
++        return createImage(dataURL, true);
+     }
+     const poster = video.poster;
+-    const contentType = getMimeType(poster);
+-    const dataURL = await resourceToDataURL(poster, contentType, options);
+-    return createImage(dataURL);
++    const img = new Image();
++    // A fetch wrapper may dispose during dispatch. FileReader can finish after abort.
++    const load = async signal => {
++        if (signal?.aborted) throw signal.reason;
++        const dataURL = await resourceToDataURL(poster, getMimeType(poster), options);
++        if (signal?.aborted) throw signal.reason;
++        return createImage(dataURL, false, img);
++    };
++    // Use the same plain-tree guard as deferred styles. Keep custom filters,
++    // iframe fallbacks and videos with a possible media source on the serial path.
++    // The poster getter resolves valid URLs. Only batch an HTTP(S) authority without credentials.
++    const origin = /^https?:\/\/[^/@]+\//.exec(poster)?.[0];
++    if (options.vars && origin && !video.hasAttribute('src') && !video.srcObject && !video.querySelector('source') &&
++        video.getAttribute('poster')?.trim()) {
++        options.posters.push({ origin, load });
++        return img;
++    }
++    return load();
+ }
+ async function cloneIFrameElement(iframe, options) {
+-    var _a;
+     try {
+-        if ((_a = iframe === null || iframe === void 0 ? void 0 : iframe.contentDocument) === null || _a === void 0 ? void 0 : _a.body) {
++        if (iframe?.contentDocument?.body) {
+             return (await cloneNode(iframe.contentDocument.body, options, true));
+         }
+     }
+@@ -38,7 +45,10 @@
+ }
+ async function cloneSingleNode(node, options) {
+     if (isInstanceOfElement(node, HTMLCanvasElement)) {
+-        return cloneCanvasElement(node);
++        const url = node.toDataURL();
++        // Only the URL is serialized. The SVG that gets drawn still waits a frame.
++        if (url === 'data:,') return node.cloneNode(false);
++        return createImage(url, true);
+     }
+     if (isInstanceOfElement(node, HTMLVideoElement)) {
+         return cloneVideoElement(node, options);
+@@ -48,36 +58,25 @@
+     }
+     return node.cloneNode(isSVGElement(node));
+ }
+-const isSlotElement = (node) => node.tagName != null && node.tagName.toUpperCase() === 'SLOT';
+-const isSVGElement = (node) => node.tagName != null && node.tagName.toUpperCase() === 'SVG';
++const isSVGElement = (node) => node.tagName?.toUpperCase() === 'SVG';
+ async function cloneChildren(nativeNode, clonedNode, options) {
+-    var _a, _b;
+-    if (isSVGElement(clonedNode)) {
+-        return clonedNode;
+-    }
+-    let children = [];
++    if (isSVGElement(clonedNode)) return;
++    let children;
+-    if (isSlotElement(nativeNode) && nativeNode.assignedNodes) {
++    if (nativeNode.tagName?.toUpperCase() === 'SLOT' && nativeNode.assignedNodes) {
+         children = toArray(nativeNode.assignedNodes());
+     }
+     else if (isInstanceOfElement(nativeNode, HTMLIFrameElement) &&
+-        ((_a = nativeNode.contentDocument) === null || _a === void 0 ? void 0 : _a.body)) {
++        nativeNode.contentDocument?.body) {
+         children = toArray(nativeNode.contentDocument.body.childNodes);
+     }
+     else {
+-        children = toArray(((_b = nativeNode.shadowRoot) !== null && _b !== void 0 ? _b : nativeNode).childNodes);
+-    }
+-    if (children.length === 0 ||
+-        isInstanceOfElement(nativeNode, HTMLVideoElement)) {
+-        return clonedNode;
+-    }
+-    await children.reduce((deferred, child) => deferred
+-        .then(() => cloneNode(child, options))
+-        .then((clonedChild) => {
+-        if (clonedChild) {
+-            clonedNode.appendChild(clonedChild);
+-        }
+-    }), Promise.resolve());
+-    return clonedNode;
++        children = toArray((nativeNode.shadowRoot ?? nativeNode).childNodes);
++    }
++    if (!children.length || isInstanceOfElement(nativeNode, HTMLVideoElement)) return;
++    for (const child of children) {
++        const copy = await cloneNode(child, options);
++        if (copy) clonedNode.appendChild(copy);
++    }
+ }
+ function cloneCSSStyle(nativeNode, clonedNode, options) {
+     const targetStyle = clonedNode.style;
+@@ -90,22 +89,47 @@
+         targetStyle.transformOrigin = sourceStyle.transformOrigin;
+     }
+     else {
+-        getStyleProperties(options).forEach((name) => {
++        // Parsed names catch escaped, empty and important declarations but ignore var() references.
++        const vars = options.vars;
++        const props = getStyleProperties(options);
++        // Reserve 32 units for each Map entry, including shared arrays.
++        let values = vars && !Array.prototype.some.call(targetStyle, name => name.startsWith('--')) &&
++            (vars.left -= 32) > 0 && (vars.last ||= []);
++        props.forEach((name, i) => {
+             let value = sourceStyle.getPropertyValue(name);
+             if (name === 'font-size' && value.endsWith('px')) {
+-                const reducedFont = Math.floor(parseFloat(value.substring(0, value.length - 2))) - 0.1;
++                const reducedFont = Math.floor(parseFloat(value)) - 0.1;
+                 value = `${reducedFont}px`;
+             }
+-            if (isInstanceOfElement(nativeNode, HTMLIFrameElement) &&
+-                name === 'display' &&
+-                value === 'inline') {
++            // Only inline display needs the cross-realm iframe prototype walk.
++            if (name === 'display' &&
++                value === 'inline' &&
++                isInstanceOfElement(nativeNode, HTMLIFrameElement)) {
+                 value = 'block';
+             }
+             if (name === 'd' && clonedNode.getAttribute('d')) {
+                 value = `path(${clonedNode.getAttribute('d')})`;
+             }
+-            targetStyle.setProperty(name, value, sourceStyle.getPropertyPriority(name));
++            const priority = sourceStyle.getPropertyPriority(name);
++            if (values && name.startsWith('--')) {
++                // Start with a shared empty array. Reserve a full property list
++                // on the first write, including the first copy of inherited values.
++                if (!priority) {
++                    if (value === values[i]) return;
++                    if (values === vars.last) vars.left -= props.length;
++                    if ((vars.left -= value.length + 8) > 0) {
++                        if (values === vars.last) values = values.slice();
++                        values[i] = value;
++                        return;
++                    }
++                }
++                // Only the prefix belongs to this node at the point of fallback.
++                values.slice(0, i).forEach((value, i) => targetStyle.setProperty(props[i], value));
++                values = null;
++            }
++            targetStyle.setProperty(name, value, priority);
+         });
++        if (values?.length) vars.nodes.set(clonedNode, vars.last = values);
+     }
+ }
+ function cloneInputValue(nativeNode, clonedNode) {
+@@ -137,18 +161,18 @@
+ async function ensureSVGSymbols(clone, options) {
+-    const uses = clone.querySelectorAll ? clone.querySelectorAll('use') : [];
++    const uses = clone.nodeType === 1 ? Element.prototype.querySelectorAll.call(clone, 'use') : [];
+     if (uses.length === 0) {
+         return clone;
+     }
+     const processedDefs = {};
+-    for (let i = 0; i < uses.length; i++) {
+-        const use = uses[i];
++    for (const use of uses) {
+         const id = use.getAttribute('xlink:href');
+         if (id) {
+-            const exist = clone.querySelector(id);
++            const exist = Element.prototype.querySelector.call(clone, id);
+             const definition = document.querySelector(id);
+             if (!exist && definition && !processedDefs[id]) {
++                if (options.skipRepeatedSymbol?.(use, definition, id)) continue;
+                 // eslint-disable-next-line no-await-in-loop
+-                processedDefs[id] = (await cloneNode(definition, options, true));
++                processedDefs[id] = (await cloneNode(definition, { ...options, vars: null }, true));
+             }
+         }
+     }
+@@ -165,8 +189,6 @@
+         const defs = document.createElementNS(ns, 'defs');
+         svg.appendChild(defs);
+-        for (let i = 0; i < nodes.length; i++) {
+-            defs.appendChild(nodes[i]);
+-        }
++        for (const node of nodes) defs.appendChild(node);
+         clone.appendChild(svg);
+     }
+     return clone;
+@@ -175,9 +197,33 @@
+     if (!isRoot && options.filter && !options.filter(node)) {
+         return null;
+     }
+-    return Promise.resolve(node)
+-        .then((clonedNode) => cloneSingleNode(clonedNode, options))
+-        .then((clonedNode) => cloneChildren(node, clonedNode, options))
+-        .then((clonedNode) => decorate(node, clonedNode, options))
+-        .then((clonedNode) => ensureSVGSymbols(clonedNode, options));
++    // A custom element can observe style changes and read its children's styles.
++    // Named controls can shadow properties like parentElement on a form.
++    if (options.vars && node.nodeType === 1 && (!(node instanceof HTMLElement) ||
++        /-|^(form|iframe)$/i.test(node.tagName) || node.hasAttribute('is') ||
++        (isRoot && node.querySelector('style,link')))) {
++        options = { ...options, vars: null };
++    }
++    const clone = await cloneSingleNode(node, options);
++    await cloneChildren(node, clone, options);
++    if (node instanceof HTMLImageElement) options.imageSources.set(clone, node);
++    decorate(node, clone, options);
++    await ensureSVGSymbols(clone, options);
++    const vars = options.vars;
++    if (isRoot && vars?.nodes.size) {
++        // Compare the single serialized text node, even if the sheet masks textContent.
++        const plain = toArray(clone.querySelectorAll('style,link')).every(
++            el => el.childNodes.length === 1 && vars.rules?.get(el)?.isEqualNode(el.firstChild));
++        const props = getStyleProperties(options);
++        for (const [el, values] of vars.nodes) {
++            // Compare the actual clone parents, including flattened slots.
++            const parent = plain ? vars.nodes.get(el.parentElement) : null;
++            if (values === parent) continue;
++            values.forEach((value, i) => {
++                if (value !== parent?.[i]) el.style.setProperty(props[i], value);
++            });
++        }
++        vars.nodes = vars.last = null;
++    }
++    return clone;
+ }
+diff --git a/es/clone-pseudos.js b/es/clone-pseudos.js
+--- a/es/clone-pseudos.js
++++ b/es/clone-pseudos.js
+@@ -1,42 +1,31 @@
+ import { uuid, getStyleProperties } from './util';
+-function formatCSSText(style) {
+-    const content = style.getPropertyValue('content');
+-    return `${style.cssText} content: '${content.replace(/'|"/g, '')}';`;
+-}
+-function formatCSSProperties(style, options) {
+-    return getStyleProperties(options)
+-        .map((name) => {
+-        const value = style.getPropertyValue(name);
+-        const priority = style.getPropertyPriority(name);
+-        return `${name}: ${value}${priority ? ' !important' : ''};`;
+-    })
+-        .join(' ');
+-}
+-function getPseudoElementStyle(className, pseudo, style, options) {
+-    const selector = `.${className}:${pseudo}`;
+-    const cssText = style.cssText
+-        ? formatCSSText(style)
+-        : formatCSSProperties(style, options);
+-    return document.createTextNode(`${selector}{${cssText}}`);
+-}
+-function clonePseudoElement(nativeNode, clonedNode, pseudo, options) {
+-    const style = window.getComputedStyle(nativeNode, pseudo);
+-    const content = style.getPropertyValue('content');
+-    if (content === '' || content === 'none') {
+-        return;
++export function clonePseudoElements(node, clone, options) {
++    for (const pseudo of [':before', ':after']) {
++        const style = window.getComputedStyle(node, pseudo);
++        const content = style.getPropertyValue('content');
++        if (!content || content === 'none') continue;
++        const id = uuid();
++        try {
++            clone.className = `${clone.className} ${id}`;
++        }
++        catch {
++            continue;
++        }
++        const el = document.createElement('style');
++        const css = style.cssText
++            ? `${style.cssText} content: '${content.replace(/'|"/g, '')}';`
++            : getStyleProperties(options).map(name => {
++                const value = style.getPropertyValue(name);
++                return `${name}: ${value}${style.getPropertyPriority(name) ? ' !important' : ''};`;
++            }).join(' ');
++        const rule = `.${id}:${pseudo}{${css}}`;
++        el.textContent = rule;
++        // Property names and values are interpolated verbatim. Reject extra
++        // blocks, escapes and attr() reads of the host's style attribute.
++        const vars = options.vars;
++        if (vars && !/[{}\\]|attr\(/i.test(css)) {
++            (vars.rules ??= new WeakMap()).set(el, document.createTextNode(rule));
++        }
++        clone.appendChild(el);
+     }
+-    const className = uuid();
+-    try {
+-        clonedNode.className = `${clonedNode.className} ${className}`;
+-    }
+-    catch (err) {
+-        return;
+-    }
+-    const styleElement = document.createElement('style');
+-    styleElement.appendChild(getPseudoElementStyle(className, pseudo, style, options));
+-    clonedNode.appendChild(styleElement);
+-}
+-export function clonePseudoElements(nativeNode, clonedNode, options) {
+-    clonePseudoElement(nativeNode, clonedNode, ':before', options);
+-    clonePseudoElement(nativeNode, clonedNode, ':after', options);
+ }
+diff --git a/es/embed-images.js b/es/embed-images.js
+--- a/es/embed-images.js
++++ b/es/embed-images.js
+@@ -4,6 +4,5 @@
+ import { getMimeType } from './mimes';
+ async function embedProp(propName, node, options) {
+-    var _a;
+-    const propValue = (_a = node.style) === null || _a === void 0 ? void 0 : _a.getPropertyValue(propName);
++    const propValue = node.style?.getPropertyValue(propName);
+     if (propValue) {
+         const cssString = await embedResources(propValue, null, options);
+@@ -22,13 +21,42 @@
+         (await embedProp('-webkit-mask-image', clonedNode, options));
+ }
++// A URL alone cannot identify the displayed image after a same-page account switch.
++// Run before ordinary host load handlers which can stop event propagation.
++const loads = new WeakMap();
++function forgetLoad() {
++    this.removeEventListener('load', forgetLoad, true);
++    loads.get(this)?.disconnect();
++    loads.delete(this);
++}
++function imageLoad(source, url) {
++    if (!source?.complete || !source.naturalWidth || source.currentSrc !== url) return;
++    const previous = loads.get(source);
++    if (previous && !previous.takeRecords().length) return previous;
++    previous?.disconnect();
++    // An ancestor can intercept load before it reaches the target, even
++    // when the page reassigns the same URL after an account switch.
++    const token = new MutationObserver(() => forgetLoad.call(source));
++    token.observe(source, { attributeFilter: ['src', 'srcset', 'sizes'] });
++    loads.set(source, token);
++    source.addEventListener('load', forgetLoad, true);
++    return token;
++}
+ async function embedImageNode(clonedNode, options) {
+     const isImageElement = isInstanceOfElement(clonedNode, HTMLImageElement);
+-    if (!(isImageElement && !isDataUrl(clonedNode.src)) &&
+-        !(isInstanceOfElement(clonedNode, SVGImageElement) &&
+-            !isDataUrl(clonedNode.href.baseVal))) {
+-        return;
++    if (!isImageElement && !isInstanceOfElement(clonedNode, SVGImageElement)) return;
++    const url = isImageElement ? clonedNode.src : clonedNode.href.baseVal;
++    if (isDataUrl(url)) return;
++    const source = options.imageSources.get(clonedNode);
++    const token = imageLoad(source, url);
++    const previous = options.previousImages?.get(token);
++    const reuse = previous?.url === url;
++    const dataURL = reuse ? previous.dataURL :
++        await resourceToDataURL(url, getMimeType(url), options);
++    if (token && (reuse || options.reusableURLs.has(url))) {
++        options.reusableImages.set(token, { url, dataURL });
++    } else if (token && loads.get(source) === token) {
++        // Do not keep listeners for images with no reusable response.
++        forgetLoad.call(source);
+     }
+-    const url = isImageElement ? clonedNode.src : clonedNode.href.baseVal;
+-    const dataURL = await resourceToDataURL(url, getMimeType(url), options);
+     await new Promise((resolve, reject) => {
+         clonedNode.onload = resolve;
+@@ -59,14 +87,9 @@
+     });
+ }
+-async function embedChildren(clonedNode, options) {
+-    const children = toArray(clonedNode.childNodes);
+-    const deferreds = children.map((child) => embedImages(child, options));
+-    await Promise.all(deferreds).then(() => clonedNode);
+-}
+ export async function embedImages(clonedNode, options) {
+     if (isInstanceOfElement(clonedNode, Element)) {
+         await embedBackground(clonedNode, options);
+         await embedImageNode(clonedNode, options);
+-        await embedChildren(clonedNode, options);
++        await Promise.all(toArray(clonedNode.childNodes).map(child => embedImages(child, options)));
+     }
+ }
+diff --git a/es/dataurl.js b/es/dataurl.js
+--- a/es/dataurl.js
++++ b/es/dataurl.js
+@@ -1,7 +1,4 @@
+-function getContentFromDataUrl(dataURL) {
+-    return dataURL.split(/,/)[1];
+-}
+ export function isDataUrl(url) {
+-    return url.search(/^(data:)/) !== -1;
++    return url.startsWith('data:');
+ }
+ export function makeDataUrl(content, mimeType) {
+@@ -41,25 +38,42 @@
+ }
+ export async function resourceToDataURL(resourceUrl, contentType, options) {
++    // The snapshot image cache always uses the complete URL, even when
++    // a path or query looks like a font. Only fonts use getCacheKey below.
++    const images = options.imageCache;
++    if (images)
++        return images[resourceUrl] ??= loadResource(resourceUrl, contentType, options, resourceUrl);
+     const cacheKey = getCacheKey(resourceUrl, contentType, options.includeQueryParams);
+-    if (cache[cacheKey] != null) {
+-        return cache[cacheKey];
+-    }
++    return cache[cacheKey] ??= await loadResource(resourceUrl, contentType, options);
++}
++// Preserve upstream reuse for plain images. Leave HTTP caching and validation
++// to the browser whenever a server specifies a policy or varies its response.
++function reusableImage(res, key) {
++    return res.status === 200 && res.type === 'basic' && !res.redirected &&
++        res.url === key && /^https?:/.test(key) && /^image\//i.test(res.headers.get('Content-Type')) &&
++        !['Cache-Control', 'Expires', 'Pragma', 'Vary', 'ETag', 'Last-Modified'].some(name => res.headers.has(name));
++}
++async function loadResource(resourceUrl, contentType, options, key) {
++    let reusable = false;
+     // ref: https://developer.mozilla.org/en/docs/Web/API/XMLHttpRequest/Using_XMLHttpRequest#Bypassing_the_cache
+     if (options.cacheBust) {
+         // eslint-disable-next-line no-param-reassign
+-        resourceUrl += (/\?/.test(resourceUrl) ? '&' : '?') + new Date().getTime();
++        resourceUrl += (/\?/.test(resourceUrl) ? '&' : '?') + Date.now();
+     }
+     let dataURL;
+     try {
+         const content = await fetchAsDataURL(resourceUrl, options.fetchRequestInit, ({ res, result }) => {
++            if (options.imageCache) reusable = reusableImage(res, key);
+             if (!contentType) {
+                 // eslint-disable-next-line no-param-reassign
+                 contentType = res.headers.get('Content-Type') || '';
+             }
+-            return getContentFromDataUrl(result);
++            return result.split(',')[1];
+         });
+         dataURL = makeDataUrl(content, contentType);
++        if (reusable && content) options.reusableURLs.add(key);
+     }
+     catch (error) {
++        if (options.imageCache) delete options.imageCache[key];
++        if (options.fetchRequestInit?.signal?.aborted) throw error;
+         dataURL = options.imagePlaceholder || '';
+         let msg = `Failed to fetch resource: ${resourceUrl}`;
+@@ -71,5 +85,4 @@
+         }
+     }
+-    cache[cacheKey] = dataURL;
+     return dataURL;
+ }
+diff --git a/es/index.js b/es/index.js
+--- a/es/index.js
++++ b/es/index.js
+@@ -4,9 +4,35 @@
+ import { embedWebFonts, getWebFontCSS } from './embed-webfonts';
+ import { getImageSize, getPixelRatio, createImage, canvasToBlob, nodeToDataURL, checkCanvasDimensions, } from './util';
++const captures = new WeakMap();
+ export async function toSvg(node, options = {}) {
+     const { width, height } = getImageSize(node, options);
+-    const clonedNode = (await cloneNode(node, options, true));
+-    await embedWebFonts(clonedNode, options);
+-    await embedImages(clonedNode, options);
++    const capture = { images: captures.get(node)?.images };
++    captures.set(node, capture); // A slower, older capture can only update its own record.
++    const posters = [];
++    const imageOptions = { ...options, posters,
++        imageCache: Object.create(null), imageSources: new WeakMap(), reusableURLs: new Set(),
++        previousImages: capture.images, reusableImages: new WeakMap(),
++    };
++    const clonedNode = (await cloneNode(node, imageOptions, true));
++    // Shared font loads outlive this snapshot. Keep all request options except its signal.
++    const { signal, ...fontInit } = options.fetchRequestInit || {};
++    // A displayed poster can still fail CORS. Try each origin alone before
++    // including it in a batch. Keep this evidence local to one capture.
++    const origins = new Set();
++    for (let i = 0; i < posters.length;) {
++        const start = i;
++        const { origin } = posters[i++];
++        if (origins.has(origin)) {
++            while (i < start + 8 && origins.has(posters[i]?.origin)) i++;
++        } else {
++            origins.add(origin);
++        }
++        await Promise.all(posters.slice(start, i).map(({ load }) => load(signal)));
++    }
++    await embedWebFonts(clonedNode, { ...options, fetchRequestInit: fontInit });
++    if (signal?.aborted) throw signal.reason;
++    await embedImages(clonedNode, imageOptions);
++    if (signal?.aborted) throw signal.reason;
++    capture.images = imageOptions.reusableImages;
+     applyStyle(clonedNode, options);
+     const datauri = await nodeToDataURL(clonedNode, width, height);
+diff --git a/es/embed-resources.js b/es/embed-resources.js
+--- a/es/embed-resources.js
++++ b/es/embed-resources.js
+@@ -33,5 +33,5 @@
+     }
+     catch (error) {
+-        // pass
++        if (options.fetchRequestInit?.signal?.aborted) throw error;
+     }
+     return cssText;
+diff --git a/es/util.js b/es/util.js
+--- a/es/util.js
++++ b/es/util.js
+@@ -42,21 +42,9 @@
+ }
+ export function toArray(arrayLike) {
+-    const arr = [];
+-    for (let i = 0, l = arrayLike.length; i < l; i++) {
+-        arr.push(arrayLike[i]);
+-    }
+-    return arr;
++    return Array.from(arrayLike);
+ }
+ let styleProps = null;
+ export function getStyleProperties(options = {}) {
+-    if (styleProps) {
+-        return styleProps;
+-    }
+-    if (options.includeStyleProperties) {
+-        styleProps = options.includeStyleProperties;
+-        return styleProps;
+-    }
+-    styleProps = toArray(window.getComputedStyle(document.documentElement));
+-    return styleProps;
++    return styleProps ||= options.includeStyleProperties || toArray(window.getComputedStyle(document.documentElement));
+ }
+ function px(node, styleProperty) {
+@@ -146,12 +134,8 @@
+     });
+ }
+-export function createImage(url) {
++export function createImage(url, canvasClone, img = new Image()) {
+     return new Promise((resolve, reject) => {
+-        const img = new Image();
+-        img.onload = () => {
+-            img.decode().then(() => {
+-                requestAnimationFrame(() => resolve(img));
+-            });
+-        };
++        img.onload = () => img.decode().then(() =>
++            canvasClone ? resolve(img) : requestAnimationFrame(() => resolve(img)), reject);
+         img.onerror = reject;
+         img.crossOrigin = 'anonymous';
+diff --git a/src/clone-node.ts b/src/clone-node.ts
+--- a/src/clone-node.ts
++++ b/src/clone-node.ts
+@@ -10,12 +10,4 @@
+ import { resourceToDataURL } from './dataurl'
+-
+-async function cloneCanvasElement(canvas: HTMLCanvasElement) {
+-  const dataURL = canvas.toDataURL()
+-  if (dataURL === 'data:,') {
+-    return canvas.cloneNode(false) as HTMLCanvasElement
+-  }
+-  return createImage(dataURL)
+-}
+-
++
+ async function cloneVideoElement(video: HTMLVideoElement, options: Options) {
+   if (video.currentSrc) {
+@@ -26,4 +18,4 @@
+     ctx?.drawImage(video, 0, 0, canvas.width, canvas.height)
+     const dataURL = canvas.toDataURL()
+-    return createImage(dataURL)
++    return createImage(dataURL, true)
+   }
+@@ -56,4 +48,7 @@
+ ): Promise<HTMLElement> {
+   if (isInstanceOfElement(node, HTMLCanvasElement)) {
+-    return cloneCanvasElement(node)
++    const url = node.toDataURL()
++    // Only the URL is serialized. The SVG that gets drawn still waits a frame.
++    if (url === 'data:,') return node.cloneNode(false) as HTMLCanvasElement
++    return createImage(url, true)
+   }
+diff --git a/src/util.ts b/src/util.ts
+--- a/src/util.ts
++++ b/src/util.ts
+@@ -197,12 +197,11 @@
+ }
+-
+-export function createImage(url: string): Promise<HTMLImageElement> {
++
++export function createImage(url: string, canvasClone?: boolean, img = new Image()): Promise<HTMLImageElement> {
+   return new Promise((resolve, reject) => {
+-    const img = new Image()
+-    img.onload = () => {
+-      img.decode().then(() => {
+-        requestAnimationFrame(() => resolve(img))
+-      })
+-    }
++    img.onload = () =>
++      img.decode().then(() =>
++        canvasClone ? resolve(img) : requestAnimationFrame(() => resolve(img)),
++        reject,
++      )
+     img.onerror = reject
+     img.crossOrigin = 'anonymous'
+diff --git a/es/util.d.ts b/es/util.d.ts
+--- a/es/util.d.ts
++++ b/es/util.d.ts
+@@ -12,5 +12,5 @@
+ export declare function checkCanvasDimensions(canvas: HTMLCanvasElement): void;
+ export declare function canvasToBlob(canvas: HTMLCanvasElement, options?: Options): Promise<Blob | null>;
+-export declare function createImage(url: string): Promise<HTMLImageElement>;
++export declare function createImage(url: string, canvasClone?: boolean, img?: HTMLImageElement): Promise<HTMLImageElement>;
+ export declare function svgToDataURL(svg: SVGElement): Promise<string>;
+ export declare function nodeToDataURL(node: HTMLElement, width: number, height: number): Promise<string>;
+diff --git a/es/mimes.js b/es/mimes.js
+--- a/es/mimes.js
++++ b/es/mimes.js
+@@ -14,10 +14,5 @@
+     webp: 'image/webp',
+ };
+-function getExtension(url) {
+-    const match = /\.([^./]*?)$/g.exec(url);
+-    return match ? match[1] : '';
+-}
+-export function getMimeType(url) {
+-    const extension = getExtension(url).toLowerCase();
+-    return mimes[extension] || '';
++export function getMimeType(url) {
++    return mimes[/\.([^./]*?)$/.exec(url)?.[1].toLowerCase() ?? ''] || '';
+ }

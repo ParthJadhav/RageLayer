@@ -1,5 +1,9 @@
 import type { SoundApi } from "./types";
 
+// Suspending freezes scheduled sounds. Allow the longest tail (boom,
+// 1.1s + 50ms) and loop fades to finish on the audio clock first.
+const MUTE_DRAIN_SECONDS = 1.25;
+
 type LoopName = Parameters<SoundApi["loop"]>[0];
 
 interface LoopVoice {
@@ -42,13 +46,14 @@ export const HELD_TOOL_LOOPS = (Object.keys(LOOP_VOICES) as LoopName[]).filter(
  * user gesture so autoplay policies never block it.
  */
 export class SoundEngine implements SoundApi {
-  enabled = false;
+  private _enabled = false;
+  private suspendTimer: number | null = null;
 
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private loops = new Map<
-    string,
+    LoopName,
     {
       source: AudioBufferSourceNode;
       gain: GainNode;
@@ -56,6 +61,47 @@ export class SoundEngine implements SoundApi {
       stopTimer: number | null;
     }
   >();
+
+  get enabled() {
+    return this._enabled;
+  }
+
+  set enabled(enabled: boolean) {
+    if (this._enabled === enabled) return;
+    this._enabled = enabled;
+    if (enabled) {
+      this.cancelSuspend();
+      return;
+    }
+    for (const name of this.loops.keys()) this.loop(name, 0);
+    const ctx = this.ctx;
+    if (!ctx?.suspend || !ctx.resume) return;
+
+    const deadline = ctx.currentTime + MUTE_DRAIN_SECONDS;
+    const suspend = async () => {
+      this.suspendTimer = null;
+      if (this.enabled || this.ctx !== ctx || ctx.state !== "running") return;
+      const remaining = deadline - ctx.currentTime;
+      if (remaining > 0) {
+        this.suspendTimer = window.setTimeout(suspend, Math.max(100, remaining * 1000));
+        return;
+      }
+      try {
+        await ctx.suspend();
+        // Playback may have restarted while suspend() still reported running,
+        // even if a second mute is already waiting for that sound to drain.
+        if (this.ctx === ctx && (this.enabled || this.suspendTimer !== null)) await ctx.resume();
+      } catch {
+        // A browser can decline the transition or the context can close mid-call.
+      }
+    };
+    this.suspendTimer = window.setTimeout(suspend, MUTE_DRAIN_SECONDS * 1000);
+  }
+
+  private cancelSuspend() {
+    if (this.suspendTimer !== null) window.clearTimeout(this.suspendTimer);
+    this.suspendTimer = null;
+  }
 
   private ensure(): AudioContext | null {
     if (typeof window === "undefined") return null;
@@ -73,7 +119,7 @@ export class SoundEngine implements SoundApi {
       const data = this.noiseBuffer.getChannelData(0);
       for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
     }
-    if (this.ctx.state === "suspended") void this.ctx.resume();
+    if (this.ctx.state === "suspended") void this.ctx.resume?.()?.catch(() => {});
     return this.ctx;
   }
 
@@ -363,6 +409,7 @@ export class SoundEngine implements SoundApi {
   }
 
   dispose() {
+    this.cancelSuspend();
     for (const { source, filter, gain, stopTimer } of this.loops.values()) {
       if (stopTimer !== null) window.clearTimeout(stopTimer);
       try {
@@ -375,7 +422,7 @@ export class SoundEngine implements SoundApi {
       gain.disconnect();
     }
     this.loops.clear();
-    void this.ctx?.close();
+    void this.ctx?.close()?.catch(() => {});
     this.ctx = null;
     this.master = null;
     this.noiseBuffer = null;

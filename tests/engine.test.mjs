@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { ContentLayer } from "../src/content.ts";
 import { RageLayerEngine } from "../src/engine.ts";
-import { hammer } from "../src/tools.ts";
+import { hammer, waterHose } from "../src/tools.ts";
 import {
   flushResizeObservers,
   makeCanvas,
@@ -285,6 +285,115 @@ describe("tool registration", () => {
     expect(engine.hasActiveWork()).toBe(false);
   });
 
+  function holdOverVoid(tool = hammer, options = {}) {
+    const engine = makeEngine({ quality: "high", ...options });
+    engine.registerTool(tool);
+    engine.setTool(tool.id);
+    // A miss isolates the swing from the particles and shake of a hit.
+    engine.onPage = () => false;
+    engine.container.dispatchEvent(pointerEvent("pointerdown", 240, 200));
+    return engine;
+  }
+
+  test("the held Hammer finishes its downswing and drains outstanding work before sleeping", () => {
+    const engine = holdOverVoid();
+    const start = engine.lastTime;
+    engine.frame(start + 50);
+    expect(engine.hasActiveWork()).toBe(true);
+    let ticks = 0;
+    engine.registerTool({
+      id: "fuse",
+      hasPendingWork: () => ticks < 2,
+      backgroundTick: () => ticks++,
+    });
+    engine.frame(start + 70);
+    engine.frame(start + 90);
+    expect(ticks).toBe(2);
+    expect(engine.frameClockSleeping).toBe(false);
+    engine.monitor.record = () => "balanced";
+    engine.frame(start + 110);
+    expect(engine.qualityTier).toBe("balanced");
+    expect(engine.frameClockSleeping).toBe(false);
+    engine.monitor.record = () => null;
+    engine.frame(start + 130);
+    expect(engine.frameClockSleeping).toBe(true);
+    expect(engine.pointerDown).toBe(true);
+    engine.markSurface(100, 100, 5);
+    expect(engine.frameClockSleeping).toBe(false);
+  });
+
+  test("copies, ticking tools and the animated Broom keep their held frames", async () => {
+    const { broom } = await import("../src/tools.ts");
+    const ticking = { ...hammer, tick() {}, hasPendingWork: () => false };
+    for (const tool of [{ ...hammer }, ticking, broom]) {
+      const engine = holdOverVoid(tool);
+      engine.frame(engine.lastTime + 100);
+      expect(engine.frameClockSleeping).toBe(false);
+    }
+    const engine = holdOverVoid(hammer, { toolStyle: "emoji" });
+    engine.frame(engine.lastTime + 100);
+    expect(engine.frameClockSleeping).toBe(false);
+  });
+
+  test("a custom art callback can retain its context across a held Hammer", () => {
+    let retained;
+    const engine = holdOverVoid({
+      ...hammer,
+      id: "custom",
+      art: (ctx) => {
+        retained = ctx;
+      },
+    });
+    engine.frame(engine.lastTime + 80);
+    window.dispatchEvent(pointerEvent("pointerup", 240, 200));
+    engine.registerTool(hammer);
+    engine.setTool(hammer.id);
+    engine.container.dispatchEvent(pointerEvent("pointerdown", 240, 200));
+    engine.frame(engine.lastTime + 100);
+    expect(retained).toBeDefined();
+    expect(engine.frameClockSleeping).toBe(false);
+    retained.fillRect(0, 0, 5, 5);
+    engine.frame(engine.lastTime + 20);
+    expect(retained.getImageData(0, 0, 1, 1).data[3]).toBe(0);
+  });
+
+  test("a host taking the effects context keeps the held frame loop running", () => {
+    const engine = holdOverVoid();
+    engine.frame(engine.lastTime + 80);
+    expect(engine.frameClockSleeping).toBe(true);
+    const ctx = engine.fxCtx;
+    expect(engine.raf).not.toBe(0);
+    ctx.fillRect(0, 0, 5, 5);
+    engine.frame(engine.lastTime + 20);
+    expect(engine.frameClockSleeping).toBe(false);
+    expect(ctx.getImageData(0, 0, 1, 1).data[3]).toBe(0);
+  });
+
+  test("ending a sleeping hold stamps the new frame clock even on cancel or a scripted strike", () => {
+    for (const end of [
+      () => window.dispatchEvent(pointerEvent("pointercancel", 240, 200)),
+      (engine) => engine.pause(),
+      (engine) => engine.clear(),
+      (engine) => engine.undo(),
+      (engine) => engine.strike(260, 210),
+    ]) {
+      const engine = holdOverVoid(hammer, { history: true });
+      engine.frame(engine.lastTime + 80);
+      expect(engine.frameClockSleeping).toBe(true);
+      engine.lastTime -= 10_000;
+      end(engine);
+      expect(engine.pointerDown).toBe(false);
+      expect(engine.frameClockSleeping).toBe(false);
+      expect(engine.pointerInput.artUpAt).toBe(engine.lastTime / 1000);
+      if (engine.paused) {
+        expect(engine.raf).toBe(0);
+        engine.resume();
+        expect(engine.raf).not.toBe(0);
+      }
+      engine.dispose();
+    }
+  });
+
   test("waking an idle scheduler does not integrate or report the sleeping interval", () => {
     const deltas = [];
     const tool = {
@@ -479,6 +588,94 @@ describe("pointer dispatch", () => {
 
     expect(ups).toBe(0);
     expect(heldStates.at(-1)).toBe(false);
+  });
+
+  describe("surface uploads", () => {
+    function trackMarks(engine) {
+      const layer = new ContentLayer();
+      layer.adopt(makeCanvas(800, 600, "#fff"), 800, 600);
+      // The test DOM has no WebGL. Mount the shaded canvas and inspect what
+      // the engine submits to the renderer before its upload/merge step.
+      layer.renderer.available = true;
+      engine.contentLayer = layer;
+      const direct = [];
+      const bounded = [];
+      layer.renderer.markDirty = (x0, y0, x1, y1, reconcile) => {
+        (reconcile ? direct : bounded).push([(x0 + x1) / 2, (y0 + y1) / 2]);
+      };
+      return { direct, bounded, layer };
+    }
+
+    test("water marks its wash alone, then a quick hammer tap gets both pointer marks", () => {
+      const engine = armed(makeEngine(), waterHose);
+      const { direct, bounded } = trackMarks(engine);
+      const now = performance.now();
+      engine.container.dispatchEvent(pointerEvent("pointerdown", 400, 300));
+      engine.frame(now + 20);
+      engine.frame(now + 40);
+      window.dispatchEvent(pointerEvent("pointerup", 400, 300));
+      engine.frame(now + 60);
+      expect(bounded).toContainEqual([400, 300]);
+      expect(direct).toEqual([]);
+
+      armed(engine, hammer);
+      engine.container.dispatchEvent(pointerEvent("pointerdown", 100, 120));
+      window.dispatchEvent(pointerEvent("pointerup", 700, 500));
+      engine.frame(now + 80);
+      expect(direct).toEqual([
+        [100, 120],
+        [700, 500],
+      ]);
+    });
+
+    test("first access on release covers the press, and a cached context works after clear", () => {
+      let ctx;
+      let start;
+      const engine = armed(makeEngine(), {
+        id: "stamp",
+        onDown(_engine, event) {
+          start = event;
+        },
+        onUp(engine) {
+          ctx ??= engine.surfaceCtx;
+          ctx.fillRect(start.x, start.y, 5, 5);
+        },
+      });
+      const { direct } = trackMarks(engine);
+      engine.container.dispatchEvent(pointerEvent("pointerdown", 100, 120));
+      window.dispatchEvent(pointerEvent("pointerup", 700, 500));
+      engine.frame(performance.now() + 20);
+      expect(direct).toContainEqual([100, 120]);
+      expect(direct).toContainEqual([700, 500]);
+
+      engine.clear();
+      engine.strike(300, 300);
+      expect(direct).toContainEqual([300, 300]);
+    });
+
+    test("a caller can retain the concrete page canvas through engine.content", () => {
+      const engine = armed(makeEngine(), waterHose);
+      const { direct } = trackMarks(engine);
+      const ctx = engine.content.surface.getContext("2d");
+      engine.container.dispatchEvent(pointerEvent("pointerdown", 300, 300));
+      ctx.fillRect(300, 300, 5, 5);
+      engine.frame(performance.now() + 20);
+      expect(direct).toContainEqual([300, 300]);
+    });
+
+    test("a context cached from the 2D fallback remains covered after GL recovery", () => {
+      let ctx;
+      const engine = armed(makeEngine(), {
+        id: "stamp",
+        onDown: (_engine, event) => ctx.fillRect(event.x, event.y, 5, 5),
+      });
+      const { layer, direct } = trackMarks(engine);
+      layer.renderer.available = false;
+      ctx = layer.canvas.getContext("2d");
+      layer.renderer.available = true;
+      engine.strike(200, 250);
+      expect(direct).toEqual([[200, 250]]);
+    });
   });
 
   describe("scrolling under a still pointer", () => {
@@ -721,6 +918,25 @@ describe("layout tracking", () => {
   // wound.
   const menuOpen = { width: 1024, height: 768, page: 900 };
   const menuClosed = { width: 1024, height: 768, page: 300 };
+
+  test("live refresh still presents while a held Hammer sleeps", async () => {
+    const engine = makeEngine({ captureMode: "live", liveRefreshMs: 0 });
+    const { repaints } = stubCapture(engine, { live: true });
+    engine.registerTool(hammer);
+    engine.setTool(hammer.id);
+    engine.onPage = () => false;
+    engine.container.dispatchEvent(pointerEvent("pointerdown", 240, 200));
+    engine.frame(engine.lastTime + 80);
+    expect(engine.frameClockSleeping).toBe(true);
+
+    let presents = 0;
+    engine.contentLayer.present = () => presents++;
+    await engine.refreshContent();
+
+    expect(repaints).toEqual([engine.height]);
+    expect(presents).toBe(1);
+    expect(engine.pointerDown).toBe(true);
+  });
 
   test("a menu that closes on a live page costs no damage and does not freeze it", async () => {
     const engine = makeEngine({ captureMode: "live", liveRefreshMs: 0, history: true });

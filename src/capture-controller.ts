@@ -22,12 +22,19 @@
  * nothing left to measure.
  */
 
-import { MAX_CAPTURE_HEIGHT, measureCapture, pickPixelRatio, resolvePageBackdrop } from "./capture";
+import {
+  defaultCaptureFilter,
+  MAX_CAPTURE_HEIGHT,
+  measureCapture,
+  pickPixelRatio,
+  resolvePageBackdrop,
+} from "./capture";
 import { ContentLayer } from "./content";
 import { harvestElements, type PageElement } from "./elements";
-import { LiveContentSource, supportsLiveCapture } from "./live";
+import { firstRepaint, hideLiveRoot, LiveContentSource, supportsLiveCapture } from "./live";
 import type { Overlay } from "./overlay";
 import type { PerfCounterSink } from "./perf-counters";
+import { makeSelectFilter, mayCopyStyles } from "./snapshot-select";
 import { DEFAULT_SURFACE_PARAMS, type SurfaceParams } from "./surface";
 import { buildTextMask } from "./textmask";
 import type { CaptureMode, CaptureStatus, EngineErrorScope } from "./types";
@@ -77,11 +84,131 @@ export interface CaptureHost {
  */
 const MAX_RESIZE_RETRIES = 3;
 
+function hasPlainContent(box: HTMLElement, summary: HTMLElement | null) {
+  // Keep definitions, reference targets, controls and other special elements.
+  // Even plain rows can contribute image requests or a font to the snapshot.
+  // Named controls on a form can shadow its DOM methods.
+  if (Element.prototype.closest.call(box, 'bdi, [dir="auto" i]')) return false;
+  const font = getComputedStyle(box).fontFamily;
+  for (const child of Element.prototype.querySelectorAll.call(box, "*")) {
+    if (child === summary) continue;
+    if (
+      !(child instanceof HTMLElement) ||
+      (!/^(div|section|p|span|b|strong|i|em|small|a|ul|ol|li|br|table|caption|colgroup|col|thead|tbody|tfoot|tr|th|td)$/.test(
+        child.localName,
+      ) &&
+        (summary || !/^(article|h[1-6]|time|code)$/.test(child.localName))) ||
+      child.matches("[id], [name], [is]")
+    ) {
+      return false;
+    }
+    const style = getComputedStyle(child);
+    if (
+      style.fontFamily !== font ||
+      (style.backgroundImage && style.backgroundImage !== "none") ||
+      (style.maskImage && style.maskImage !== "none")
+    ) {
+      return false;
+    }
+    // Stay clear of counters, generated content and positioned descendants
+    // inside disclosures. These rows are not display:none.
+    if (
+      summary &&
+      (style.position !== "static" ||
+        style.display.includes("list-item") ||
+        style.counterIncrement !== "none" ||
+        style.counterReset !== "none" ||
+        style.counterSet !== "none" ||
+        getComputedStyle(child, "::before").content !== "none" ||
+        getComputedStyle(child, "::after").content !== "none")
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function closedSummary(details: HTMLElement) {
+  const summary = details.firstElementChild;
+  const parent = details.parentElement;
+  if (
+    details.hasAttribute("open") ||
+    details.childElementCount < 2 ||
+    details.hasAttribute("name") ||
+    !parent ||
+    parent.closest("details") ||
+    !(summary instanceof HTMLElement) ||
+    summary.localName !== "summary" ||
+    summary.childElementCount ||
+    summary.hasAttribute("is") ||
+    !defaultCaptureFilter(summary) ||
+    !globalThis.CSS?.supports?.("selector(::details-content)")
+  ) {
+    return null;
+  }
+  // A closed details can show its contents through author CSS. Only rely on
+  // a hidden block with the native summary in ordinary block flow.
+  const content = getComputedStyle(details, "::details-content");
+  const label = getComputedStyle(summary);
+  const box = getComputedStyle(details);
+  if (
+    content.contentVisibility !== "hidden" ||
+    content.display !== "block" ||
+    content.height !== "0px" ||
+    label.display !== "list-item" ||
+    label.position !== "static" ||
+    box.display !== "block" ||
+    box.position !== "static" ||
+    getComputedStyle(parent).display !== "block"
+  ) {
+    return null;
+  }
+  return summary;
+}
+
+function makeSnapshotFilter(root: HTMLElement) {
+  const include = makeSelectFilter(root);
+  const keepOnly = new WeakMap<Element, HTMLElement | null>();
+  let canPrune: boolean | undefined;
+  return (node: Node) => {
+    const onlyChild = node.parentElement ? keepOnly.get(node.parentElement) : undefined;
+    if (onlyChild !== undefined && node !== onlyChild) return false;
+    if (!include(node)) return false;
+    // Keep the container itself. html-to-image asks about each child before
+    // descending, so rejecting just the direct children cuts off that walk.
+    if (
+      canPrune === false ||
+      !(node instanceof HTMLElement) ||
+      !node.childElementCount ||
+      node.hasAttribute("is")
+    ) {
+      return true;
+    }
+    let summary: HTMLElement | null = null;
+    if (node.localName === "details") {
+      summary = closedSummary(node);
+      if (!summary) return true;
+    } else if (
+      !/^(div|section|article|aside|nav|ul|ol|pre|table|dialog|form)$/.test(node.localName) ||
+      (node.localName === "dialog" && node.hasAttribute("open")) ||
+      getComputedStyle(node).display !== "none"
+    ) {
+      return true;
+    }
+    if ((canPrune ??= !mayCopyStyles(root)) && hasPlainContent(node, summary)) {
+      keepOnly.set(node, summary);
+    }
+    return true;
+  };
+}
+
 export class CaptureController {
   /** Non-null once a capture has been attempted; `ready` once one succeeded. */
   private layer: ContentLayer | null = null;
   /** Non-null only while live mode is actually in use. */
   private liveSource: LiveContentSource | null = null;
+  /** Check once for CSS that reacts to the body's new style attribute. */
+  private initialLayout?: string;
   /** Shader settings for the destructible surface, applied on every capture. */
   private readonly surfaceParams: SurfaceParams;
   /** False when the host asked for `surface: false` — mount the 2D canvas raw. */
@@ -214,6 +341,15 @@ export class CaptureController {
     if (document.hidden) return;
     this.refreshing = true;
     try {
+      // Settle the initial mirror before measuring. A resize or disposal can
+      // take over while we wait for its paint record.
+      const layout = this.initialLayout;
+      let initial: HTMLCanvasElement | null = null;
+      if (layout && this.liveSource.canRepaint) {
+        // If inspecting the mirror fails, the regular capture can still work.
+        initial = await this.liveSource[firstRepaint]().catch(() => null);
+        if (this.disposed || this.capturing || !layer.ready || !layer.live) return;
+      }
       const doc = this.host.docSize();
       // A page shorter than the copy still fits on it. Waiting for the two to
       // match would freeze the picture while an animation moves the page's end.
@@ -222,18 +358,28 @@ export class CaptureController {
       // A reflow invalidates the whole capture; the resize handler owns that.
       if (geometry.width !== layer.width || geometry.height !== layer.height) return;
 
+      // On the first refresh, check for CSS reacting to the new body style.
+      if (
+        initial &&
+        (!this.liveSource.canRepaint ||
+          layout !== JSON.stringify([geometry, resolvePageBackdrop(this.root)]))
+      ) {
+        initial = null;
+      }
+
       // Fast path: the mirror is already mounted and its animations run in step
       // with the page's, so a refresh is one draw call rather than a clone of
       // the whole DOM. Falls through to the full capture when the browser has
       // no paint events, or when the paint record went stale.
       const raster =
-        this.liveSource.repaint() ??
+        (layout ? initial : this.liveSource.repaint()) ??
         (await this.liveSource.capture(this.root, geometry.width, geometry.height, layer.dpr, {
           source: geometry.source,
           rootSize: geometry.rootSize,
           backdrop: resolvePageBackdrop(this.root),
           filter: this.settings.filter,
         }));
+      this.initialLayout = undefined;
       if (this.disposed) return;
       // Refresh only what the user can see plus a screen either side — the page
       // below the fold keeps last refresh's (still pristine) pixels.
@@ -324,10 +470,21 @@ export class CaptureController {
     if (this.disposed) return false;
 
     layer.live = false;
-    await layer.capture(this.root!, geometry.width, geometry.height, this.settings.filter, {
+    // A use reference can pull styles into the clone, so this tree is
+    // ineligible. Preserve the original filter for the SVG capture path.
+    const filter =
+      this.settings.filter === defaultCaptureFilter &&
+      !Element.prototype.querySelector.call(this.root!, "use")
+        ? makeSnapshotFilter(this.root!)
+        : this.settings.filter;
+    await layer.capture(this.root!, geometry.width, geometry.height, filter, {
       source: geometry.source,
+      hostFilter: this.settings.filter,
       rootSize: geometry.rootSize,
       backdrop,
+      // A host filter may have side effects. Only the built-in filter can
+      // safely run a second time during font discovery.
+      fontFilter: this.settings.filter === defaultCaptureFilter ? defaultCaptureFilter : undefined,
     });
     if (!this.disposed) {
       this.liveSource?.dispose();
@@ -351,6 +508,7 @@ export class CaptureController {
       filter: this.settings.filter,
     });
     if (this.disposed) throw new Error("disposed");
+    this.initialLayout = JSON.stringify([geometry, backdrop]);
     // Set before adopt: `adopt` resets the wound buffers, and `live` decides
     // whether damage is recorded into them at all.
     layer.live = true;
@@ -397,7 +555,8 @@ export class CaptureController {
     }
     // Our own container un-hides itself — visibility, unlike display, can be
     // re-enabled on descendants.
-    this.root.style.visibility = "hidden";
+    if (this.liveSource?.canRepaint && this.initialLayout) this.liveSource[hideLiveRoot](this.root);
+    else this.root.style.visibility = "hidden";
     this.host.overlay.container.style.visibility = "visible";
     this.host.overlay.showVoid(true);
   }

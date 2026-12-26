@@ -1,6 +1,8 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { act, createElement } from "react";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { act, createElement, StrictMode } from "react";
+import * as ReactDOM from "react-dom";
 import { createRoot } from "react-dom/client";
+import { renderToString } from "react-dom/server";
 import { RageLayer } from "../src/react/RageLayer.tsx";
 import { broom, hammer } from "../src/tools.ts";
 import { setViewport } from "./support/dom.mjs";
@@ -18,18 +20,19 @@ function buttonNamed(label) {
   return buttons().find((button) => button.getAttribute("aria-label") === label);
 }
 
-async function mount(props = {}) {
-  host = document.createElement("div");
-  document.body.append(host);
-  root = createRoot(host);
+async function render(props = {}) {
+  if (!root) {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  }
   await act(async () => {
-    root.render(
-      createElement(RageLayer, {
-        tools: [hammer],
-        engineOptions: { captureContent: false },
-        ...props,
-      }),
-    );
+    const layer = createElement(RageLayer, {
+      tools: [hammer],
+      engineOptions: { captureContent: false },
+      ...props,
+    });
+    root.render(createElement(StrictMode, null, layer));
   });
 }
 
@@ -44,8 +47,49 @@ afterEach(async () => {
 });
 
 describe("shared toolbar state", () => {
+  test("leaves the portal out of server markup", () => {
+    expect(renderToString(createElement(RageLayer))).toBe("");
+  });
+
+  test("reuses the portal across parent renders and updates it for focus and selection", async () => {
+    const renderParent = () =>
+      render({
+        tools: [hammer, broom],
+        engineOptions: { captureContent: false, reducedMotion: true },
+        debugGlobal: true,
+      });
+    const portal = spyOn(ReactDOM, "createPortal");
+    try {
+      await renderParent();
+      const engine = window.__rageLayer;
+      const first = buttonNamed(hammer.name);
+      const second = buttonNamed(broom.name);
+      expect(document.activeElement).toBe(first);
+      expect(document.querySelector('[role="toolbar"]').style.animation).toBe("none");
+      portal.mockClear();
+      await renderParent();
+      expect(portal).not.toHaveBeenCalled();
+      expect(window.__rageLayer).toBe(engine);
+
+      await act(async () => {
+        first.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      });
+      expect(portal).toHaveBeenCalled();
+      expect(document.activeElement).toBe(second);
+      expect(second.tabIndex).toBe(0);
+      expect(document.querySelector(".rl-hint-pill").textContent).toContain(broom.hint);
+
+      await renderParent();
+      await act(async () => second.click());
+      expect(second.getAttribute("aria-pressed")).toBe("true");
+      expect(engine.tool.id).toBe(broom.id);
+    } finally {
+      portal.mockRestore();
+    }
+  });
+
   test("renders translated labels and a visible tool instruction", async () => {
-    await mount({ strings: { toolbarLabel: "Outils de destruction" } });
+    await render({ strings: { toolbarLabel: "Outils de destruction" } });
 
     expect(document.querySelector('[role="toolbar"]').getAttribute("aria-label")).toBe(
       "Outils de destruction",
@@ -55,7 +99,7 @@ describe("shared toolbar state", () => {
   });
 
   test("touching a tool updates the persistent instruction", async () => {
-    await mount({ tools: [hammer, broom] });
+    await render({ tools: [hammer, broom] });
 
     await act(async () => {
       buttonNamed(broom.name).dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
@@ -66,7 +110,7 @@ describe("shared toolbar state", () => {
   });
 
   test("unmounting disposes the engine and removes the portal", async () => {
-    await mount({ debugGlobal: true });
+    await render({ debugGlobal: true });
     const engine = window.__rageLayer;
 
     await act(async () => root.unmount());

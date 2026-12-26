@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { defaultCaptureFilter } from "../src/capture.ts";
 import { CaptureController } from "../src/capture-controller.ts";
 import { ContentLayer } from "../src/content.ts";
 import { Overlay } from "../src/overlay.ts";
-import { makeCanvas, setViewport } from "./support/dom.mjs";
+import { makeCanvas, setViewport, stubRect } from "./support/dom.mjs";
 
 /**
  * The controller's job is to be the thing that never breaks the toy: whichever
@@ -73,6 +74,245 @@ afterEach(() => {
 });
 
 describe("CaptureController", () => {
+  // html-to-image keeps the root and asks about each child before cloning it.
+  // Record that walk at the snapshot boundary without relying on SVG decode.
+  async function snapshot(root, filter = defaultCaptureFilter) {
+    const { controller, events } = makeController({ root, filter });
+    const layer = makeLayer();
+    const kept = [];
+    layer.capture = async (node, _width, _height, include) => {
+      function visit(parent) {
+        for (const child of parent.childNodes) {
+          if (!include(child)) continue;
+          kept.push(child);
+          visit(child);
+        }
+      }
+      visit(node);
+    };
+    controller.install(layer);
+    await controller.capture();
+    controller.dispose();
+    expect(events.errors).toEqual([]);
+    return kept;
+  }
+
+  test("form controls cannot mask the capture root's selector methods", async () => {
+    const root = document.createElement("form");
+    root.innerHTML =
+      '<input name="querySelector"><input name="querySelectorAll"><div style="display:none"><span>Hidden</span></div>';
+    // Simulate the HTMLFormElement named properties in browsers.
+    for (const input of root.children) {
+      if (input.name) Object.defineProperty(root, input.name, { value: input });
+    }
+    document.body.append(root);
+    expect(await snapshot(root)).toContain(root.firstElementChild);
+  });
+
+  test("only the default snapshot skips plain content inside display:none containers", async () => {
+    const root = document.createElement("main");
+    root.innerHTML = `<section style="display:none">text<div><b>Row</b></div></section><aside data-ragelayer-ignore></aside>`;
+    document.body.append(root);
+    const box = root.firstElementChild;
+    const row = box.firstElementChild;
+    expect(await snapshot(root)).toEqual([box]);
+    expect(defaultCaptureFilter(row)).toBe(true);
+    expect(await snapshot(root, (node) => defaultCaptureFilter(node))).toContain(row);
+
+    box.hidden = true;
+    box.style.display = "block";
+    expect(await snapshot(root)).toContain(row);
+    box.hidden = false;
+    box.style.visibility = "hidden";
+    row.style.visibility = "visible";
+    expect(await snapshot(root)).toContain(row);
+  });
+
+  test("snapshot keeps references, resources and special content in hidden branches", async () => {
+    const root = document.createElement("main");
+    document.body.append(root);
+    for (const content of [
+      '<span id="target">label</span>',
+      '<svg><defs id="symbol"></defs></svg>',
+      '<span style="background-image:url(/tile.png)">tile</span>',
+      '<span style="font-family:monospace">code</span>',
+      "<select><option>choice</option></select>",
+      "<slot></slot>",
+    ]) {
+      root.innerHTML = `<div style="display:none"><b>Row</b>${content}</div>`;
+      expect(await snapshot(root)).toContain(root.querySelector("b"));
+    }
+  });
+
+  test("hidden tables, dialogs and forms keep their containers and recheck display", async () => {
+    const root = document.createElement("main");
+    document.body.append(root);
+    for (const markup of [
+      "<table><caption>Sales</caption><colgroup><col></colgroup>" +
+        "<thead><tr><th>Price</th></tr></thead><tbody><tr><td>10</td></tr></tbody>" +
+        "<tfoot><tr><td>Total</td></tr></tfoot></table>",
+      "<dialog><div><b>Pending</b></div></dialog>",
+      "<form><span>Pending</span></form>",
+    ]) {
+      root.innerHTML = markup;
+      const box = root.firstElementChild;
+      const row = box.firstElementChild;
+      box.style.display = "none";
+      expect(await snapshot(root)).toEqual([box]);
+      expect(await snapshot(root, (node) => defaultCaptureFilter(node))).toContain(row);
+      if (box.localName === "dialog") {
+        box.setAttribute("open", "");
+        expect(await snapshot(root)).toContain(row);
+        box.removeAttribute("open");
+      }
+      box.style.display = "block";
+      expect(await snapshot(root)).toContain(row);
+    }
+  });
+
+  test("hidden forms retain controls, reference targets and copied styles", async () => {
+    const root = document.createElement("main");
+    document.body.append(root);
+    for (const content of [
+      '<input type="hidden">',
+      '<span id="error">Required</span>',
+      '<a name="target">Link</a>',
+      "<style>form:empty { color: red }</style>",
+    ]) {
+      root.innerHTML = `<form style="display:none"><b>Row</b>${content}</form>`;
+      expect(await snapshot(root)).toContain(root.querySelector("b"));
+    }
+  });
+
+  test("hidden article cards and code listings skip only plain content", async () => {
+    const root = document.createElement("main");
+    document.body.append(root);
+    for (const markup of [
+      "<section><article><h2>Balance</h2><time>2026</time></article></section>",
+      "<pre><code><span>const</span> x = 1;</code></pre>",
+    ]) {
+      root.innerHTML = markup;
+      const box = root.firstElementChild;
+      const child = box.firstElementChild;
+      box.style.display = "none";
+      expect(await snapshot(root)).toEqual([box]);
+      expect(await snapshot(root, (node) => defaultCaptureFilter(node))).toContain(child);
+      root.dir = "auto";
+      expect(await snapshot(root)).toContain(child);
+      root.removeAttribute("dir");
+      for (const attr of ["id", "name", "is"]) {
+        child.setAttribute(attr, "custom-item");
+        expect(await snapshot(root)).toContain(child);
+        child.removeAttribute(attr);
+      }
+      box.style.display = "block";
+      expect(await snapshot(root)).toContain(child);
+    }
+  });
+
+  test("unverified closed details and datalists keep their children", async () => {
+    const root = document.createElement("main");
+    root.innerHTML = `<details><summary>More</summary><div>Expandable</div></details>
+      <input type="range" list="ticks"><datalist id="ticks"><option value="20"></option></datalist>`;
+    document.body.append(root);
+    const kept = await snapshot(root);
+    for (const child of root.querySelectorAll("summary, div, option")) {
+      expect(kept).toContain(child);
+    }
+  });
+
+  test("a closed disclosure needs a retained summary and plain, independent rows", async () => {
+    const root = document.createElement("main");
+    document.body.append(root);
+    const original = globalThis.getComputedStyle;
+    const css = Object.getOwnPropertyDescriptor(globalThis, "CSS");
+    // Supply the native disclosure styles that happy-dom does not implement.
+    globalThis.getComputedStyle = (node, pseudo) => {
+      if (node !== root && !node.closest("details")) return original(node, pseudo);
+      if (pseudo === "::details-content") {
+        return { contentVisibility: "hidden", display: "block", height: "0px" };
+      }
+      if (pseudo) return { content: "none" };
+      return {
+        display: node.localName === "summary" ? "list-item" : "block",
+        position: "static",
+        counterIncrement: node.style.counterIncrement || "none",
+        counterSet: "none",
+        counterReset: "none",
+        fontFamily: "sans-serif",
+      };
+    };
+    try {
+      const label = "<summary>More</summary>";
+      function setup(before, after = "") {
+        root.innerHTML = `<details>${before}<div>Row</div>${after}</details>`;
+        return root.querySelector("div");
+      }
+      const row = setup(label);
+      expect(await snapshot(root)).not.toContain(row);
+      expect(await snapshot(root, (node) => defaultCaptureFilter(node))).toContain(row);
+      row.parentElement.open = true;
+      expect(await snapshot(root)).toContain(row);
+
+      const table = "<table><tr><td>Row</td></tr></table>";
+      setup(label, table);
+      const summary = root.querySelector("summary");
+      const cell = root.querySelector("td");
+      const closed = await snapshot(root);
+      expect(closed).not.toContain(cell);
+      expect(closed).toContain(summary.firstChild);
+      expect(await snapshot(root, (node) => defaultCaptureFilter(node))).toContain(cell);
+      root.firstElementChild.open = true;
+      expect(await snapshot(root)).toContain(cell);
+
+      for (const fallback of [
+        ["<summary data-ragelayer-ignore>More</summary>"],
+        ["", label],
+        [label, label],
+        [label, "<details>Nested</details>"],
+        [label, "<input>"],
+        [label, `<details>${label}${table}</details>`],
+        [label, '<table><tr><td id="target">Row</td></tr></table>'],
+        [label, '<table><tr style="counter-increment:row"><td>Row</td></tr></table>'],
+        [label, "<table><tr><td><input></td></tr></table>"],
+        [label, `<article>${table}</article>`],
+        [label, "<table><tr><td><code>Row</code></td></tr></table>"],
+        [label, "<article>Card</article>"],
+        [label, "<h2>Title</h2>"],
+        [label, "<time>2026</time>"],
+        [label, "<code>value</code>"],
+        [label, "<style></style>"],
+        [label, '<span style="counter-increment:chapter"></span>'],
+      ]) {
+        const kept = setup(...fallback);
+        expect(await snapshot(root)).toContain(kept);
+      }
+      // happy-dom returns a new CSS object on each access.
+      Object.defineProperty(globalThis, "CSS", {
+        configurable: true,
+        value: { supports: () => false },
+      });
+      const unsupported = setup(label);
+      expect(await snapshot(root)).toContain(unsupported);
+    } finally {
+      globalThis.getComputedStyle = original;
+      Object.defineProperty(globalThis, "CSS", css);
+    }
+  });
+
+  test("copied styles and shadow trees can depend on hidden children elsewhere", async () => {
+    const root = document.createElement("main");
+    root.innerHTML = `<div style="display:none"><span>Row</span></div><section></section>`;
+    document.body.append(root);
+    const row = root.querySelector("span");
+    const host = root.lastElementChild;
+    host.innerHTML = "<style>main:has(div:empty) { color: red !important }</style>";
+    expect(await snapshot(root)).toContain(row);
+    host.replaceChildren();
+    host.attachShadow({ mode: "open" }).innerHTML = "<slot></slot>";
+    expect(await snapshot(root)).toContain(row);
+  });
+
   test("starts idle with no content", () => {
     const { controller } = makeController();
     expect(controller.captureStatus).toBe("idle");
@@ -134,6 +374,38 @@ describe("CaptureController", () => {
     const { controller, events } = makeController();
     await Promise.all([controller.capture(), controller.capture()]);
     expect(events.settled).toHaveLength(1);
+  });
+
+  test("dispose releases snapshot pins immediately and a late failure leaves host edits alone", async () => {
+    const root = document.createElement("main");
+    const header = stubRect(document.createElement("header"), { width: WIDTH, height: 40 });
+    const button = stubRect(document.createElement("button"), { width: 50, height: 50 });
+    header.style.position = "sticky";
+    button.style.position = "fixed";
+    root.append(header, button);
+    document.body.append(root);
+    const positions = () => [header.style.position, button.style.position];
+    let during;
+    let after;
+    const { controller } = makeController({
+      root,
+      // The rasterizer calls the filter while cloning, before its promise settles.
+      filter() {
+        during = positions();
+        button.remove();
+        controller.dispose();
+        after = positions();
+        header.style.top = "9px";
+        button.style.bottom = "17px";
+        throw new Error("snapshot failed after disposal");
+      },
+    });
+
+    await controller.capture();
+    expect(during).toEqual(["relative", "absolute"]);
+    expect(after).toEqual(["sticky", "fixed"]);
+    expect(header.style.top).toBe("9px");
+    expect(button.style.bottom).toBe("17px");
   });
 
   test("harvesting is skipped when physics is off", async () => {

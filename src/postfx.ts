@@ -164,7 +164,15 @@ interface PostFXUniforms {
   compositeAberration: WebGLUniformLocation | null;
 }
 
+/** Bounds of the entire source, in device pixels from the top left. */
+export interface ArtBounds {
+  x: number;
+  y: number;
+  radius: number;
+}
+
 export interface PostFXParams {
+  artBounds?: ArtBounds;
   /** Bloom intensity, 0 disables the blur passes entirely. */
   bloom: number;
   /** Heat-haze displacement, in UV units at full heat. */
@@ -547,7 +555,31 @@ export class PostFX {
     gl.uniform1f(uniforms.compositeHeatStrength, params.heat);
     gl.uniform1f(uniforms.compositeAberration, params.aberration);
     gl.activeTexture(gl.TEXTURE0);
-    this.draw(null);
+    const art = params.artBounds;
+    if (
+      art &&
+      !bloomOn &&
+      Math.abs(params.heat) <= 0.012 &&
+      Math.abs(params.aberration) <= 0.006 &&
+      fx.width === this.w &&
+      fx.height === this.h
+    ) {
+      // FRAG_COMPOSITE displaces at most .012 UV for heat and .005 for
+      // radial split. Leave room for mediump rounding and bilinear taps.
+      const r = Math.ceil(art.radius + 0.03 * Math.max(this.w, this.h)) + 2;
+      const x = Math.round(art.x);
+      const y = this.h - Math.round(art.y);
+      this.clear();
+      gl.enable(gl.SCISSOR_TEST);
+      try {
+        gl.scissor(x - r, y - r, 2 * r, 2 * r);
+        this.draw(null);
+      } finally {
+        gl.disable(gl.SCISSOR_TEST);
+      }
+    } else {
+      this.draw(null);
+    }
     this.timer?.end();
   }
 

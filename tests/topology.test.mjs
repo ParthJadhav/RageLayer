@@ -47,6 +47,70 @@ describe("topology scan bounds", () => {
 });
 
 describe("material topology", () => {
+  test("equal corner pieces keep the first sheet and release the rest in scan order", () => {
+    const pieces = findDetachedPolygons(
+      {
+        width: 93,
+        height: 93,
+        stateAt: (x, y) => (Math.floor(x / 3) === 15 || Math.floor(y / 3) === 15 ? 2 : 1),
+      },
+      { x0: 0, y0: 0, x1: 93, y1: 93 },
+    );
+    expect(pieces).toEqual([
+      [48, 0, 93, 0, 93, 45, 48, 45],
+      [0, 48, 45, 48, 45, 93, 0, 93],
+      [48, 48, 93, 48, 93, 93, 48, 93],
+    ]);
+  });
+
+  test("diagonal contact cannot join islands or transmit damage across pristine void", () => {
+    const pieces = findDetachedPolygons(
+      {
+        width: 150,
+        height: 150,
+        stateAt(x, y) {
+          if (x >= 42 && x < 60 && y >= 42 && y < 60) return 1;
+          if (x >= 60 && x < 78 && y >= 60 && y < 78) return 1;
+          if (x >= 42 && x < 57 && y >= 78 && y < 99) return 1;
+          // The first island touches damage on its right. The second sees
+          // only diagonal damage. The third has 35 cells, just under 320px².
+          if (x >= 60 && x < 63 && y >= 54 && y < 57) return 2;
+          if (x >= 57 && x < 60 && y >= 78 && y < 81) return 2;
+          return 0;
+        },
+      },
+      { x0: 54, y0: 54, x1: 90, y1: 90 },
+    );
+    expect(pieces).toEqual([[42, 42, 60, 42, 60, 60, 42, 60]]);
+  });
+
+  test("custom sources receive both probes in order even on void and clipped cells", () => {
+    const probes = [];
+    findDetachedPolygons(
+      {
+        width: 12.5,
+        height: 12.5,
+        stateAt(x, y) {
+          probes.push([x, y]);
+          return 0;
+        },
+      },
+      { x0: 0, y0: 0, x1: 12, y1: 12 },
+    );
+    const offset = 3 * 0.28;
+    expect(probes).toHaveLength(50);
+    expect(probes.slice(0, 4)).toEqual([
+      [1.5, 1.5],
+      [1.5 - offset, 1.5 - offset],
+      [4.5, 1.5],
+      [4.5 + offset, 1.5 + offset],
+    ]);
+    expect(probes.slice(-2)).toEqual([
+      [12.49, 12.49],
+      [12.49 - offset, 12.49 - offset],
+    ]);
+  });
+
   test("an open cut releases nothing", () => {
     expect(
       detached(
