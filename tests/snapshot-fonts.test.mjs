@@ -136,6 +136,96 @@ test("ambiguous faces retain source order, local, data and format fallbacks afte
   expect(sheet.cssRules[0].style.getPropertyValue("src")).toBe(src);
 });
 
+test("only identical resolved font URLs share bytes, including across sheets", async () => {
+  const first = "https://host.test/fonts/a.woff2?v=1";
+  const second = "https://host.test/fonts/a.woff2?v=2";
+  const other = "https://cdn.test/fonts/a.woff2?v=1";
+  serve({ [first]: "one", [second]: "two", [other]: "three" });
+  const root = fixture(
+    [],
+    {
+      cssRules: [
+        rule('url("fonts/a.woff2?v=1") format("woff2")', { "font-weight": "100 500" }),
+        rule('url("fonts/a.woff2?v=2")', { "font-weight": "600" }),
+        rule(`url("${other}")`, { "font-style": "italic" }),
+      ],
+    },
+    {
+      href: "https://host.test/styles/theme.css",
+      cssRules: [
+        rule('url("../fonts/a.woff2?v=1")', { "font-family": "Alias", "font-weight": "700" }),
+      ],
+    },
+  );
+  root.style.fontFamily = '"Test Face", Alias';
+  const css = await fontCSS(root, () => true);
+  expect(requests).toEqual([first, second, other].map((url) => [url, undefined]));
+  expect(css.match(/base64,b25l/g)).toHaveLength(2);
+  expect(css).toContain('base64,b25l") format("woff2"); font-weight: 100 500');
+  expect(css).toContain('base64,dHdv"); font-weight: 600');
+  expect(css).toContain('base64,dGhyZWU="); font-style: italic');
+  expect(css).toContain(
+    'font-family: Alias; src: url("data:font/woff2;base64,b25l"); font-weight: 700',
+  );
+});
+
+test("overlapping and later captures each read their own shared font", async () => {
+  const root = fixture([], { cssRules: [rule("url(a)"), rule("url(a)")] });
+  const capture = () => fontCSS(root, () => true);
+  let count = 0;
+  globalThis.fetch = async () => new window.Response(String(++count));
+  const [first, second] = await Promise.all([capture(), capture()]);
+  expect(first.match(/base64,MQ==/g)).toHaveLength(2);
+  expect(second.match(/base64,Mg==/g)).toHaveLength(2);
+  expect((await capture()).match(/base64,Mw==/g)).toHaveLength(2);
+  expect(count).toBe(3);
+});
+
+test("a dropped shared font gets one more attempt for all its faces", async () => {
+  const root = fixture([], { cssRules: [rule("url(a)"), rule("url(a)"), rule("url(a)")] });
+  let count = 0;
+  globalThis.fetch = async () => {
+    if (++count === 1) throw new TypeError("disconnected");
+    return new window.Response("font");
+  };
+  const css = await fontCSS(root, () => true);
+  expect(count).toBe(2);
+  expect(css.match(/base64,Zm9udA==/g)).toHaveLength(3);
+});
+
+test("aborting a shared font does not start another fetch", async () => {
+  const root = fixture([], { cssRules: [rule("url(a)"), rule("url(a)")] });
+  const controller = new AbortController();
+  const signals = [];
+  globalThis.fetch = (_url, { signal }) => {
+    signals.push(signal);
+    return new Promise((_, reject) => {
+      if (signal.aborted) reject(signal.reason);
+      else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  };
+  const pending = prepareFonts(root, () => true, controller.signal);
+  controller.abort();
+  expect(await pending).toBeUndefined();
+  expect(signals).toEqual([controller.signal]);
+});
+
+test("a persistent shared failure preserves each face's next source", async () => {
+  const src = 'url("broken"), url("ok")';
+  const root = fixture([], { cssRules: [rule(src), rule(src), rule(src)] });
+  let failures = 0;
+  globalThis.fetch = async (url) => {
+    if (url.endsWith("/broken")) {
+      failures++;
+      return new window.Response("denied", { status: 503 });
+    }
+    return new window.Response("font");
+  };
+  const css = await fontCSS(root, () => true);
+  expect(failures).toBe(2);
+  expect(css.match(/url\("data:,"\), url\("data:[^"]*;base64,Zm9udA=="\)/g)).toHaveLength(3);
+});
+
 test("a blocked sheet cannot suppress fonts from a readable sibling", async () => {
   const href = "https://blocked.test/style.css";
   serve({ [href]: false });

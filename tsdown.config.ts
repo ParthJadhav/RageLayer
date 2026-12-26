@@ -16,6 +16,8 @@ export default defineConfig({
     "toolbar/index": "src/toolbar-entry.ts",
   },
   format: ["esm"],
+  // Source maps already identify modules. Omit redundant region comments.
+  inputOptions: { experimental: { attachDebugInfo: "none" } },
   platform: "browser",
   target: "es2020",
   dts: true,

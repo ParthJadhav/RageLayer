@@ -26,22 +26,17 @@ function inactive({ media }: (CSSStyleSheet | CSSRule) & { media?: MediaList }) 
   return media?.mediaText && !matchMedia(media.mediaText).matches;
 }
 
-async function embed(rule: CSSFontFaceRule, base: string, signal?: AbortSignal) {
+async function embed(rule: CSSFontFaceRule, base: string, file: (url: string) => Promise<string>) {
   // Rewrite only URLs in the CSSOM-serialized src. Keep format(), tech(),
   // local(), data URLs and the original fallback order intact.
   const src = rule.style.getPropertyValue("src");
   const urls = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|url\((["']?)(.*?)\1\)/g;
   // Quoted strings outside url() are opaque, even in local("url(...)").
   const sources = await Promise.all(
-    Array.from(src.matchAll(urls), async ([token, , url]) => {
+    Array.from(src.matchAll(urls), ([token, , url]) => {
       if (!url || /^data:/i.test(url)) return token;
-      // Reuse the rasterizer's encoder without its filename-only font cache.
-      // Leave a failed source syntactically valid so the next one can load.
       try {
-        const data = await fetchAsDataURL(new URL(url, base).href, { signal }, ({ res, result }) =>
-          res.ok ? result : "data:,",
-        );
-        return `url(${JSON.stringify(data)})`;
+        return file(new URL(url, base).href);
       } catch {
         return 'url("data:,")';
       }
@@ -98,6 +93,30 @@ export async function fontCSS(
     return known[id] && known[id + range(style.getPropertyValue("unicode-range"))];
   }
 
+  // Share the encoded source across faces and imports in this capture only.
+  // Keep the entire resolved URL, including query parameters.
+  const files = new Map<string, { source: Promise<string>; shared: boolean }>();
+  function file(url: string) {
+    const existing = files.get(url);
+    if (existing) {
+      existing.shared = true;
+      return existing.source;
+    }
+    const request = () =>
+      fetchAsDataURL(url, { signal }, ({ res, result }) =>
+        res.ok ? `url(${JSON.stringify(result)})` : "",
+      ).catch(() => "");
+    const source = request().then(async (value) => {
+      // A dropped response must not strand every alias. Give concurrent
+      // callers one shared retry, then allow the next CSS source to load.
+      if (!value && files.get(url)?.shared && !signal?.aborted) value = await request();
+      if (!value) files.delete(url);
+      return value || 'url("data:,")';
+    });
+    files.set(url, { source, shared: false });
+    return source;
+  }
+
   async function read(sheet: CSSStyleSheet | null, base: string, path: string[]): Promise<string> {
     if (sheet?.disabled || path.includes(base)) return "";
     try {
@@ -123,7 +142,7 @@ export async function fontCSS(
       if (inactive(rule)) continue;
       if (rule.type === CSSRule.FONT_FACE_RULE) {
         if (!skip((rule as CSSFontFaceRule).style))
-          parts.push(embed(rule as CSSFontFaceRule, base, signal));
+          parts.push(embed(rule as CSSFontFaceRule, base, file));
       } else if (rule.type === CSSRule.IMPORT_RULE) {
         const item = rule as CSSImportRule;
         // Firefox gives detached imports an empty sheet. Only the live
