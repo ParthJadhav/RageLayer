@@ -87,8 +87,9 @@ const LOCAL_FRAGMENT = /^#[a-z_][\w-]*$/i;
 // Embedded CSS can observe the extra sibling (e.g. use:last-child). Frames,
 // flattened shadow trees and references outside the root can import more CSS.
 function canShareSymbols(root: HTMLElement) {
-  if (root.shadowRoot || root.querySelector("style, link, iframe")) return false;
-  for (const el of root.querySelectorAll("*")) {
+  if (root.shadowRoot || Element.prototype.querySelector.call(root, "style, link, iframe"))
+    return false;
+  for (const el of Element.prototype.querySelectorAll.call(root, "*")) {
     if (el.shadowRoot) return false;
     if (el.localName !== "use") continue;
     const id = el.getAttribute("xlink:href");

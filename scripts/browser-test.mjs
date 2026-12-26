@@ -1916,6 +1916,28 @@ const checks = [
     },
   },
   {
+    name: "form capture roots support controls named after selector methods",
+    async run(run) {
+      const status = await run(`(async () => {
+        const frame = document.createElement("iframe");
+        frame.srcdoc = '<!doctype html><form><input name="querySelector"><input name="querySelectorAll">' +
+          '<div style="display:none"><span>Hidden</span></div></form>' +
+          '<script type="module">import {RageLayerEngine} from "/dist/index.js";' +
+          'window.engine = new RageLayerEngine({contentRoot:document.forms[0],captureMode:"snapshot",surface:false});</script>';
+        const loaded = new Promise(resolve => frame.onload = resolve);
+        document.documentElement.append(frame);
+        try {
+          await loaded;
+          return await frame.contentWindow.engine.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS}));
+        } finally {
+          frame.contentWindow.engine?.dispose();
+          frame.remove();
+        }
+      })()`);
+      assert(status === "snapshot", `form capture fell back to ${status}`);
+    },
+  },
+  {
     name: "a closed dropdown keeps its label and automatic width in snapshots",
     async run(run) {
       const result = await run(`(async () => {

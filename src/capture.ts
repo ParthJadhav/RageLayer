@@ -228,7 +228,9 @@ function stopSlide({ el, prev }: Pinned) {
  */
 export function pinFixedDescendants(root: HTMLElement): () => void {
   const pinned: Pinned[] = [];
-  for (const el of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
+  // A form control named querySelectorAll shadows the instance method.
+  const descendants = Element.prototype.querySelectorAll.call(root, "*") as NodeListOf<HTMLElement>;
+  for (const el of descendants) {
     const computed = getComputedStyle(el);
     const { position } = computed;
     const fixed = position === "fixed";

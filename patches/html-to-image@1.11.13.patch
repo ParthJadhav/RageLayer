@@ -170,14 +170,21 @@ diff --git a/es/clone-node.js b/es/clone-node.js
      }
  }
  function cloneInputValue(nativeNode, clonedNode) {
-@@ -142,13 +166,13 @@
+@@ -137,18 +161,18 @@
+ async function ensureSVGSymbols(clone, options) {
+-    const uses = clone.querySelectorAll ? clone.querySelectorAll('use') : [];
++    const uses = clone.nodeType === 1 ? Element.prototype.querySelectorAll.call(clone, 'use') : [];
+     if (uses.length === 0) {
+         return clone;
+     }
      const processedDefs = {};
 -    for (let i = 0; i < uses.length; i++) {
 -        const use = uses[i];
 +    for (const use of uses) {
          const id = use.getAttribute('xlink:href');
          if (id) {
-             const exist = clone.querySelector(id);
+-            const exist = clone.querySelector(id);
++            const exist = Element.prototype.querySelector.call(clone, id);
              const definition = document.querySelector(id);
              if (!exist && definition && !processedDefs[id]) {
 +                if (options.skipRepeatedSymbol?.(use, definition, id)) continue;

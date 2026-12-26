@@ -50,8 +50,9 @@ function fixedMenu(n: HTMLSelectElement) {
 // option count (e.g. :has) or override the copied dimensions. Shadow trees,
 // frames and SVG references can bring in sheets from outside that subtree.
 export function mayCopyStyles(root: HTMLElement) {
-  if (root.shadowRoot || root.querySelector("style,link,iframe,slot,use")) return true;
-  for (const n of root.querySelectorAll("*")) {
+  if (root.shadowRoot || Element.prototype.querySelector.call(root, "style,link,iframe,slot,use"))
+    return true;
+  for (const n of Element.prototype.querySelectorAll.call(root, "*")) {
     if (n.shadowRoot) return true;
   }
   return false;

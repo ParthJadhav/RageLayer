@@ -97,6 +97,18 @@ describe("CaptureController", () => {
     return kept;
   }
 
+  test("form controls cannot mask the capture root's selector methods", async () => {
+    const root = document.createElement("form");
+    root.innerHTML =
+      '<input name="querySelector"><input name="querySelectorAll"><div style="display:none"><span>Hidden</span></div>';
+    // Simulate the HTMLFormElement named properties in browsers.
+    for (const input of root.children) {
+      if (input.name) Object.defineProperty(root, input.name, { value: input });
+    }
+    document.body.append(root);
+    expect(await snapshot(root)).toContain(root.firstElementChild);
+  });
+
   test("only the default snapshot skips plain content inside display:none containers", async () => {
     const root = document.createElement("main");
     root.innerHTML = `<section style="display:none">text<div><b>Row</b></div></section><aside data-ragelayer-ignore></aside>`;
