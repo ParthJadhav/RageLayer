@@ -816,7 +816,6 @@ export class RageLayerEngine implements RageLayerEngineApi {
 
   setSound(enabled: boolean) {
     this.sound.enabled = enabled;
-    if (!enabled) this.silenceLoops();
   }
 
   /** True while explicitly paused or automatically suspended in a hidden tab. */
