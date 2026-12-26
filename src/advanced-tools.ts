@@ -1,4 +1,5 @@
 import { acidSprayerArt, gravityGunArt, laserCutterArt, stickyBombArt } from "./advanced-toolart";
+import { staticHolds } from "./held-art";
 import { PARKED_POINTER, TAU } from "./math";
 import { createEngineState } from "./tool-kit";
 import { includeTopologySegment, surfaceRuns, type TopologyBounds } from "./topology";
@@ -191,6 +192,10 @@ export const laserCutter: Tool = {
     if (held) engine.heat(pointer.x, pointer.y, 28, 0.5);
   },
 };
+
+// The held beam and glow are fixed. The rotated grip fits inside 100 art
+// units, including the stroke and the unscaled aim dot at minimum scale.
+staticHolds.set(laserCutter, { art: laserCutterArt, radius: 100 });
 
 const ACID_DROPS_PER_SECOND = 24;
 const ACID_DEPOSIT_LIMIT = 48;

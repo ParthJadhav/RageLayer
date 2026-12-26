@@ -457,6 +457,68 @@ const checks = [
     },
   },
   {
+    name: "a stationary laser keeps the moving heat pass pixel-identical to a full draw",
+    async run(run) {
+      const result = await run(`(async () => {
+        const { RageLayerEngine, laserCutter } = await import('/dist/index.js');
+        const engine = new RageLayerEngine({
+          target: document.documentElement, quality: 'high', captureContent: false,
+          soundEnabled: false, toolScale: 1.375, effectsPixelRatio: 1.25,
+        });
+        try {
+          engine.registerTool(laserCutter);
+          engine.setTool(laserCutter.id);
+          engine.container.dispatchEvent(__dd.event('pointerdown', 6.25, 40.5, 1));
+          await __dd.frames(5);
+          const post = engine.postfx;
+          const gl = post.gl;
+          function pixels() {
+            const bytes = new Uint8Array(post.w * post.h * 4);
+            gl.readPixels(0, 0, post.w, post.h, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+            return new Uint32Array(bytes.buffer);
+          }
+          let source = 0, heat = 0, clips = 0;
+          const upload = gl.texSubImage2D;
+          gl.texSubImage2D = function(...args) {
+            if (args.at(-1) === engine.overlay.fxCanvas) source++;
+            if (args.at(-1) === engine.heatCanvas) heat++;
+            return upload.apply(this, args);
+          };
+          const clip = gl.scissor;
+          gl.scissor = function(...args) {
+            clips++;
+            return clip.apply(this, args);
+          };
+          engine.render();
+          const fast = pixels();
+          const counts = { source, heat, clips };
+          const leaked = gl.isEnabled(gl.SCISSOR_TEST);
+          // Present the same canvas and timestamp with no bounds, as a snapshot does.
+          engine.present(engine.lastTime / 1000);
+          const full = pixels();
+          // A retained public context can cast shadows beyond the tool.
+          const ctx = engine.fxCtx;
+          ctx.shadowOffsetX = 350;
+          ctx.shadowColor = 'red';
+          engine.render();
+          const shadow = pixels();
+          return { counts, source, clips, leaked, painted: full.some(Boolean),
+            match: fast.every((pixel, i) => pixel === full[i]),
+            changed: shadow.some((pixel, i) => pixel !== full[i]) };
+        } finally {
+          engine.dispose();
+        }
+      })()`);
+      const { counts, source, clips, leaked, painted, match, changed } = result;
+      assert(painted && match && changed && !leaked, JSON.stringify(result));
+      assert(
+        counts.source === 1 && counts.heat === 1 && counts.clips === 1,
+        JSON.stringify(result),
+      );
+      assert(source === 3 && clips === 1, JSON.stringify(result));
+    },
+  },
+  {
     name: "a lost post-FX context presents the plain effects canvas",
     async run(run) {
       // Auto quality can start on low on a two-core runner or drop under

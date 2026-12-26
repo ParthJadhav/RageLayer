@@ -41,7 +41,7 @@ import {
 import { MAX_BODIES, PhysicsWorld } from "./physics";
 import { createPointerInput } from "./pointer-input";
 import type { PointerInputController } from "./pointer-input-host";
-import { PostFX } from "./postfx";
+import { type ArtBounds, PostFX } from "./postfx";
 import { blit, clearSpriteCache, sprites } from "./sprites";
 import { polygonArea2 } from "./topology";
 import type {
@@ -196,6 +196,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
   private artVY = 0;
   private readonly artAimX = REST_AIM_X;
   private readonly artAimY = REST_AIM_Y;
+  private artStationary = false;
   private artPrev: Vec2 = { x: PARKED_POINTER, y: PARKED_POINTER };
   private raf = 0;
   /** True after the loop deliberately stopped, so its next wake starts from a fresh clock. */
@@ -220,6 +221,8 @@ export class RageLayerEngine implements RageLayerEngineApi {
   private fxPainted = false;
   /** A tool can retain the public context and paint between any two frames. */
   private fxContextExposed = false;
+  /** An unknown art callback can also retain the context without using fxCtx. */
+  private fxArtExposed = false;
   /**
    * Cached scroll offset. Reading `window.scrollY` inside the render loop
    * forces a style/layout flush, because the previous frame's shake transform
@@ -1926,7 +1929,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
     const tool = this.activeTool;
     if (!tool || this.opts.toolStyle !== "3d" || this.fxContextExposed) return;
     const hold = staticHolds.get(tool);
-    if (hold && tool.art === hold.art && !tool.tick) return hold;
+    if (hold && "after" in hold && tool.art === hold.art && !tool.tick) return hold;
   }
 
   private hasActiveWork(toolWorkPending = this.toolsHavePendingWork()) {
@@ -2015,6 +2018,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
    */
   private stepToolArt(dt: number) {
     const p = this.pointer;
+    this.artStationary = p.x === this.artPrev.x && p.y === this.artPrev.y;
     if (isParked(p)) {
       this.artVX = this.artVY = 0;
       this.artPrev.x = this.artPrev.y = PARKED_POINTER;
@@ -2036,7 +2040,12 @@ export class RageLayerEngine implements RageLayerEngineApi {
    * post-processing chain (heat haze, bloom) treats it as part of the scene.
    */
   private renderToolArt(ctx: CanvasRenderingContext2D, time: number) {
-    const art = this.activeTool!.art!;
+    const tool = this.activeTool!;
+    const art = tool.art!;
+    const hold = staticHolds.get(tool);
+    if (hold?.art !== art) this.fxArtExposed = true;
+    // The laser inherits the outline width from the preceding canvas draws.
+    const fixed = hold && "radius" in hold && ctx.lineWidth === 1 ? hold : undefined;
     ctx.save();
     ctx.translate(this.pointer.x, this.pointer.y);
     ctx.scale(this.opts.toolScale, this.opts.toolScale);
@@ -2062,6 +2071,41 @@ export class RageLayerEngine implements RageLayerEngineApi {
     ctx.strokeStyle = "rgba(0,0,0,0.6)";
     ctx.lineWidth = 1;
     ctx.stroke();
+
+    if (
+      fixed &&
+      this.artStationary &&
+      this.pointerDown &&
+      !this.fxContextExposed &&
+      !this.fxArtExposed &&
+      !this._singularity &&
+      !this.fire.count &&
+      !this.bugs.count &&
+      !this.physics.count &&
+      !this.particles.count &&
+      ctx.lineCap === "butt" &&
+      ctx.filter === "none" &&
+      !ctx.shadowBlur &&
+      !ctx.shadowOffsetX &&
+      !ctx.shadowOffsetY &&
+      !ctx.isContextLost?.()
+    ) {
+      const { fxOffsetX: left, fxOffsetY: top, fxDpr: dpr } = this.overlay;
+      const { x, y } = this.pointer;
+      const scale = this.opts.toolScale;
+      if (
+        x >= left &&
+        x <= left + this.overlay.fxWidth &&
+        y >= top &&
+        y <= top + this.overlay.fxHeight &&
+        scale >= 0.5 &&
+        scale <= 2 &&
+        dpr > 0 &&
+        dpr <= 2
+      ) {
+        return { x: (x - left) * dpr, y: (y - top) * dpr, radius: fixed.radius * scale * dpr };
+      }
+    }
   }
 
   private stepPhysics(dt: number) {
@@ -2332,9 +2376,8 @@ export class RageLayerEngine implements RageLayerEngineApi {
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
 
-    if (artVisible) this.renderToolArt(ctx, time);
-
-    this.postFXFrameMs = this.present(time);
+    const artBounds = artVisible ? this.renderToolArt(ctx, time) : undefined;
+    this.postFXFrameMs = this.present(time, artBounds);
   }
 
   /** Scratch for `maskFxToPage`'s per-frame hole-run query; reused, never grows hot. */
@@ -2498,7 +2541,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
    * the shader honest about cost as well as taste — the stage skips the whole
    * chain when the numbers say it would change nothing.
    */
-  private present(time: number): number {
+  private present(time: number, artBounds?: ArtBounds): number {
     const startedAt = performance.now();
     const postfx = this.postfx;
     if (!this.postfxEnabled || !postfx?.available || !this.heatCanvas) {
@@ -2530,6 +2573,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
       aberration,
       time,
       heatDrawn: this.heatDirty,
+      artBounds,
     });
     return performance.now() - startedAt;
   }
