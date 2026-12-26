@@ -1386,6 +1386,152 @@ const checks = [
     },
   },
   {
+    name: "snapshot only trusts unchanged generated pseudo-element styles",
+    async run(run) {
+      const results = await run(String.raw`(async () => {
+        async function scenario(name) {
+          // A new document gives each unusual property name its own computed property list.
+          const frame = document.createElement('iframe');
+          frame.srcdoc = '<!doctype html><style>:root{--ink:red;--label:x}div{display:flex}' +
+            'div::before,div::after{content:"";width:20px;height:20px;background:var(--ink)}' +
+            'div::after{background:blue}</style>' +
+            '<main><div><svg width="20" height="20"><rect width="20" height="20" fill="var(--ink)"/></svg></div></main>' +
+            '<script type="module">import * as api from "/dist/index.js";window.api=api;</script>';
+          const loaded = new Promise(resolve => frame.onload = resolve);
+          document.documentElement.append(frame);
+          try {
+            await loaded;
+            const { api, document: doc, XMLSerializer } = frame.contentWindow;
+            const root = doc.querySelector('main');
+            const sheet = doc.head.querySelector('style');
+            if (name) sheet.textContent += ':root{' + CSS.escape(name) + ':0}';
+            const layer = new api.ContentLayer();
+            const serialize = XMLSerializer.prototype.serializeToString;
+            let copied;
+            XMLSerializer.prototype.serializeToString = function(svg) {
+              copied = svg.querySelector('main>div').style.getPropertyValue('--ink');
+              return serialize.call(this, svg);
+            };
+            async function capture(filter = api.defaultCaptureFilter) {
+              await layer.capture(root, 60, 20, filter);
+              return [copied, ...[10, 30, 50].map(x =>
+                layer.ctx.getImageData(x * layer.dpr, 10 * layer.dpr, 1, 1).data.join()
+              )];
+            }
+            try {
+              if (name) return await capture();
+              const generated = await capture();
+              const custom = await capture(node => api.defaultCaptureFilter(node));
+              doc.documentElement.style.setProperty('--label', '"}"');
+              const value = (await capture())[0];
+              doc.documentElement.style.removeProperty('--label');
+              sheet.textContent += 'div::after{content:"}"}';
+              const braces = (await capture())[0];
+              sheet.textContent += 'div::after{content:""}';
+              const lookalike = '<style>.u12345::before{content:"+"}</style>';
+              root.insertAdjacentHTML('beforeend', lookalike);
+              const author = await capture();
+              root.lastChild.remove();
+              // These sheets bypass the initial light DOM scan.
+              const host = doc.createElement('section');
+              root.append(host);
+              const shadow = host.attachShadow({ mode: 'open' });
+              shadow.innerHTML = lookalike;
+              const flattened = await capture();
+              shadow.innerHTML = '<slot></slot>';
+              const first = root.firstChild;
+              first.cloneNode = function(deep) {
+                host.insertAdjacentHTML('beforeend', lookalike);
+                return Node.prototype.cloneNode.call(this, deep);
+              };
+              const slotted = await capture();
+              delete first.cloneNode;
+              host.replaceChildren();
+              shadow.innerHTML = '<link>';
+              const link = await capture();
+              shadow.innerHTML = '<style>@property --ink{syntax:"<color>";inherits:false;initial-value:lime}</style>';
+              const registered = (await capture())[0];
+              shadow.replaceChildren();
+              host.remove();
+              const child = doc.createElement('iframe');
+              const ready = new Promise(resolve => child.onload = resolve);
+              child.srcdoc = '<!doctype html><body>' + lookalike;
+              root.append(child);
+              await ready;
+              const nested = await capture();
+              child.remove();
+              // A later sibling can change an already generated sheet during cloning.
+              let clone;
+              first.cloneNode = function(deep) {
+                clone = Node.prototype.cloneNode.call(this, deep);
+                return clone;
+              };
+              root.append(host);
+              const selector = 'div[style*="--ink"] rect{fill:lime!important}';
+              let alter;
+              host.cloneNode = function(deep) {
+                alter(clone.querySelector('style'));
+                return Node.prototype.cloneNode.call(this, deep);
+              };
+              alter = style => style.textContent += selector;
+              const changed = await capture();
+              // The serializer reads the child nodes even if an own property
+              // masks the sheet's textContent accessor.
+              alter = style => {
+                const text = style.firstChild;
+                Object.defineProperty(style, 'textContent', { value: text.data });
+                Object.defineProperty(text, 'data', { value: text.data });
+                text.appendData(selector);
+              };
+              const masked = await capture();
+              alter = style => style.append(doc.createComment('edited'));
+              const extra = await capture();
+              return { generated, custom, value, braces, author, flattened, slotted, link, registered,
+                nested, changed, masked, extra };
+            } finally {
+              layer.dispose();
+            }
+          } finally {
+            frame.remove();
+          }
+        }
+        return [
+          await scenario(),
+          await scenario('--x:0;}div[style*="--ink"] rect{fill:lime!important}.other{--x'),
+          await scenario('--x:0;content:attr(style);--x'),
+          await scenario('--x:0;content:\\61 ttr(style);--x'),
+        ];
+      })()`);
+      const red = "255,0,0,255";
+      const blue = "0,0,255,255";
+      const explicit = ["red", red, red, blue];
+      const selected = ["red", red, "0,255,0,255", blue];
+      const [cases, injected, attribute, escaped] = results;
+      const expected = {
+        generated: ["", red, red, blue],
+        custom: explicit,
+        value: "red",
+        braces: "red",
+        author: explicit,
+        flattened: explicit,
+        slotted: explicit,
+        link: explicit,
+        registered: "red",
+        nested: explicit,
+        changed: selected,
+        masked: selected,
+        extra: explicit,
+      };
+      assert(
+        JSON.stringify(cases) === JSON.stringify(expected) &&
+          JSON.stringify(injected) === JSON.stringify(selected) &&
+          attribute[0] === "red" &&
+          escaped[0] === "red",
+        `unexpected pseudo-element declarations or colors ${JSON.stringify(results)}`,
+      );
+    },
+  },
+  {
     name: "snapshot shares a simple SVG symbol only within one default-filter capture",
     async run(run) {
       const results = await run(`(async () => {
