@@ -42,7 +42,8 @@ export default defineConfig({
         const result = await minify(code, {
           module: true,
           ecma: 2020,
-          compress: false,
+          // Join adjacent declarations without enabling general compression.
+          compress: { defaults: false, join_vars: true, keep_infinity: true },
           mangle: false,
           format: { comments: "all", preserve_annotations: true },
           sourceMap: true,
