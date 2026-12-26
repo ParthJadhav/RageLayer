@@ -1,7 +1,7 @@
 diff --git a/es/clone-node.js b/es/clone-node.js
 --- a/es/clone-node.js
 +++ b/es/clone-node.js
-@@ -2,32 +2,33 @@
+@@ -2,32 +2,39 @@
  import { createImage, toArray, isInstanceOfElement, getStyleProperties, } from './util';
  import { getMimeType } from './mimes';
  import { resourceToDataURL } from './dataurl';
@@ -28,7 +28,13 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 -    const dataURL = await resourceToDataURL(poster, contentType, options);
 -    return createImage(dataURL);
 +    const img = new Image();
-+    const load = async () => createImage(await resourceToDataURL(poster, getMimeType(poster), options), false, img);
++    // A fetch wrapper may dispose during dispatch. FileReader can finish after abort.
++    const load = async signal => {
++        if (signal?.aborted) throw signal.reason;
++        const dataURL = await resourceToDataURL(poster, getMimeType(poster), options);
++        if (signal?.aborted) throw signal.reason;
++        return createImage(dataURL, false, img);
++    };
 +    // Use the same plain-tree guard as deferred styles. Keep custom filters,
 +    // iframe fallbacks and videos with a possible media source on the serial path.
 +    // The poster getter resolves valid URLs. Only batch an HTTP(S) authority without credentials.
@@ -48,7 +54,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
              return (await cloneNode(iframe.contentDocument.body, options, true));
          }
      }
-@@ -38,7 +39,10 @@
+@@ -38,7 +45,10 @@
  }
  async function cloneSingleNode(node, options) {
      if (isInstanceOfElement(node, HTMLCanvasElement)) {
@@ -60,7 +66,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
      }
      if (isInstanceOfElement(node, HTMLVideoElement)) {
          return cloneVideoElement(node, options);
-@@ -48,36 +52,26 @@
+@@ -48,36 +58,26 @@
      }
      return node.cloneNode(isSVGElement(node));
  }
@@ -109,7 +115,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
  }
  function cloneCSSStyle(nativeNode, clonedNode, options) {
      const targetStyle = clonedNode.style;
-@@ -90,22 +84,45 @@
+@@ -90,22 +90,45 @@
          targetStyle.transformOrigin = sourceStyle.transformOrigin;
      }
      else {
@@ -161,7 +167,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
      }
  }
  function cloneInputValue(nativeNode, clonedNode) {
-@@ -147,8 +164,9 @@
+@@ -147,8 +170,9 @@
              const exist = clone.querySelector(id);
              const definition = document.querySelector(id);
              if (!exist && definition && !processedDefs[id]) {
@@ -172,7 +178,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
              }
          }
      }
-@@ -175,9 +193,33 @@
+@@ -175,9 +199,33 @@
      if (!isRoot && options.filter && !options.filter(node)) {
          return null;
      }
@@ -351,7 +357,7 @@ diff --git a/es/dataurl.js b/es/dataurl.js
 diff --git a/es/index.js b/es/index.js
 --- a/es/index.js
 +++ b/es/index.js
-@@ -4,9 +4,36 @@
+@@ -4,9 +4,35 @@
  import { embedWebFonts, getWebFontCSS } from './embed-webfonts';
  import { getImageSize, getPixelRatio, createImage, canvasToBlob, nodeToDataURL, checkCanvasDimensions, } from './util';
 +const captures = new WeakMap();
@@ -374,7 +380,6 @@ diff --git a/es/index.js b/es/index.js
 +    // including it in a batch. Keep this evidence local to one capture.
 +    const origins = new Set();
 +    for (let i = 0; i < posters.length;) {
-+        if (signal?.aborted) throw signal.reason;
 +        const start = i;
 +        const { origin } = posters[i++];
 +        if (origins.has(origin)) {
@@ -382,7 +387,7 @@ diff --git a/es/index.js b/es/index.js
 +        } else {
 +            origins.add(origin);
 +        }
-+        await Promise.all(posters.slice(start, i).map(({ load }) => load()));
++        await Promise.all(posters.slice(start, i).map(({ load }) => load(signal)));
 +    }
 +    await embedWebFonts(clonedNode, { ...options, fetchRequestInit: fontInit });
 +    if (signal?.aborted) throw signal.reason;
