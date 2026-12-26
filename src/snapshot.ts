@@ -134,7 +134,8 @@ export async function fontCSS(
   async function file(url: string) {
     // A response can set an HttpOnly cookie before we learn it is no-store.
     // Start credentialed requests together, as independent faces would.
-    if (new URL(url).origin === window.location.origin)
+    // srcdoc frames inherit their parent's origin despite their opaque URL.
+    if (new URL(url).origin === (window.origin ?? window.location.origin))
       return (await requestFont(url, signal)).source;
     if (!files.size) queueMicrotask(() => files.clear());
     let entry = files.get(url);

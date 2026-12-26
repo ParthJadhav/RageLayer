@@ -2220,7 +2220,10 @@ const checks = [
         const frame = document.createElement("iframe");
         // No text, so the browser won't start a new font load. Only the
         // rasterizer requests bytes, and the face keeps the same family.
-        frame.srcdoc = '<!doctype html><style>@font-face{font-family:Probe;src:url(/old.woff2)}</style>' +
+        // srcdoc inherits its parent's origin even though location.origin is
+        // "null". Both same-origin faces must start independent requests.
+        frame.srcdoc = '<!doctype html><style>@font-face{font-family:Probe;src:url(/old.woff2)}' +
+          '@font-face{font-family:Probe;font-weight:bold;src:url(/old.woff2)}</style>' +
           '<body style="font-family:Probe;height:200px">' +
           '<script type="module">import {RageLayerEngine} from "/dist/index.js";' +
           'window.paths = [];' +
@@ -2243,7 +2246,9 @@ const checks = [
         }
       })()`);
       assert(
-        result.mode === "snapshot" && result.paths.some((url) => url.endsWith("/new.woff2")),
+        result.mode === "snapshot" &&
+          result.paths.slice(0, 2).filter((url) => url.endsWith("/old.woff2")).length === 2 &&
+          result.paths.some((url) => url.endsWith("/new.woff2")),
         JSON.stringify(result),
       );
     },
