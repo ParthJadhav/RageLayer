@@ -844,20 +844,39 @@ const checks = [
         select.lastChild.textContent = 'A much wider unselected label';
         select.options[3].value = '42';
         select.selectedIndex = 42;
+        const grouped = select.cloneNode(true);
+        grouped.dir = 'rtl';
+        const choices = [...grouped.options];
+        for (const options of [choices.slice(0, 60), choices.slice(60)]) {
+          const group = document.createElement('optgroup');
+          group.label = options[0].text;
+          group.append(...options);
+          grouped.append(group);
+        }
+        grouped.options[70].defaultSelected = true;
+        grouped.selectedIndex = 42;
+        root.append(grouped, 'After groups');
         document.documentElement.append(root);
         let cloned = 0;
-        for (const option of select.options) {
+        let groupedClones = 0;
+        for (const option of root.querySelectorAll('option')) {
           option.cloneNode = function(deep) {
-            cloned++;
+            if (this.parentElement === select) cloned++;
+            else groupedClones++;
             return Node.prototype.cloneNode.call(this, deep);
           };
         }
         async function capture(captureFilter) {
+          groupedClones = 0;
           const engine = new RageLayerEngine({
             contentRoot: root, captureMode: 'snapshot', captureFilter, surface: false
           });
           try {
             if (await engine.whenReady() !== 'snapshot') throw Error('capture failed');
+            // First, duplicate, current and default choices survive pruning.
+            if (groupedClones !== (captureFilter ? 120 : 4) || grouped.selectedIndex !== 42) {
+              throw Error('unexpected grouped dropdown state: ' + groupedClones + ' clones');
+            }
             return engine.content.ctx.canvas.toDataURL();
           } finally {
             engine.dispose();
