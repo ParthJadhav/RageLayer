@@ -21,7 +21,8 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 -        ctx === null || ctx === void 0 ? void 0 : ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 +        ctx?.drawImage(video, 0, 0, canvas.width, canvas.height);
          const dataURL = canvas.toDataURL();
-         return createImage(dataURL);
+-        return createImage(dataURL);
++        return createImage(dataURL, true);
      }
      const poster = video.poster;
 -    const contentType = getMimeType(poster);
@@ -466,6 +467,12 @@ diff --git a/src/clone-node.ts b/src/clone-node.ts
 +
  async function cloneVideoElement(video: HTMLVideoElement, options: Options) {
    if (video.currentSrc) {
+@@ -26,4 +18,4 @@
+     ctx?.drawImage(video, 0, 0, canvas.width, canvas.height)
+     const dataURL = canvas.toDataURL()
+-    return createImage(dataURL)
++    return createImage(dataURL, true)
+   }
 @@ -56,4 +48,7 @@
  ): Promise<HTMLElement> {
    if (isInstanceOfElement(node, HTMLCanvasElement)) {

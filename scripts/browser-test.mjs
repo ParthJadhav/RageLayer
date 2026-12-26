@@ -1429,14 +1429,15 @@ const checks = [
     },
   },
   {
-    name: "snapshot canvas clones decode in order and only the video and final SVG wait for frames",
+    name: "snapshot canvas clones decode in order and only the poster and final SVG wait for frames",
     async run(run) {
       const result = await run(`(async () => {
         const frame = document.createElement('iframe');
         frame.style.position = 'fixed';
         frame.srcdoc = '<!doctype html><style>body{margin:0;display:flex}body>*{width:20px;height:20px}</style>' +
           '<canvas width="20" height="20"></canvas><img><canvas width="0" style="background:yellow"></canvas>' +
-          '<video></video><canvas width="20" height="20"></canvas>' +
+          '<video></video><video preload="none" src="/unloaded.webm" style="background:aqua"></video>' +
+          '<canvas width="20" height="20"></canvas>' +
           '<script type="module">import { ContentLayer } from "/dist/index.js";window.layer=new ContentLayer()</script>';
         const loaded = new Promise(resolve => frame.onload = resolve);
         document.documentElement.append(frame);
@@ -1451,7 +1452,10 @@ const checks = [
             ctx.fillRect(0, 0, 20, 20);
           }
           fill(left, 'lime');
-          doc.querySelector('video').poster = left.toDataURL();
+          const [poster, video] = doc.querySelectorAll('video');
+          poster.poster = left.toDataURL();
+          // A selected source takes the video canvas path even before its first frame loads.
+          if (!video.currentSrc || video.readyState !== 0) throw new Error('expected an unloaded source');
           fill(left, 'red');
           fill(right, 'blue');
           doc.images[0].src = right.toDataURL();
@@ -1468,14 +1472,14 @@ const checks = [
             events.push('frame');
             callback(time);
           });
-          const capture = () => layer.capture(doc.body, 100, 20, () => true);
+          const capture = () => layer.capture(doc.body, 120, 20, () => true);
           await capture();
           const pixels = layer.ctx.getImageData(0, 0, layer.surface.width, layer.surface.height);
           const expected = doc.createElement('canvas');
           expected.width = pixels.width;
           expected.height = pixels.height;
           const ctx = expected.getContext('2d');
-          ['red', 'blue', 'yellow', 'lime', 'blue'].forEach((color, index) => {
+          ['red', 'blue', 'yellow', 'lime', 'aqua', 'blue'].forEach((color, index) => {
             ctx.fillStyle = color;
             ctx.fillRect(index * 20 * layer.dpr, 0, 20 * layer.dpr, pixels.height);
           });
@@ -1496,7 +1500,7 @@ const checks = [
       assert(result.same, "mixed canvas, image, empty canvas and video pixels changed");
       assert(result.rejected && result.broken, "canvas export or image load errors were swallowed");
       assert(
-        result.events.join() === "png,png,frame,png,svg,frame",
+        result.events.join() === "png,png,frame,png,png,svg,frame",
         `unexpected decode and frame order: ${result.events}`,
       );
     },
