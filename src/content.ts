@@ -28,6 +28,7 @@ import { teeContexts } from "./ctx-proxy";
 import { rand, TAU } from "./math";
 import { type OpacityBounds, OpacityMap } from "./opacity-map";
 import type { PerfCounterSink } from "./perf-counters";
+import { filterSnapshotJson } from "./snapshot-json";
 import { blit, sprites } from "./sprites";
 import { type SurfaceParams, SurfaceRenderer } from "./surface";
 import { findDetachedPolygons, polygonMaterialArea, type TopologyBounds } from "./topology";
@@ -64,6 +65,8 @@ interface DecalOp {
 }
 
 export interface CaptureOptions {
+  /** @internal Original filter before the controller adds snapshot-only pruning. */
+  hostFilter?: (node: Node) => boolean;
   /**
    * Where the rasterized root's border box sits inside the layer, in CSS px.
    * Defaults to the whole layer. Supplying the root's real document offset is
@@ -409,7 +412,7 @@ export class ContentLayer {
         width: source.width,
         height: source.height,
         pixelRatio: this.dpr,
-        filter,
+        filter: filterSnapshotJson(root, filter, options.hostFilter),
         // Paints the page's real backdrop under the root, recovering a
         // background that CSS propagated to the viewport canvas (and which the
         // root therefore no longer paints inside its own box).
