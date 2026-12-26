@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { LiveContentSource, mutationTouchesCapture } from "../src/live.ts";
 import "./support/dom.mjs";
+import { RageLayerEngine } from "../src/engine.ts";
 
 /**
  * The live rasterizer itself is browser-only — `drawElementImage` exists in
@@ -156,6 +157,76 @@ describe("LiveContentSource staleness", () => {
     root.prepend(document.createElement("aside"));
     await flush();
     expect(source.canRepaint).toBe(false);
+  });
+
+  describe("the first live refresh", () => {
+    let engine;
+    afterEach(() => {
+      engine?.dispose();
+      document.body.removeAttribute("style");
+    });
+
+    async function open({ beforeHide, ...options } = {}) {
+      document.body.removeAttribute("style");
+      const { content } = makePage();
+      engine = new RageLayerEngine({
+        captureContent: false,
+        liveRefreshMs: 0,
+        surface: false,
+        postFX: false,
+        harvestElements: false,
+        ...options,
+      });
+      // The controller mounts the layer immediately before it hides the body.
+      const canvas = engine.overlay.damageCanvas;
+      const mount = canvas.before.bind(canvas);
+      canvas.before = (layer) => {
+        mount(layer);
+        beforeHide?.(content);
+      };
+      await engine.capture.capture();
+      await flush();
+      expect(engine.captureStatus).toBe("live");
+      return engine.capture.liveSource;
+    }
+
+    test("the engine's own changes allow reuse, but a same-task page edit does not", async () => {
+      const source = await open();
+      expect(document.body.style.visibility).toBe("hidden");
+      expect(source.canRepaint).toBe(true);
+      const clone = source.mounted;
+      await engine.refreshContent();
+      expect(source.mounted).toBe(clone);
+      document.body.style.color = "red";
+      await engine.refreshContent();
+      expect(source.mounted.style.color).toBe("red");
+    });
+
+    test("a queued content attribute survives the visibility write", async () => {
+      const source = await open({ beforeHide: (el) => el.setAttribute("title", "new") });
+      expect(source.canRepaint).toBe(false);
+      await engine.refreshContent();
+      expect(source.mounted.querySelector("main").title).toBe("new");
+    });
+
+    test("a queued body style survives the visibility write", async () => {
+      const source = await open({
+        beforeHide: () => document.body.style.setProperty("color", "red"),
+      });
+      expect(source.canRepaint).toBe(false);
+    });
+
+    test("a newly excluded element still has to leave the clone", async () => {
+      const source = await open({
+        beforeHide: (el) => el.setAttribute("data-ragelayer-ignore", ""),
+      });
+      expect(source.canRepaint).toBe(false);
+    });
+
+    test("a custom filter keeps the normal root mutation", async () => {
+      const source = await open({ captureFilter: rejectIgnored });
+      expect(source.canRepaint).toBe(false);
+    });
   });
 
   test("re-capturing re-arms the watch", async () => {

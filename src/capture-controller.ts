@@ -25,7 +25,7 @@
 import { MAX_CAPTURE_HEIGHT, measureCapture, pickPixelRatio, resolvePageBackdrop } from "./capture";
 import { ContentLayer } from "./content";
 import { harvestElements, type PageElement } from "./elements";
-import { LiveContentSource, supportsLiveCapture } from "./live";
+import { hideLiveRoot, LiveContentSource, supportsLiveCapture } from "./live";
 import type { Overlay } from "./overlay";
 import type { PerfCounterSink } from "./perf-counters";
 import { DEFAULT_SURFACE_PARAMS, type SurfaceParams } from "./surface";
@@ -82,6 +82,8 @@ export class CaptureController {
   private layer: ContentLayer | null = null;
   /** Non-null only while live mode is actually in use. */
   private liveSource: LiveContentSource | null = null;
+  /** Check once for CSS that reacts to the body's new style attribute. */
+  private initialLayout?: string;
   /** Shader settings for the destructible surface, applied on every capture. */
   private readonly surfaceParams: SurfaceParams;
   /** False when the host asked for `surface: false` — mount the 2D canvas raw. */
@@ -222,18 +224,27 @@ export class CaptureController {
       // A reflow invalidates the whole capture; the resize handler owns that.
       if (geometry.width !== layer.width || geometry.height !== layer.height) return;
 
+      // On the first refresh, check for CSS reacting to the new body style.
+      // Form values can also change without generating mutation records.
+      const reuse =
+        !this.initialLayout ||
+        (this.liveSource.canRepaint &&
+          !this.root.querySelector("input,textarea,select") &&
+          this.initialLayout === JSON.stringify([geometry, resolvePageBackdrop(this.root)]));
+
       // Fast path: the mirror is already mounted and its animations run in step
       // with the page's, so a refresh is one draw call rather than a clone of
       // the whole DOM. Falls through to the full capture when the browser has
       // no paint events, or when the paint record went stale.
       const raster =
-        this.liveSource.repaint() ??
+        (reuse ? this.liveSource.repaint() : null) ??
         (await this.liveSource.capture(this.root, geometry.width, geometry.height, layer.dpr, {
           source: geometry.source,
           rootSize: geometry.rootSize,
           backdrop: resolvePageBackdrop(this.root),
           filter: this.settings.filter,
         }));
+      this.initialLayout = undefined;
       if (this.disposed) return;
       // Refresh only what the user can see plus a screen either side — the page
       // below the fold keeps last refresh's (still pristine) pixels.
@@ -351,6 +362,7 @@ export class CaptureController {
       filter: this.settings.filter,
     });
     if (this.disposed) throw new Error("disposed");
+    this.initialLayout = JSON.stringify([geometry, backdrop]);
     // Set before adopt: `adopt` resets the wound buffers, and `live` decides
     // whether damage is recorded into them at all.
     layer.live = true;
@@ -397,7 +409,8 @@ export class CaptureController {
     }
     // Our own container un-hides itself — visibility, unlike display, can be
     // re-enabled on descendants.
-    this.root.style.visibility = "hidden";
+    if (this.liveSource?.canRepaint && this.initialLayout) this.liveSource[hideLiveRoot](this.root);
+    else this.root.style.visibility = "hidden";
     this.host.overlay.container.style.visibility = "visible";
     this.host.overlay.showVoid(true);
   }

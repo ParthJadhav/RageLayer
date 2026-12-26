@@ -26,7 +26,10 @@
  *   sits at `opacity: 0.005` behind every other layer instead.
  */
 
-import { type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
+import { defaultCaptureFilter, type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
+
+// Only the capture controller hides the page. Keep this off the public API.
+export const hideLiveRoot = Symbol();
 
 /** Shape of the experimental 2D-context method we depend on. */
 type DrawElementImageCtx = CanvasRenderingContext2D & {
@@ -400,6 +403,14 @@ export class LiveContentSource {
    * for the caller to fall back to `capture`.
    */
   repaint(): HTMLCanvasElement | null {
+    // A manual refresh may run before the observer's microtask.
+    if (
+      this.watched?.filter === defaultCaptureFilter &&
+      this.watched.root === document.body &&
+      this.observer?.takeRecords
+    ) {
+      this.checkMutations(this.observer.takeRecords());
+    }
     if (!this.canRepaint || this.disposed) return null;
     const host = this.host!;
     // Ask Chrome for an `onpaint` on the next rendering update, so a mirror
@@ -480,17 +491,7 @@ export class LiveContentSource {
   private watchForMutations(root: HTMLElement, filter: (node: HTMLElement) => boolean) {
     if (typeof MutationObserver === "undefined") return;
     this.watched = { root, filter };
-    this.observer ??= new MutationObserver((records) => {
-      const watched = this.watched;
-      if (this.stale || !watched) return;
-      for (const record of records) {
-        if (mutationTouchesCapture(watched.root, watched.filter, record)) {
-          this.stale = true;
-          this.observer?.disconnect();
-          return;
-        }
-      }
-    });
+    this.observer ??= new MutationObserver((records) => this.checkMutations(records));
     this.observer.disconnect();
     this.stale = false;
     this.observer.observe(root, {
@@ -499,6 +500,54 @@ export class LiveContentSource {
       attributes: true,
       characterData: true,
     });
+  }
+
+  private checkMutations(records: MutationRecord[]) {
+    const watched = this.watched;
+    if (this.stale || !watched) return;
+    if (
+      records.some(
+        (record) =>
+          // Adding the exclusion marker can hide the change from the filter itself.
+          (watched.filter === defaultCaptureFilter &&
+            record.attributeName === RAGELAYER_IGNORE_ATTR) ||
+          mutationTouchesCapture(watched.root, watched.filter, record),
+      )
+    ) {
+      this.stale = true;
+      this.observer?.disconnect();
+    }
+  }
+
+  [hideLiveRoot](root: HTMLElement) {
+    const observer = this.observer;
+    if (
+      !observer?.takeRecords ||
+      root !== document.body ||
+      this.watched?.root !== root ||
+      this.watched.filter !== defaultCaptureFilter ||
+      root.hasAttribute("style")
+    ) {
+      root.style.visibility = "hidden";
+      return;
+    }
+
+    // The mirror explicitly sets visibility to visible. Only discard our one
+    // write, never a queued page edit or a synchronous reaction to the write.
+    this.checkMutations(observer.takeRecords());
+    root.style.visibility = "hidden";
+    if (this.stale) return;
+    const records = observer.takeRecords();
+    if (
+      records.length !== 1 ||
+      records[0].type !== "attributes" ||
+      records[0].target !== root ||
+      records[0].attributeName !== "style" ||
+      root.style.cssText !== "visibility: hidden;"
+    ) {
+      this.stale = true;
+      observer.disconnect();
+    }
   }
 
   private ensureHost(width: number, height: number, dpr: number): HTMLCanvasElement {
