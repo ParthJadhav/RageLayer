@@ -267,7 +267,9 @@ function traceOuterBoundary(
 // the centre first: an offset can reach back into the preceding grid cell
 // at a partial page edge. Grid sources can resolve these to offsets once.
 function scanAxis(origin: number, size: number, count: number, cell: number, step = 0, stride = 1) {
-  const probes = step ? new Uint32Array(count * 3) : new Float64Array(count * 3);
+  // Keep byte offsets exact even if a very tall grid exceeds 4 GiB.
+  const compact = step && Math.ceil(size / step) * stride <= 2 ** 32;
+  const probes = compact ? new Uint32Array(count * 3) : new Float64Array(count * 3);
   const project = (p: number) => (step ? Math.floor(p / step) * stride : p);
   const limit = size - 0.01;
   const offset = cell * 0.28;
@@ -347,18 +349,24 @@ export function findDetachedPolygons(
   const rightAnchors = x1 < source.width - 0.01;
   const bottomAnchors = y1 < source.height - 0.01;
   const queue: number[] = [];
-  const components: { label: number; cells: number; touchesDamage: boolean; anchored: boolean }[] =
-    [];
+  const pieces: { label: number; cells: number }[] = [];
+  const wholePage = !leftAnchors && !topAnchors && !rightAnchors && !bottomAnchors;
+  const corners = [0, cols - 1, total - cols, total - 1];
+  let rootLabel = -1;
+  let rootCorners = -1;
+  let rootCells = -1;
   let nextLabel = 3;
 
   // Flood whole horizontal runs. Each queued [start, end) is already marked,
   // so only overlapping solids in the rows above and below can extend it.
+  // Seed in row-major order to preserve ties in both support and release.
   for (let seed = labels.indexOf(1); seed >= 0; seed = labels.indexOf(1, seed + 1)) {
     const label = nextLabel++;
     let count = 0;
     let anchored = false;
     let touchesDamage = false;
-    queue.length = 0;
+    // Reuse the queue across pieces, including single-cell fragments.
+    let tail = 0;
     function enqueue(index: number) {
       const row = index - (index % cols);
       let start = index;
@@ -370,9 +378,11 @@ export function findDetachedPolygons(
       if ((start > row && labels[start - 1] === 2) || (end < row + cols && labels[end] === 2)) {
         touchesDamage = true;
       }
-      labels.fill(label, start, end);
+      if (end - start === 1) labels[start] = label;
+      else labels.fill(label, start, end);
       count += end - start;
-      queue.push(start, end);
+      queue[tail++] = start;
+      queue[tail++] = end;
       return end;
     }
 
@@ -388,48 +398,30 @@ export function findDetachedPolygons(
     }
 
     enqueue(seed);
-    for (let head = 0; head < queue.length; head += 2) {
+    for (let head = 0; head < tail; head += 2) {
       const start = queue[head];
       const end = queue[head + 1];
       if (start >= cols) visitRow(start - cols, end - cols);
       if (end <= total - cols) visitRow(start + cols, end + cols);
     }
-    components.push({ label, cells: count, touchesDamage, anchored });
-  }
-
-  // When the scan covers the entire document there is no local scan border to
-  // act as a support. Keep one root sheet: prefer the component owning the most
-  // original document corners, then the largest. This lets a one-corner piece
-  // fall while the three-corner remainder stays put; an interior loop keeps
-  // the four-corner outer sheet. It also prevents an open cut from releasing
-  // the whole page merely because its accumulated bounds reached every edge.
-  let rootLabel = -1;
-  if (!leftAnchors && !topAnchors && !rightAnchors && !bottomAnchors && components.length) {
-    const cornerCounts = new Int8Array(nextLabel);
-    const cornerIndices = [0, cols - 1, (rows - 1) * cols, rows * cols - 1];
-    for (const index of cornerIndices) {
-      const label = labels[index];
-      if (label >= 3) cornerCounts[label]++;
-    }
-    let rootCorners = -1;
-    let rootCells = -1;
-    for (const component of components) {
-      const corners = cornerCounts[component.label];
-      if (corners > rootCorners || (corners === rootCorners && component.cells > rootCells)) {
-        rootLabel = component.label;
-        rootCorners = corners;
-        rootCells = component.cells;
+    // Without a local border, retain the sheet with the most corners,
+    // then the most cells. Even a tiny or undamaged piece can be support.
+    if (wholePage) {
+      // Every cell of this piece has its final label, including its corners.
+      let owned = 0;
+      for (const corner of corners) if (labels[corner] === label) owned++;
+      if (owned > rootCorners || (owned === rootCorners && count > rootCells)) {
+        rootLabel = label;
+        rootCorners = owned;
+        rootCells = count;
       }
     }
+    if (!anchored && touchesDamage && count * cell * cell >= MIN_DETACHED_AREA) {
+      pieces.push({ label, cells: count });
+    }
   }
 
-  const candidates = components.filter(
-    (component) =>
-      !component.anchored &&
-      component.label !== rootLabel &&
-      component.touchesDamage &&
-      component.cells * cell * cell >= MIN_DETACHED_AREA,
-  );
+  const candidates = pieces.filter((piece) => piece.label !== rootLabel);
   candidates.sort((a, b) => b.cells - a.cells);
   const polygons: number[][] = [];
   // A single scribble can close several regions at once (for example a figure

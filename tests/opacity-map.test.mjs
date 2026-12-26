@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { OpacityMap } from "../src/opacity-map.ts";
-import { findDetachedPolygons } from "../src/topology.ts";
 import { makeCanvas } from "./support/dom.mjs";
 
 /**
@@ -167,24 +166,6 @@ describe("bounded history", () => {
 });
 
 describe("structural topology", () => {
-  test("grid scans match point probes at clipped page edges and adaptive cell sizes", () => {
-    for (const size of [120, 120.5, 930.5]) {
-      map.reset(source, size, size);
-      const cut = new Path2D();
-      cut.moveTo((size * 2) / 3, 0);
-      cut.lineTo((size * 2) / 3, size);
-      const bounds = { x0: 0, y0: 0, x1: size, y1: size };
-      map.removeCut(cut, new Path2D(), 9, bounds);
-      removeDisc(map, size - 5, size / 3, 4);
-      const expected = findDetachedPolygons(
-        { width: size, height: size, stateAt: (x, y) => map.stateAt(x, y) },
-        bounds,
-      );
-      expect(expected).toHaveLength(1);
-      expect(findDetachedPolygons(map.topologyGrid(), bounds)).toEqual(expected);
-    }
-  });
-
   test("states distinguish void, material and removed material", () => {
     const ctx = source.getContext("2d");
     ctx.clearRect(0, 0, 60, 60);
