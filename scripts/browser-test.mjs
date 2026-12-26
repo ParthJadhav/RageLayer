@@ -200,8 +200,12 @@ const checks = [
               const original = frame.contentDocument.images[2];
               const image = i === 3 ? new frame.contentWindow.Image() : original;
               if (image !== original) original.replaceWith(image);
+              // Host handlers can hide same-URL reloads from later load listeners.
               const loaded = new Promise((resolve, reject) => {
-                image.onload = resolve;
+                image.onload = event => {
+                  event.stopImmediatePropagation();
+                  resolve();
+                };
                 image.onerror = reject;
               });
               image.src = original.src;
