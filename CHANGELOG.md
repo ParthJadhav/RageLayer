@@ -1,5 +1,117 @@
 # RageLayer
 
+## 2.2.1
+
+### Patch Changes
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Closing RageLayer during a snapshot now cancels its pending image downloads so they stop holding up other requests from the page.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshots open faster on pages with canvas charts by skipping a separate animation frame after each canvas image decodes.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshots start faster on pages with long lists of plain rows inside closed details. The default snapshot keeps the summary and skips the rows when the browser confirms the content is hidden.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshots start faster when a closed `<details>` contains a plain table. The default snapshot keeps the summary and skips the table when the browser confirms the content is hidden.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Reduce the JavaScript downloaded when loading RageLayer directly from a CDN or file server. The package keeps its original function names, tree-shaking annotations and source maps.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshots open faster on pages with videos by skipping an animation frame after each captured video image decodes.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Speed up collision checks when two detailed custom cutouts touch. The solver can skip groups of vertices that cannot affect the contact.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Reduce pauses during long diagonal chainsaw and laser cuts by skipping hit tests far from the blade.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Skip blank effects frames when fire, bugs and particles scroll out of view. They keep simulating and reappear when you scroll back.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Dragging the chainsaw or laser cutter across a large area spends less time checking which pieces of the page have come loose.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Clearing damage and restoring history on solid backgrounds now take less time, especially on tall pages. RageLayer reuses the capture’s transparency information to rebuild the page’s shape.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - On an unchanged page, live capture can reuse the initial page copy for its first refresh instead of cloning the whole body again when RageLayer hides it.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Long sessions with repeated cuts and repairs use less memory because the page no longer keeps an empty index entry for each old wound.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshots open faster on pages with many CSS custom properties and labels drawn with `::before` or `::after`. Matching values can now be inherited when the only stylesheets in the copy are simple generated labels.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Speed up snapshot capture of large, closed native dropdowns with labeled option groups by skipping unused choices when the control has a known size.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Holding the 3D Hammer still now lets the engine stop drawing once the swing and effects settle. Moving the pointer, scrolling, or releasing the button wakes it again.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Holding the 3D Laser Cutter still uses less graphics work while the heat shimmer keeps moving.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshots open faster on pages with plain article cards or code listings inside containers with computed `display: none`.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshots open faster on pages with large hidden lists. The default snapshot capture skips plain rows inside containers with `display: none` and checks again on each capture.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshots start faster on pages with plain rows in hidden tables, closed dialogs and hidden forms. The default snapshot skips those rows only when the container has computed `display: none`.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshots open faster on pages with many CSS custom properties. Descendants can now inherit matching values from the captured parent, avoiding thousands of repeated declarations.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshots open faster on pages with many CSS variables and inline styles such as `position: relative`. Elements that declare their own inline variables still copy them explicitly.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Moving between controls in `<rage-layer>` with a pointer or arrow keys now keeps the same buttons and icons in place. The hint and tab stop update without repeatedly restoring keyboard focus.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Keep the active tool, damage and undo history when a host moves `<rage-layer>` or an ancestor with `moveBefore()` in supporting browsers.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Large pieces cut loose with the chainsaw now drop with a shorter pause, especially when the cut has a jagged outline.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Speed up snapshots of pages with large hidden JSON payloads by leaving their text out of the image when the default capture filter can safely do so.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Live capture starts faster on pages with many animated elements. It also resynchronizes animations faster when a page change forces it to rebuild the mirror.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Reduce pauses when a single chainsaw movement cuts across a wide page.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Muting sound now lets existing effects fade out, then suspends audio processing until the next sound plays.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Speed up particle and tool hit tests after long diagonal chainsaw or laser cuts.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - RageLayer opens a little sooner on tall pages with a solid background. It no longer reads the whole snapshot back to look for see-through areas when the background colour already rules them out.
+
+- [#59](https://github.com/ParthJadhav/RageLayer/pull/59) [`943ded8`](https://github.com/ParthJadhav/RageLayer/commit/943ded888b5335ff6db5e33f32f4a9a74f587950) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - The page no longer keeps its old height when it gets shorter while RageLayer is open. Widening the window, rotating a phone or making the window less tall used to leave a blank area to scroll into below the content.
+
+- [#131](https://github.com/ParthJadhav/RageLayer/pull/131) [`1c41010`](https://github.com/ParthJadhav/RageLayer/commit/1c41010882da924832f3105929f672c9727043c4) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Use the red panic button logo in the README, documentation and live demo.
+
+- [#57](https://github.com/ParthJadhav/RageLayer/pull/57) [`2857fd5`](https://github.com/ParthJadhav/RageLayer/commit/2857fd5ee583cb88b9e511d180f0dbbd759b32b1) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Scrolling no longer leaves the tool behind. When the page scrolls under a still mouse, the tool stays under the pointer, and a held tool such as the flamethrower works on the spot now beneath it.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Pages with large native dropdowns open faster in snapshot mode. RageLayer skips copying unused options when the closed control has a known size and the default capture filter is in use.
+
+- [#56](https://github.com/ParthJadhav/RageLayer/pull/56) [`ddaa230`](https://github.com/ParthJadhav/RageLayer/commit/ddaa230da25aa8776b31a88037abfb671b8c6702) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Quick taps now show their damage. A hammer blow pressed and released before the next frame, or fired with `engine.strike()`, shows its crack right away in Chrome instead of staying invisible until later damage, and so do the cracks around bullet holes.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Speed up repeated tool movements across holes left by large detached pieces.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Experimental live capture now draws the page mirror only during capture and refresh. CSS animations keep running between refreshes without triggering a full canvas draw on every frame.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Closing a snapshot now cancels its pending font and stylesheet downloads so the page can reuse those connections sooner.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Closing RageLayer during a snapshot now restores sticky headers and fixed controls immediately, even if an image never loads.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - The React toolbar now skips rebuilding its buttons when a parent component re-renders without a toolbar change.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshot captures combine simultaneous requests for the same cross-origin web font file. Same-origin requests stay independent so a response cannot change the cookies used by another face. Later stylesheet imports fetch the file again, and each face handles redirects, no-store responses, HTTP 206 responses and empty files separately.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshots open faster on large pages that inherit thousands of CSS custom properties. Elements that share the same values now count the array only once against the capture memory limit.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshot capture skips unused Unicode subsets of a loaded web font. It includes fonts used only in generated content, follows stylesheet imports without adding rules to the page and respects the browser's normal cache policy.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshot capture starts faster on large pages by checking for inline frames only when copying the display property. It still copies every computed style.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshots now fetch a repeated image once per capture. Reopening RageLayer keeps images with different query strings distinct and retries images that failed to load.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshots open faster on pages that repeat the same SVG icon through a local `xlink:href`. Simple icons now share one copy of the symbol per capture.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Changing `sound` or writing the same `initial-tool` on a connected `<rage-layer>` now keeps the current tool, undo history and focus without capturing the page again. Rewriting a present `sound` attribute also preserves the visitor's mute choice.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - The Vue toolbar skips rebuilding its buttons when a parent re-renders with fresh inline options and the toolbar state is unchanged.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshot capture now skips unnecessary size measurements on sticky headers, reducing the time it takes to open RageLayer on pages with many sticky elements.
+
+- [#53](https://github.com/ParthJadhav/RageLayer/pull/53) [`1b065cf`](https://github.com/ParthJadhav/RageLayer/commit/1b065cf3da13d7cc5c1084d42f1441aab008c898) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Sticky headers stay where they are on screen when RageLayer opens on a scrolled page, instead of jumping back to their original place near the top of the document. A fixed element whose background sits behind its content on a negative `z-index` no longer loses that background in the snapshot.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Start snapshots faster on pages with long, hidden suggestion lists for text inputs. The default capture keeps a suggestion for the native indicator and preserves lists used for slider ticks.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Snapshots open faster on galleries of videos that show a poster before a media source is selected. RageLayer loads the first poster from each origin on its own, then up to eight at a time.
+
+- [#130](https://github.com/ParthJadhav/RageLayer/pull/130) [`e5e509e`](https://github.com/ParthJadhav/RageLayer/commit/e5e509ed15e35e2ef7ee5dade055cbc135cacd62) Thanks [@ParthJadhav](https://github.com/ParthJadhav)! - Spraying water on a shaded snapshot now uploads only the washed area until a tool or host gains direct access to the page surface. This saves GPU upload bandwidth on tall pages.
+
 ## 2.2.0
 
 ### Minor Changes
