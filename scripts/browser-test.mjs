@@ -40,10 +40,14 @@ function assert(condition, message) {
  * timeout rather than as a wrong value keeps a slow machine distinguishable
  * from a broken one.
  */
-async function until(run, expression, label, timeoutMs = 15_000) {
+function until(run, expression, label, timeoutMs) {
+  return waitUntil(() => run(expression), label, timeoutMs);
+}
+
+async function waitUntil(predicate, label, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await run(expression)) return;
+    if (await predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error(`timed out after ${timeoutMs}ms waiting for ${label}`);
@@ -123,8 +127,37 @@ true;
 
 // Count the rasterizer's fetches separately from <img> loads by the page and its clone.
 const imageFetches = { red: 0, blue: 0, cyan: 0 };
+let heldImages = 0;
+let canceledImages = 0;
+let pendingFont;
+let pendingHost;
+let fontFetches = 0;
 function snapshotImage(request, response) {
   const url = new URL(request.url, "http://localhost");
+  if (url.pathname === "/pending-host") {
+    pendingHost = response;
+    return true;
+  }
+  if (url.pathname === "/pending.woff2") {
+    response.writeHead(200, { "Cache-Control": "no-store", "Content-Type": "font/woff2" });
+    if (++fontFetches === 1) pendingFont = response;
+    else response.end("probe");
+    return true;
+  }
+  if (url.pathname === "/pending-image") {
+    // Hold only the first capture's requests. The page, clone and reopen load normally.
+    response.setHeader("Cache-Control", "no-store");
+    if (request.headers["sec-fetch-dest"] === "empty" && heldImages < 2) {
+      heldImages++;
+      response.once("close", () => {
+        if (!response.writableEnded) canceledImages++;
+      });
+      return true;
+    }
+    response.writeHead(200, { "Content-Type": "image/svg+xml" });
+    response.end('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>');
+    return true;
+  }
   if (url.pathname !== "/snapshot-image") return false;
   const color = url.searchParams.get("color");
   if (!Object.hasOwn(imageFetches, color)) return false;
@@ -147,7 +180,11 @@ function snapshotImage(request, response) {
       return true;
     }
   }
-  const fill = color === "red" && imageFetches.red >= 3 ? "lime" : color;
+  let fill = color;
+  if (color === "red" && imageFetches.red >= 3) fill = "lime";
+  if (color === "blue" && imageFetches.blue >= 3) {
+    fill = imageFetches.blue === 3 ? "yellow" : "magenta";
+  }
   response.writeHead(200, { "Content-Type": "image/svg+xml" });
   response.end(
     `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="${fill}"/></svg>`,
@@ -157,10 +194,87 @@ function snapshotImage(request, response) {
 
 const checks = [
   {
+    name: "disposing a snapshot cancels images and CSS but preserves font and host requests",
+    async run(run) {
+      try {
+        await run(`(async () => {
+          const frame = window.pendingFrame = document.createElement('iframe');
+          // No glyphs, so only the rasterizer downloads the font. Keep that capture
+          // separate so the first engine can reach image embedding at the same time.
+          frame.srcdoc = '<!doctype html><style>@font-face{font-family:Probe;src:url(/pending.woff2)}</style>' +
+            '<aside style="font-family:Probe"></aside><main><img src="/pending-image?img">' +
+            '<div style="background:url(/pending-image?css);height:20px"></div></main>' +
+            '<script type="module">import { ContentLayer, RageLayerEngine, defaultCaptureFilter } from "/dist/index.js";' +
+            'window.fontLayer = new ContentLayer();' +
+            'window.openLayer = contentRoot => new RageLayerEngine({ contentRoot, captureMode: "snapshot", surface: false,' +
+            'captureFilter: node => defaultCaptureFilter(node), onError: e => console.error(e.scope) });</script>';
+          const loaded = new Promise(resolve => frame.onload = resolve);
+          document.documentElement.append(frame);
+          await loaded;
+          const w = frame.contentWindow;
+          w.console.warn = message => console.error(message);
+          // Check the actual embedded bytes. A canceled font cached as an empty
+          // placeholder would also skip the second download.
+          const serialize = w.XMLSerializer.prototype.serializeToString;
+          w.embedded = false;
+          w.serialized = 0;
+          w.XMLSerializer.prototype.serializeToString = function(node) {
+            const xml = serialize.call(this, node);
+            w.serialized++;
+            w.embedded ||= xml.includes('base64,' + btoa('probe'));
+            return xml;
+          };
+          w.host = w.fetch('/pending-host').then(response => response.text());
+          w.fontReady = w.fontLayer.capture(w.document.querySelector('aside'), 20, 20, () => true);
+          w.layer = w.openLayer(w.document.querySelector('main'));
+          w.ready = w.layer.whenReady().catch(error => error.name);
+        })()`);
+        await waitUntil(
+          () => heldImages === 2 && pendingHost && pendingFont,
+          "concurrent image, CSS, font and host requests",
+        );
+        await run(
+          "pendingFrame.contentWindow.layer.dispose(); pendingFrame.contentWindow.fontLayer.dispose()",
+        );
+        await waitUntil(() => canceledImages === 2, "both image requests to disconnect");
+        assert(!pendingHost.destroyed && !pendingFont.destroyed, "unrelated request disconnected");
+        pendingHost.end("ok");
+        pendingFont.end("probe");
+        const status = await run(`(async () => {
+          const w = pendingFrame.contentWindow;
+          await w.fontReady;
+          const reopened = w.openLayer();
+          try {
+            const mode = await reopened.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS}));
+            return { first: await w.ready, mode, host: await w.host, embedded: w.embedded, serialized: w.serialized };
+          } finally {
+            reopened.dispose();
+          }
+        })()`);
+        assert(
+          status.first === "AbortError" && status.mode === "snapshot" && status.serialized === 1,
+          `only the reopened snapshot should serialize, got ${JSON.stringify(status)}`,
+        );
+        assert(status.host === "ok", "host fetch did not complete");
+        assert(
+          status.embedded && fontFetches === 1,
+          "reopen did not reuse the original font bytes",
+        );
+      } finally {
+        for (const response of [pendingHost, pendingFont]) {
+          if (response && !response.writableEnded) response.destroy();
+        }
+        await run("window.pendingFrame?.remove(); delete window.pendingFrame");
+      }
+    },
+  },
+  {
     name: "snapshot images share a fetch per URL, retry failures and keep query variants distinct",
     async run(run) {
       const captures = await run(`(async () => {
         const frame = document.createElement('iframe');
+        // Keep the fixture out of the demo's flow so it cannot resize the page and trigger recapture.
+        frame.style.position = 'fixed';
         frame.srcdoc = '<!doctype html><style>body{margin:0;display:flex}</style>' +
           '<img src="/snapshot-image?color=red">'.repeat(2) +
           '<img src="/snapshot-image?color=blue"><img src="/snapshot-image?color=cyan">' +
@@ -171,7 +285,19 @@ const checks = [
         try {
           await loaded;
           const captures = [];
-          for (let i = 0; i < 3; i++) {
+          for (let i = 0; i < 5; i++) {
+            // A host can replace an avatar or reload the same element at the same URL.
+            if (i >= 3) {
+              const original = frame.contentDocument.images[2];
+              const image = i === 3 ? new frame.contentWindow.Image() : original;
+              if (image !== original) original.replaceWith(image);
+              const loaded = new Promise((resolve, reject) => {
+                image.onload = resolve;
+                image.onerror = reject;
+              });
+              image.src = original.src;
+              await loaded;
+            }
             const engine = new frame.contentWindow.Engine({ captureMode: 'snapshot', surface: false });
             try {
               const status = await engine.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS}));
@@ -188,22 +314,28 @@ const checks = [
           frame.remove();
         }
       })()`);
-      const pixels = (color) => [color, color, "0,0,255,255", "0,255,255,255"];
+      const pixels = (color, avatar) => [color, color, avatar, "0,255,255,255"];
+      const expected = [
+        "idle",
+        pixels("255,0,0,255", "0,0,255,255"),
+        pixels("0,255,0,255", "0,0,255,255"),
+        pixels("0,255,0,255", "255,255,0,255"),
+        pixels("0,255,0,255", "255,0,255,255"),
+      ];
       assert(
-        JSON.stringify(captures) ===
-          JSON.stringify(["idle", pixels("255,0,0,255"), pixels("0,255,0,255")]),
+        JSON.stringify(captures) === JSON.stringify(expected),
         `unexpected snapshot results ${JSON.stringify(captures)}`,
       );
       assert(
-        imageFetches.red === 3 && imageFetches.blue === 2 && imageFetches.cyan === 3,
-        `only blue should be reused after a successful capture, got ${JSON.stringify(imageFetches)}`,
+        imageFetches.red === 5 && imageFetches.blue === 4 && imageFetches.cyan === 5,
+        `only the unchanged blue image should be reused, got ${JSON.stringify(imageFetches)}`,
       );
     },
   },
   {
     name: "the live DOM is captured into a destructible surface",
     async run(run) {
-      const status = await run("__dd.engine.captureStatus");
+      const status = await run(`__dd.engine.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS}))`);
       console.log(`       capture mode: ${status}`);
       if (await run("typeof CanvasRenderingContext2D.prototype.drawElementImage === 'function'")) {
         assert(status === "live", `live capture fell back to ${status}`);

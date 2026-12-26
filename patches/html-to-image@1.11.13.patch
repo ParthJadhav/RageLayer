@@ -1,81 +1,3 @@
-diff --git a/es/dataurl.js b/es/dataurl.js
---- a/es/dataurl.js
-+++ b/es/dataurl.js
-@@ -41,8 +41,31 @@
- }
- export async function resourceToDataURL(resourceUrl, contentType, options) {
-+    if (options.imageCache) {
-+        // Use the full image URL even if part of it looks like a font filename.
-+        const key = options.includeQueryParams ? resourceUrl : getCacheKey(resourceUrl, contentType, false);
-+        const previous = options.previousImages?.get(key);
-+        if (previous) {
-+            options.reusableImages.set(key, previous);
-+            return previous;
-+        }
-+        return options.imageCache[key] ??= loadResource(resourceUrl, contentType, options, key);
-+    }
-     const cacheKey = getCacheKey(resourceUrl, contentType, options.includeQueryParams);
-     if (cache[cacheKey] != null) {
-         return cache[cacheKey];
-     }
-+    const dataURL = await loadResource(resourceUrl, contentType, options);
-+    cache[cacheKey] = dataURL;
-+    return dataURL;
-+}
-+// Preserve upstream reuse for plain images. Leave HTTP caching and validation
-+// to the browser whenever a server specifies a policy or varies its response.
-+function reusableImage(res, key) {
-+    return res.status === 200 && res.type === 'basic' && !res.redirected &&
-+        res.url === key && /^https?:/.test(key) && /^image\//i.test(res.headers.get('Content-Type')) &&
-+        !['Cache-Control', 'Expires', 'Pragma', 'Vary', 'ETag', 'Last-Modified'].some(name => res.headers.has(name));
-+}
-+async function loadResource(resourceUrl, contentType, options, key) {
-+    let reusable = false;
-     // ref: https://developer.mozilla.org/en/docs/Web/API/XMLHttpRequest/Using_XMLHttpRequest#Bypassing_the_cache
-     if (options.cacheBust) {
-@@ -53,4 +76,5 @@
-     try {
-         const content = await fetchAsDataURL(resourceUrl, options.fetchRequestInit, ({ res, result }) => {
-+            if (options.imageCache) reusable = reusableImage(res, key);
-             if (!contentType) {
-                 // eslint-disable-next-line no-param-reassign
-@@ -60,6 +84,8 @@
-         });
-         dataURL = makeDataUrl(content, contentType);
-+        if (reusable && content) options.reusableImages.set(key, dataURL);
-     }
-     catch (error) {
-+        if (options.imageCache) delete options.imageCache[key];
-         dataURL = options.imagePlaceholder || '';
-         let msg = `Failed to fetch resource: ${resourceUrl}`;
-@@ -71,5 +97,4 @@
-         }
-     }
--    cache[cacheKey] = dataURL;
-     return dataURL;
- }
-diff --git a/es/index.js b/es/index.js
---- a/es/index.js
-+++ b/es/index.js
-@@ -4,9 +4,16 @@
- import { embedWebFonts, getWebFontCSS } from './embed-webfonts';
- import { getImageSize, getPixelRatio, createImage, canvasToBlob, nodeToDataURL, checkCanvasDimensions, } from './util';
-+// Keep only the last successful set of reusable images for this capture root.
-+const previousImages = new WeakMap();
- export async function toSvg(node, options = {}) {
-     const { width, height } = getImageSize(node, options);
--    const clonedNode = (await cloneNode(node, options, true));
-+    const imageOptions = {
-+        ...options, includeQueryParams: true, imageCache: Object.create(null),
-+        previousImages: previousImages.get(node), reusableImages: new Map(),
-+    };
-+    const clonedNode = (await cloneNode(node, imageOptions, true));
-     await embedWebFonts(clonedNode, options);
--    await embedImages(clonedNode, options);
-+    await embedImages(clonedNode, imageOptions);
-+    previousImages.set(node, imageOptions.reusableImages);
-     applyStyle(clonedNode, options);
-     const datauri = await nodeToDataURL(clonedNode, width, height);
 diff --git a/es/clone-node.js b/es/clone-node.js
 --- a/es/clone-node.js
 +++ b/es/clone-node.js
@@ -135,7 +57,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
              }
          }
      }
-@@ -175,9 +185,30 @@
+@@ -175,9 +185,33 @@
      if (!isRoot && options.filter && !options.filter(node)) {
          return null;
      }
@@ -153,7 +75,10 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 +    const clone = await Promise.resolve(node)
 +        .then((copy) => cloneSingleNode(copy, options))
 +        .then((copy) => cloneChildren(node, copy, options))
-+        .then((copy) => decorate(node, copy, options))
++        .then((copy) => {
++            if (node instanceof HTMLImageElement) options.imageSources.set(copy, node);
++            return decorate(node, copy, options);
++        })
 +        .then((copy) => ensureSVGSymbols(copy, options));
 +    const vars = isRoot && options.vars;
 +    if (vars?.size) {
@@ -171,3 +96,135 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 +    }
 +    return clone;
  }
+diff --git a/es/embed-images.js b/es/embed-images.js
+--- a/es/embed-images.js
++++ b/es/embed-images.js
+@@ -22,4 +22,20 @@
+         (await embedProp('-webkit-mask-image', clonedNode, options));
+ }
++// A URL alone cannot identify the displayed image after a same-page account switch.
++// One weak token per loaded <img>. A new load invalidates it even for the same URL.
++const loads = new WeakMap();
++function forgetLoad() {
++    loads.delete(this);
++}
++function imageLoad(source, url) {
++    if (!source?.complete || !source.naturalWidth || source.currentSrc !== url) return;
++    let token = loads.get(source);
++    if (!token) {
++        token = {};
++        loads.set(source, token);
++        source.addEventListener('load', forgetLoad, { once: true });
++    }
++    return token;
++}
+ async function embedImageNode(clonedNode, options) {
+     const isImageElement = isInstanceOfElement(clonedNode, HTMLImageElement);
+@@ -30,5 +46,16 @@
+     }
+     const url = isImageElement ? clonedNode.src : clonedNode.href.baseVal;
+-    const dataURL = await resourceToDataURL(url, getMimeType(url), options);
++    const source = options.imageSources.get(clonedNode);
++    const token = imageLoad(source, url);
++    const previous = options.previousImages?.get(token);
++    const reuse = previous?.url === url;
++    const dataURL = reuse ? previous.dataURL :
++        await resourceToDataURL(url, getMimeType(url), options);
++    if (token && (reuse || options.reusableURLs.has(url))) {
++        options.reusableImages.set(token, { url, dataURL });
++    } else if (token && loads.get(source) === token) {
++        source.removeEventListener('load', forgetLoad);
++        loads.delete(source);
++    }
+     await new Promise((resolve, reject) => {
+         clonedNode.onload = resolve;
+diff --git a/es/dataurl.js b/es/dataurl.js
+--- a/es/dataurl.js
++++ b/es/dataurl.js
+@@ -41,8 +41,26 @@
+ }
+ export async function resourceToDataURL(resourceUrl, contentType, options) {
++    if (options.imageCache) {
++        // Use the full image URL even if part of it looks like a font filename.
++        const key = options.includeQueryParams ? resourceUrl : getCacheKey(resourceUrl, contentType, false);
++        return options.imageCache[key] ??= loadResource(resourceUrl, contentType, options, key);
++    }
+     const cacheKey = getCacheKey(resourceUrl, contentType, options.includeQueryParams);
+     if (cache[cacheKey] != null) {
+         return cache[cacheKey];
+     }
++    const dataURL = await loadResource(resourceUrl, contentType, options);
++    cache[cacheKey] = dataURL;
++    return dataURL;
++}
++// Preserve upstream reuse for plain images. Leave HTTP caching and validation
++// to the browser whenever a server specifies a policy or varies its response.
++function reusableImage(res, key) {
++    return res.status === 200 && res.type === 'basic' && !res.redirected &&
++        res.url === key && /^https?:/.test(key) && /^image\//i.test(res.headers.get('Content-Type')) &&
++        !['Cache-Control', 'Expires', 'Pragma', 'Vary', 'ETag', 'Last-Modified'].some(name => res.headers.has(name));
++}
++async function loadResource(resourceUrl, contentType, options, key) {
++    let reusable = false;
+     // ref: https://developer.mozilla.org/en/docs/Web/API/XMLHttpRequest/Using_XMLHttpRequest#Bypassing_the_cache
+     if (options.cacheBust) {
+@@ -53,4 +71,5 @@
+     try {
+         const content = await fetchAsDataURL(resourceUrl, options.fetchRequestInit, ({ res, result }) => {
++            if (options.imageCache) reusable = reusableImage(res, key);
+             if (!contentType) {
+                 // eslint-disable-next-line no-param-reassign
+@@ -60,6 +79,9 @@
+         });
+         dataURL = makeDataUrl(content, contentType);
++        if (reusable && content) options.reusableURLs.add(key);
+     }
+     catch (error) {
++        if (options.imageCache) delete options.imageCache[key];
++        if (options.fetchRequestInit?.signal?.aborted) throw error;
+         dataURL = options.imagePlaceholder || '';
+         let msg = `Failed to fetch resource: ${resourceUrl}`;
+@@ -71,5 +93,4 @@
+         }
+     }
+-    cache[cacheKey] = dataURL;
+     return dataURL;
+ }
+diff --git a/es/index.js b/es/index.js
+--- a/es/index.js
++++ b/es/index.js
+@@ -4,9 +4,21 @@
+ import { embedWebFonts, getWebFontCSS } from './embed-webfonts';
+ import { getImageSize, getPixelRatio, createImage, canvasToBlob, nodeToDataURL, checkCanvasDimensions, } from './util';
++// Keep only the last successful set of reusable images for this capture root.
++const previousImages = new WeakMap();
+ export async function toSvg(node, options = {}) {
+     const { width, height } = getImageSize(node, options);
+-    const clonedNode = (await cloneNode(node, options, true));
++    const imageOptions = {
++        ...options, includeQueryParams: true, imageCache: Object.create(null),
++        imageSources: new WeakMap(), reusableURLs: new Set(),
++        previousImages: previousImages.get(node), reusableImages: new WeakMap(),
++    };
++    const clonedNode = (await cloneNode(node, imageOptions, true));
+-    await embedWebFonts(clonedNode, options);
+-    await embedImages(clonedNode, options);
++    // Shared font loads outlive this snapshot. Keep all request options except its signal.
++    const { signal, ...fontInit } = options.fetchRequestInit || {};
++    await embedWebFonts(clonedNode, { ...options, fetchRequestInit: fontInit });
++    if (signal?.aborted) throw signal.reason;
++    await embedImages(clonedNode, imageOptions);
++    if (signal?.aborted) throw signal.reason;
++    previousImages.set(node, imageOptions.reusableImages);
+     applyStyle(clonedNode, options);
+     const datauri = await nodeToDataURL(clonedNode, width, height);
+diff --git a/es/embed-resources.js b/es/embed-resources.js
+--- a/es/embed-resources.js
++++ b/es/embed-resources.js
+@@ -33,5 +33,5 @@
+     }
+     catch (error) {
+-        // pass
++        if (options.fetchRequestInit?.signal?.aborted) throw error;
+     }
+     return cssText;
