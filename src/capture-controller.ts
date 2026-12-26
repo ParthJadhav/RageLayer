@@ -22,7 +22,13 @@
  * nothing left to measure.
  */
 
-import { MAX_CAPTURE_HEIGHT, measureCapture, pickPixelRatio, resolvePageBackdrop } from "./capture";
+import {
+  defaultCaptureFilter,
+  MAX_CAPTURE_HEIGHT,
+  measureCapture,
+  pickPixelRatio,
+  resolvePageBackdrop,
+} from "./capture";
 import { ContentLayer } from "./content";
 import { harvestElements, type PageElement } from "./elements";
 import { LiveContentSource, supportsLiveCapture } from "./live";
@@ -328,6 +334,9 @@ export class CaptureController {
       source: geometry.source,
       rootSize: geometry.rootSize,
       backdrop,
+      // A host filter may have side effects. Only the built-in filter can
+      // safely run a second time during font discovery.
+      fontFilter: this.settings.filter === defaultCaptureFilter ? defaultCaptureFilter : undefined,
     });
     if (!this.disposed) {
       this.liveSource?.dispose();

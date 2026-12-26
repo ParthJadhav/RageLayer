@@ -77,6 +77,8 @@ export interface CaptureOptions {
   rootSize?: { width: string; height: string };
   /** The backdrop the browser paints behind the root (see `resolvePageBackdrop`). */
   backdrop?: PageBackdrop;
+  /** Optional pure filter for font discovery. By default the rasterizer discovers fonts on its clone. */
+  fontFilter?: (node: Node) => boolean;
 }
 
 export class ContentLayer {
@@ -393,7 +395,8 @@ export class ContentLayer {
     if (this.disposed) return;
     const { toCanvas, fontCSS } = await import("./snapshot");
     if (this.disposed) return;
-    const fontEmbedCSS = await fontCSS(root, filter).catch(() => undefined);
+    const fontEmbedCSS =
+      options.fontFilter && (await fontCSS(root, options.fontFilter).catch(() => undefined));
     if (this.disposed) return;
     const source = options.source ?? { x: 0, y: 0, width, height };
     const backdrop = options.backdrop ?? {};

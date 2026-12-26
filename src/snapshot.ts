@@ -37,17 +37,6 @@ function unusedSubsets(fonts: FontFaceSet) {
   };
 }
 
-function collectFamilies(el: Element, filter: (node: Node) => boolean, families: Set<string>) {
-  // A quoted family name can itself contain a comma.
-  const stack = getComputedStyle(el).fontFamily;
-  for (const name of stack.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,'"]+/g) ?? []) {
-    families.add(family(name));
-  }
-  const children =
-    el instanceof HTMLSlotElement ? el.assignedElements() : (el.shadowRoot ?? el).children;
-  for (const child of children) if (filter(child)) collectFamilies(child, filter, families);
-}
-
 function inactive(media?: MediaList) {
   return media?.mediaText && !matchMedia(media.mediaText).matches;
 }
@@ -83,7 +72,18 @@ async function embed(rule: CSSFontFaceRule, base: string) {
 export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean) {
   const doc = root.ownerDocument;
   const families = new Set<string>();
-  collectFamilies(root, filter, families);
+  function visit(el: Element) {
+    // A quoted family name can itself contain a comma.
+    const stack = getComputedStyle(el).fontFamily;
+    for (const name of stack.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,'"]+/g) ?? []) {
+      families.add(family(name));
+    }
+    const children =
+      el instanceof HTMLSlotElement ? el.assignedElements() : (el.shadowRoot ?? el).children;
+    for (const child of children) if (filter(child)) visit(child);
+  }
+
+  visit(root);
   const unused = unusedSubsets(doc.fonts);
 
   async function sheetCSS(
@@ -99,15 +99,15 @@ export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean
       if (!sheet?.href) return "";
     }
     try {
-      const response = await fetch(base);
-      if (!response.ok) return "";
+      const res = await fetch(base);
+      if (!res.ok) return "";
       // Constructed sheets drop @import. An inert document retains import
       // rules without applying styles to the host or loading subresources.
       const copy = document.implementation.createHTMLDocument();
       const style = copy.createElement("style");
-      style.textContent = await response.text();
+      style.textContent = await res.text();
       copy.head.append(style);
-      return rulesCSS(style.sheet!.cssRules, response.url || base, [...path, base]);
+      return rulesCSS(style.sheet!.cssRules, res.url || base, [...path, base]);
     } catch {
       return "";
     }

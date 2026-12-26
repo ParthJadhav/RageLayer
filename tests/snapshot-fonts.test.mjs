@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import "./support/dom.mjs";
+import { ContentLayer } from "../src/content.ts";
 import { fontCSS } from "../src/snapshot.ts";
 
 const originalFetch = globalThis.fetch;
@@ -200,4 +201,24 @@ test("an import without a CSSOM sheet uses the parent URL and normal HTTP cachin
     [child, undefined],
     ["https://cdn.test/styles/font.woff2", undefined],
   ]);
+});
+
+test("a caller's filter is not invoked by font discovery before cloning", async () => {
+  const layer = new ContentLayer();
+  const root = document.createElement("div");
+  root.append(document.createElement("span"));
+  document.body.append(root);
+  roots.push(root);
+  let calls = 0;
+  try {
+    await expect(
+      layer.capture(root, 100, 100, () => {
+        calls++;
+        throw new Error("stop during clone");
+      }),
+    ).rejects.toThrow("stop during clone");
+    expect(calls).toBe(1);
+  } finally {
+    layer.dispose();
+  }
 });
