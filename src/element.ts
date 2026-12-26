@@ -271,6 +271,11 @@ export class RageLayerElement extends ElementBase {
     this.setup();
   }
 
+  connectedMoveCallback() {
+    // This hook lets moveBefore() move the toolbar or an ancestor without
+    // disconnecting the session and discarding the visitor's work.
+  }
+
   disconnectedCallback() {
     this.teardown();
   }

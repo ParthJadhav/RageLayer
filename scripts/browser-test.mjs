@@ -2461,6 +2461,48 @@ const customElementChecks = [
       }
     },
   },
+  {
+    name: "the custom element keeps its session across moveBefore and disposes on removal",
+    async run(run) {
+      if (!(await run("typeof Element.prototype.moveBefore === 'function'"))) return;
+      const result = await run(`import('/dist/element/index.js').then(async () => {
+        const element = document.createElement('rage-layer');
+        element.configure({ captureMode: 'snapshot', surface: false, postFX: false });
+        const slot = document.createElement('div');
+        document.body.append(slot, element);
+        try {
+          const engine = element.rageLayerEngine;
+          const ready = engine.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS}));
+          slot.moveBefore(element, null);
+          const status = await ready;
+          engine.setTool('gun');
+          engine.strike(100, 100);
+          const toolbar = element.shadowRoot.querySelector('[role="toolbar"]');
+          document.body.moveBefore(slot, document.body.firstChild);
+          const current = element.rageLayerEngine;
+          const kept = current === engine && toolbar.isConnected && current.tool?.id === 'gun';
+          const damaged = current.pageOpacityAt(100, 100) === 0;
+          const restored = current.undo() && current.pageOpacityAt(100, 100) === 1;
+
+          document.body.appendChild(element);
+          const fresh = element.rageLayerEngine;
+          const restarted = fresh !== engine && !fresh.disposed && engine.disposed;
+          element.remove();
+          const disposed = fresh.disposed && !fresh.container.isConnected && !element.rageLayerEngine;
+          return { status, kept, damaged, restored, restarted, disposed };
+        } finally {
+          element.remove();
+          slot.remove();
+        }
+      })`);
+
+      assert(result.status === "snapshot", "moving the toolbar interrupted startup");
+      assert(result.kept, "moving the parent replaced the toolbar or its session");
+      assert(result.damaged && result.restored, "the move lost the shot or its undo checkpoint");
+      assert(result.restarted, "appendChild did not replace the session");
+      assert(result.disposed, "removal left a session running");
+    },
+  },
 ];
 
 const selected = (list) => list.filter((check) => !filter || check.name.includes(filter));

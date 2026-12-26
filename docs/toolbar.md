@@ -49,6 +49,12 @@ Importing the entry registers `<rage-layer>`. It builds its UI in a shadow root,
 page's CSS cannot reach in and its own styles cannot leak out, and it disposes the engine when the
 element leaves the document.
 
+To move an open toolbar without restarting it, use `destination.moveBefore(rageLayer, null)`
+where supported. Moving an ancestor this way also keeps the session. In snapshot mode the
+visitor keeps the captured page, damage and undo history, even if the move changes the page's
+styles or rearranges content within the same dimensions. A document resize can still trigger
+a fresh capture. Use `appendChild()` to start a new session and capture the new layout.
+
 Attributes cover the common cases (`initial-tool`, `sound`). For anything richer — a
 custom toolset, engine options, translated strings — call `configure()` before connecting it:
 
