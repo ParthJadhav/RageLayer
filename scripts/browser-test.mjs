@@ -125,6 +125,15 @@ window.__dd = {
 true;
 `;
 
+let avatarFetches = 0;
+let releaseImage;
+function sendImage(response, fill) {
+  response.writeHead(200, { "Content-Type": "image/svg+xml" });
+  response.end(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="${fill}"/></svg>`,
+  );
+}
+
 // Count the rasterizer's fetches separately from <img> loads by the page and its clone.
 const imageFetches = { red: 0, blue: 0, cyan: 0 };
 let heldImages = 0;
@@ -160,6 +169,13 @@ function snapshotImage(request, response) {
   }
   if (url.pathname !== "/snapshot-image") return false;
   const color = url.searchParams.get("color");
+  if (color === "avatar" || color === "slow") {
+    const fetching = request.headers["sec-fetch-dest"] === "empty";
+    if (fetching && color === "avatar") avatarFetches++;
+    if (fetching && color === "slow") releaseImage = () => sendImage(response, "gray");
+    else sendImage(response, avatarFetches <= 1 ? "red" : "blue");
+    return true;
+  }
   if (!Object.hasOwn(imageFetches, color)) return false;
   if (request.headers["sec-fetch-dest"] === "empty") {
     imageFetches[color]++;
@@ -185,10 +201,7 @@ function snapshotImage(request, response) {
   if (color === "blue" && imageFetches.blue >= 3) {
     fill = imageFetches.blue === 3 ? "yellow" : "magenta";
   }
-  response.writeHead(200, { "Content-Type": "image/svg+xml" });
-  response.end(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="${fill}"/></svg>`,
-  );
+  sendImage(response, fill);
   return true;
 }
 
@@ -330,6 +343,51 @@ const checks = [
         imageFetches.red === 5 && imageFetches.blue === 4 && imageFetches.cyan === 5,
         `only the unchanged blue image should be reused, got ${JSON.stringify(imageFetches)}`,
       );
+    },
+  },
+  {
+    name: "snapshot images from a late capture cannot overwrite a newer avatar",
+    async run(run) {
+      try {
+        await run(`(async () => {
+          const { ContentLayer } = await import('/dist/index.js');
+          const root = document.createElement('div');
+          root.style.cssText = 'width:40px;height:20px;display:flex;visibility:visible';
+          root.innerHTML = '<img src="/snapshot-image?color=avatar"><img src="/snapshot-image?color=slow">';
+          __dd.avatar = { root };
+          document.body.append(root);
+          await Promise.all([...root.children].map(img => img.decode()));
+          const capture = async () => {
+            const layer = new ContentLayer();
+            try {
+              await layer.capture(root, 40, 20, () => true);
+              return [...layer.ctx.getImageData(10 * layer.dpr, 10 * layer.dpr, 1, 1).data].join();
+            } finally {
+              layer.dispose();
+            }
+          };
+          __dd.avatar.capture = capture;
+          __dd.avatar.first = capture();
+        })()`);
+        // Hold the other image while the same avatar URL starts serving a new account.
+        await waitUntil(() => releaseImage && avatarFetches === 1, "the first image requests");
+        const newer = await run("__dd.avatar.root.lastChild.remove(); __dd.avatar.capture()");
+        releaseImage();
+        releaseImage = undefined;
+        const older = await run("__dd.avatar.first");
+        const reopened = await run("__dd.avatar.capture()");
+        assert(
+          older === "255,0,0,255" && newer === "0,0,255,255",
+          `unexpected avatars ${older}, ${newer}`,
+        );
+        assert(
+          reopened === newer && avatarFetches === 2,
+          `reopened ${reopened} after ${avatarFetches} fetches`,
+        );
+      } finally {
+        releaseImage?.();
+        await run("__dd.avatar?.root.remove(); delete __dd.avatar");
+      }
     },
   },
   {

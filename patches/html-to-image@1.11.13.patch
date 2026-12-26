@@ -133,15 +133,15 @@ diff --git a/es/index.js b/es/index.js
 @@ -4,9 +4,21 @@
  import { embedWebFonts, getWebFontCSS } from './embed-webfonts';
  import { getImageSize, getPixelRatio, createImage, canvasToBlob, nodeToDataURL, checkCanvasDimensions, } from './util';
-+// Keep only the last successful set of reusable images for this capture root.
-+const previousImages = new WeakMap();
++const captures = new WeakMap();
  export async function toSvg(node, options = {}) {
      const { width, height } = getImageSize(node, options);
 -    const clonedNode = (await cloneNode(node, options, true));
-+    const imageOptions = {
-+        ...options, includeQueryParams: true, imageCache: Object.create(null),
-+        imageSources: new WeakMap(), reusableURLs: new Set(),
-+        previousImages: previousImages.get(node), reusableImages: new WeakMap(),
++    const capture = { images: captures.get(node)?.images };
++    captures.set(node, capture); // A slower, older capture can only update its own record.
++    const imageOptions = { ...options, includeQueryParams: true,
++        imageCache: Object.create(null), imageSources: new WeakMap(), reusableURLs: new Set(),
++        previousImages: capture.images, reusableImages: new WeakMap(),
 +    };
 +    const clonedNode = (await cloneNode(node, imageOptions, true));
 -    await embedWebFonts(clonedNode, options);
@@ -152,7 +152,7 @@ diff --git a/es/index.js b/es/index.js
 +    if (signal?.aborted) throw signal.reason;
 +    await embedImages(clonedNode, imageOptions);
 +    if (signal?.aborted) throw signal.reason;
-+    previousImages.set(node, imageOptions.reusableImages);
++    capture.images = imageOptions.reusableImages;
      applyStyle(clonedNode, options);
      const datauri = await nodeToDataURL(clonedNode, width, height);
 diff --git a/es/embed-resources.js b/es/embed-resources.js
