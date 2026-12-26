@@ -172,7 +172,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
              }
          }
      }
-@@ -175,9 +193,33 @@
+@@ -175,9 +193,35 @@
      if (!isRoot && options.filter && !options.filter(node)) {
          return null;
      }
@@ -197,7 +197,9 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 +    if (isRoot && vars?.nodes.size) {
 +        // The SVG has its own document. Only styles copied into it can
 +        // register non-inheriting properties or select on style attributes.
-+        const plain = !clone.querySelector('style,link');
++        // Trust only this capture's own unchanged pseudo-element rules.
++        const plain = toArray(clone.querySelectorAll('style,link')).every(
++            sheet => !sheet.childElementCount && vars.pseudos?.get(sheet) === sheet.textContent);
 +        const props = getStyleProperties(options);
 +        for (const [el, values] of vars.nodes) {
 +            // Compare the actual clone parents, including flattened slots.
@@ -210,6 +212,80 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 +        vars.nodes = vars.last = null;
 +    }
 +    return clone;
+ }
+diff --git a/es/clone-pseudos.js b/es/clone-pseudos.js
+--- a/es/clone-pseudos.js
++++ b/es/clone-pseudos.js
+@@ -1,42 +1,31 @@
+ import { uuid, getStyleProperties } from './util';
+-function formatCSSText(style) {
+-    const content = style.getPropertyValue('content');
+-    return `${style.cssText} content: '${content.replace(/'|"/g, '')}';`;
+-}
+-function formatCSSProperties(style, options) {
+-    return getStyleProperties(options)
+-        .map((name) => {
+-        const value = style.getPropertyValue(name);
+-        const priority = style.getPropertyPriority(name);
+-        return `${name}: ${value}${priority ? ' !important' : ''};`;
+-    })
+-        .join(' ');
+-}
+-function getPseudoElementStyle(className, pseudo, style, options) {
+-    const selector = `.${className}:${pseudo}`;
+-    const cssText = style.cssText
+-        ? formatCSSText(style)
+-        : formatCSSProperties(style, options);
+-    return document.createTextNode(`${selector}{${cssText}}`);
+-}
+-function clonePseudoElement(nativeNode, clonedNode, pseudo, options) {
+-    const style = window.getComputedStyle(nativeNode, pseudo);
+-    const content = style.getPropertyValue('content');
+-    if (content === '' || content === 'none') {
+-        return;
++export function clonePseudoElements(node, clone, options) {
++    for (const pseudo of [':before', ':after']) {
++        const style = window.getComputedStyle(node, pseudo);
++        const content = style.getPropertyValue('content');
++        if (!content || content === 'none') continue;
++        const id = uuid();
++        try {
++            clone.className = `${clone.className} ${id}`;
++        }
++        catch {
++            continue;
++        }
++        const sheet = document.createElement('style');
++        const css = style.cssText
++            ? `${style.cssText} content: '${content.replace(/'|"/g, '')}';`
++            : getStyleProperties(options).map(name => {
++                const value = style.getPropertyValue(name);
++                return `${name}: ${value}${style.getPropertyPriority(name) ? ' !important' : ''};`;
++            }).join(' ');
++        const rule = `.${id}:${pseudo}{${css}}`;
++        sheet.textContent = rule;
++        // Property names and values are interpolated verbatim. Reject extra
++        // blocks, escapes and attr() reads of the host's style attribute.
++        const vars = options.vars;
++        if (vars && !/[{}\\]|attr\(/i.test(css)) {
++            (vars.pseudos ??= new WeakMap()).set(sheet, rule);
++        }
++        clone.appendChild(sheet);
+     }
+-    const className = uuid();
+-    try {
+-        clonedNode.className = `${clonedNode.className} ${className}`;
+-    }
+-    catch (err) {
+-        return;
+-    }
+-    const styleElement = document.createElement('style');
+-    styleElement.appendChild(getPseudoElementStyle(className, pseudo, style, options));
+-    clonedNode.appendChild(styleElement);
+-}
+-export function clonePseudoElements(nativeNode, clonedNode, options) {
+-    clonePseudoElement(nativeNode, clonedNode, ':before', options);
+-    clonePseudoElement(nativeNode, clonedNode, ':after', options);
  }
 diff --git a/es/embed-images.js b/es/embed-images.js
 --- a/es/embed-images.js
