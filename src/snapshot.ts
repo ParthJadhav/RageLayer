@@ -18,10 +18,11 @@ function variant(name: string, ...traits: string[]) {
 }
 
 function range(value: string) {
-  return value.replace(/\s/g, "").toUpperCase();
+  return `:${value.replace(/\s/g, "").toUpperCase()}`;
 }
 
-function inactive(media?: MediaList) {
+// Stylesheets, @import and @media expose the same optional media list.
+function inactive({ media }: (CSSStyleSheet | CSSRule) & { media?: MediaList }) {
   return media?.mediaText && !matchMedia(media.mediaText).matches;
 }
 
@@ -71,33 +72,32 @@ export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean
 
   visit(root);
   const ready = doc.fonts?.ready;
-  let skipped = false;
-  const loaded = new Set<string>();
-  const unloaded = new Map<string, boolean>();
-  for (const face of doc.fonts ?? []) {
+  // Only omitting a whole family makes a second tree walk necessary.
+  let limit = Infinity;
+  const faces = [...(doc.fonts ?? [])];
+  // Variant keys track loaded siblings. Range keys track whether every
+  // matching face is unloaded. The separator keeps the two disjoint.
+  const known: Record<string, boolean> = Object.create(null);
+  for (const face of faces) {
     if (!face.unicodeRange) continue;
     const id = variant(face.family, face.weight, face.style, face.stretch);
-    if (face.status === "loaded") loaded.add(id);
+    if (face.status === "loaded") known[id] = true;
     const key = id + range(face.unicodeRange);
-    unloaded.set(key, unloaded.get(key) !== false && face.status === "unloaded");
+    known[key] = known[key] !== false && face.status === "unloaded";
   }
-  function unused(style: CSSStyleDeclaration) {
+  function skip(style: CSSStyleDeclaration) {
     if (!used.has(family(style.fontFamily))) {
-      skipped = true;
+      limit = used.size;
       return true;
     }
     const id = variant(style.fontFamily, style.fontWeight, style.fontStyle, style.fontStretch);
-    return loaded.has(id) && unloaded.get(id + range(style.getPropertyValue("unicode-range")));
+    return known[id] && known[id + range(style.getPropertyValue("unicode-range"))];
   }
 
-  async function sheetCSS(
-    sheet: CSSStyleSheet | null,
-    base: string,
-    path: string[],
-  ): Promise<string> {
+  async function read(sheet: CSSStyleSheet | null, base: string, path: string[]): Promise<string> {
     if (sheet?.disabled || path.includes(base)) return "";
     try {
-      if (sheet) return rulesCSS(sheet.cssRules, base, path);
+      if (sheet) return collect(sheet.cssRules, base, path);
     } catch {
       // The CSSOM may deny access while a CORS fetch is allowed.
       if (!sheet?.href) return "";
@@ -110,41 +110,46 @@ export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean
     const style = copy.createElement("style");
     style.textContent = await res.text().catch(() => "");
     copy.head.append(style);
-    return rulesCSS(style.sheet!.cssRules, res.url || base, [...path, base]);
+    return collect(style.sheet!.cssRules, res.url || base, [...path, base]);
   }
 
-  async function rulesCSS(rules: CSSRuleList, base: string, path: string[]): Promise<string> {
+  async function collect(rules: CSSRuleList, base: string, path: string[]): Promise<string> {
     const parts: Promise<string>[] = [];
     for (const rule of rules) {
+      if (inactive(rule)) continue;
       if (rule.type === CSSRule.FONT_FACE_RULE) {
-        if (!unused((rule as CSSFontFaceRule).style))
+        if (!skip((rule as CSSFontFaceRule).style))
           parts.push(embed(rule as CSSFontFaceRule, base));
       } else if (rule.type === CSSRule.IMPORT_RULE) {
         const item = rule as CSSImportRule;
         // Firefox gives detached imports an empty sheet. Only the live
         // document can have loaded an import through the CSSOM.
-        if (!inactive(item.media))
-          parts.push(
-            sheetCSS(path.length ? null : item.styleSheet, new URL(item.href, base).href, path),
-          );
+        parts.push(read(path.length ? null : item.styleSheet, new URL(item.href, base).href, path));
       } else if (rule.type !== CSSRule.STYLE_RULE && "cssRules" in rule) {
-        if (rule instanceof CSSMediaRule && inactive(rule.media)) continue;
         if (rule instanceof CSSSupportsRule && !CSS.supports(rule.conditionText)) continue;
-        parts.push(rulesCSS(rule.cssRules as CSSRuleList, base, path));
+        parts.push(collect(rule.cssRules as CSSRuleList, base, path));
       }
     }
     return (await Promise.all(parts)).join("\n");
   }
 
-  const css = await Promise.all(
-    Array.from(doc.styleSheets, (sheet) =>
-      inactive(sheet.media) ? "" : sheetCSS(sheet, sheet.href ?? doc.baseURI, []),
-    ),
-  );
-  // A new load replaces FontFaceSet.ready. Switching to an already loaded
-  // family does not, so recheck only when we omitted a whole family. The
-  // set only grows. Any new family defers font selection to the clone.
-  const count = used.size;
-  if (skipped) visit(root);
-  if (count === used.size && ready === doc.fonts?.ready) return css.join("\n");
+  const css = (
+    await Promise.all(
+      Array.from(doc.styleSheets, (sheet) =>
+        inactive(sheet) ? "" : read(sheet, sheet.href ?? doc.baseURI, []),
+      ),
+    )
+  ).join("\n");
+  // html-to-image can read the option more than once. Validate on each
+  // read, including after cloning. The used set grows if a skipped family
+  // appears. Replaced sheets can remove faces without starting a new load.
+  return () => {
+    try {
+      if (limit < Infinity) visit(root);
+      if (used.size <= limit && ready === doc.fonts?.ready && faces.every((f) => doc.fonts.has(f)))
+        return css;
+    } catch {
+      // The document may no longer support style queries. Use the clone.
+    }
+  };
 }
