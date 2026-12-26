@@ -26,7 +26,16 @@
  *   sits at `opacity: 0.005` behind every other layer instead.
  */
 
-import { type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
+import { defaultCaptureFilter, type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
+
+// The capture controller owns the transition to a hidden page.
+export const hideLiveRoot = Symbol();
+export const firstRepaint = Symbol();
+
+// Native HTML elements that can host a shadow root. Custom elements always
+// take the full capture path, including those not yet upgraded.
+const SHADOW_HOST =
+  /^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/;
 
 /** Shape of the experimental 2D-context method we depend on. */
 type DrawElementImageCtx = CanvasRenderingContext2D & {
@@ -288,6 +297,7 @@ export class LiveContentSource {
   private stale = false;
   /** What the observer is currently judging mutations against. */
   private watched: { root: HTMLElement; filter: (node: HTMLElement) => boolean } | null = null;
+  private cancelFirstPaint: (() => void) | null = null;
 
   /**
    * Can this source redraw without re-cloning the page?
@@ -411,6 +421,7 @@ export class LiveContentSource {
    * for the caller to fall back to `capture`.
    */
   repaint(): HTMLCanvasElement | null {
+    this.checkPendingMutations();
     if (!this.canRepaint || this.disposed) return null;
     const host = this.host!;
     // Draw the latest paint record now and request a fresh one for next time.
@@ -474,17 +485,7 @@ export class LiveContentSource {
   private watchForMutations(root: HTMLElement, filter: (node: HTMLElement) => boolean) {
     if (typeof MutationObserver === "undefined") return;
     this.watched = { root, filter };
-    this.observer ??= new MutationObserver((records) => {
-      const watched = this.watched;
-      if (this.stale || !watched) return;
-      for (const record of records) {
-        if (mutationTouchesCapture(watched.root, watched.filter, record)) {
-          this.stale = true;
-          this.observer?.disconnect();
-          return;
-        }
-      }
-    });
+    this.observer ??= new MutationObserver((records) => this.checkMutations(records));
     this.observer.disconnect();
     this.stale = false;
     this.observer.observe(root, {
@@ -493,6 +494,132 @@ export class LiveContentSource {
       attributes: true,
       characterData: true,
     });
+  }
+
+  private checkPendingMutations() {
+    // A manual refresh may run before the observer's microtask.
+    if (
+      this.watched?.filter === defaultCaptureFilter &&
+      this.watched.root === document.body &&
+      this.observer?.takeRecords
+    ) {
+      this.checkMutations(this.observer.takeRecords());
+    }
+  }
+
+  private checkMutations(records: MutationRecord[]) {
+    const watched = this.watched;
+    if (this.stale || !watched) return;
+    if (
+      records.some(
+        (record) =>
+          // Adding the exclusion marker can hide the change from the filter itself.
+          (watched.filter === defaultCaptureFilter &&
+            record.attributeName === RAGELAYER_IGNORE_ATTR) ||
+          mutationTouchesCapture(watched.root, watched.filter, record),
+      )
+    ) {
+      this.stale = true;
+      this.observer?.disconnect();
+    }
+  }
+
+  [hideLiveRoot](root: HTMLElement) {
+    const observer = this.observer;
+    if (
+      !observer?.takeRecords ||
+      root !== document.body ||
+      this.watched?.root !== root ||
+      this.watched.filter !== defaultCaptureFilter ||
+      root.hasAttribute("style")
+    ) {
+      root.style.visibility = "hidden";
+      return;
+    }
+
+    // The mirror explicitly sets visibility to visible. Only discard our one
+    // write, never a queued page edit or a synchronous reaction to the write.
+    this.checkMutations(observer.takeRecords());
+    root.style.visibility = "hidden";
+    if (this.stale) return;
+    const records = observer.takeRecords();
+    if (
+      records.length !== 1 ||
+      records[0].type !== "attributes" ||
+      records[0].target !== root ||
+      records[0].attributeName !== "style" ||
+      root.style.cssText !== "visibility: hidden;"
+    ) {
+      this.stale = true;
+      observer.disconnect();
+    }
+  }
+
+  async [firstRepaint](): Promise<HTMLCanvasElement | null> {
+    this.checkPendingMutations();
+    const root = this.watched?.root;
+    if (!root || !this.canRepaint) return null;
+    const clone = this.mounted!;
+    // Inspect the pruned mirror: the real body also contains our own canvases.
+    // Form state and canvas pixels can change without a DOM mutation.
+    if (!customElements.getName || clone.querySelector("input,textarea,select,canvas")) return null;
+
+    // A CSSOM edit or a class change on <html> can precede refresh in the
+    // same task. Drawing immediately would read the previous paint record.
+    // Bound the wait by the same two layout frames as a fresh capture.
+    const host = this.host! as PaintableCanvas;
+    const painted = await new Promise<boolean>((resolve) => {
+      const finish = (ok: boolean) => {
+        cancelAnimationFrame(frame);
+        host.removeEventListener("paint", ready);
+        this.cancelFirstPaint = null;
+        resolve(ok);
+      };
+      const ready = () => finish(true);
+      this.cancelFirstPaint = () => finish(false);
+      host.addEventListener("paint", ready);
+      let frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(ready);
+      });
+      try {
+        host.requestPaint();
+      } catch {
+        finish(false);
+      }
+    });
+    if (!painted) return null;
+    this.checkPendingMutations();
+    // Seeking even a paused animation leaves no mutation. Let capture sync
+    // the clocks, and settle transitions, whenever either tree is animated.
+    if (
+      !this.canRepaint ||
+      root.getAnimations({ subtree: true }).length ||
+      clone.getAnimations({ subtree: true }).length
+    ) {
+      return null;
+    }
+    // Check the page after the wait. Attaching a shadow root to an existing
+    // element, or editing inside one, is invisible to the body observer.
+    const inert = document.createElement("template").content.ownerDocument;
+    const elements = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    do {
+      const el = elements.currentNode as Element;
+      // A customized built-in created with { is } need not have an is attribute.
+      if (
+        el.shadowRoot ||
+        el.localName.includes("-") ||
+        customElements.getName(Object.getPrototypeOf(el).constructor)
+      )
+        return null;
+      if (SHADOW_HOST.test(el.localName)) {
+        // A clonable closed root survives a shallow import and refuses an open
+        // root. The controller falls back on any exception. Use an inert document
+        // so copying shadow children cannot run custom element constructors.
+        inert.importNode(el, false).attachShadow({ mode: "open" });
+      }
+    } while (elements.nextNode());
+    // We already requested a fresh record. repaint() would request another.
+    return this.paint() ? host : null;
   }
 
   private ensureHost(width: number, height: number, dpr: number): HTMLCanvasElement {
@@ -539,6 +666,8 @@ export class LiveContentSource {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    // Removing the enclosing iframe can stop both paint and frame callbacks.
+    this.cancelFirstPaint?.();
     if (this.host) {
       this.host.replaceChildren();
       this.host.width = 0;
