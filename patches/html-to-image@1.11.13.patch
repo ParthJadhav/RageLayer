@@ -1,19 +1,17 @@
 diff --git a/es/clone-node.js b/es/clone-node.js
 --- a/es/clone-node.js
 +++ b/es/clone-node.js
-@@ -25,10 +25,9 @@
+@@ -25,9 +25,8 @@
      return createImage(dataURL);
  }
  async function cloneIFrameElement(iframe, options) {
 -    var _a;
      try {
 -        if ((_a = iframe === null || iframe === void 0 ? void 0 : iframe.contentDocument) === null || _a === void 0 ? void 0 : _a.body) {
--            return (await cloneNode(iframe.contentDocument.body, options, true));
 +        if (iframe?.contentDocument?.body) {
-+            return (await cloneNode(iframe.contentDocument.body, { ...options, vars: null }, true));
+             return (await cloneNode(iframe.contentDocument.body, options, true));
          }
      }
-     catch (_b) {
 @@ -48,10 +47,9 @@
      }
      return node.cloneNode(isSVGElement(node));
@@ -112,7 +110,8 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 +    // A custom element can observe style changes and read its children's styles.
 +    // Named controls can shadow properties like parentElement on a form.
 +    if (options.vars && node.nodeType === 1 && (!(node instanceof HTMLElement) ||
-+        /-|^form$/i.test(node.tagName) || node.hasAttribute('is'))) {
++        /-|^(form|iframe)$/i.test(node.tagName) || node.hasAttribute('is') ||
++        (isRoot && node.querySelector('style,link')))) {
 +        options = { ...options, vars: null };
 +    }
 +    const clone = await Promise.resolve(node)
@@ -136,8 +135,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 +                if (value !== parent?.[i]) el.style.setProperty(props[i], value);
 +            });
 +        }
-+        vars.clear();
-+        options.vars.last = null;
++        options.vars.nodes = options.vars.last = null;
 +    }
 +    return clone;
  }

@@ -326,6 +326,7 @@ export class CaptureController {
     layer.live = false;
     await layer.capture(this.root!, geometry.width, geometry.height, this.settings.filter, {
       source: geometry.source,
+      hostFilter: this.settings.filter,
       rootSize: geometry.rootSize,
       backdrop,
     });

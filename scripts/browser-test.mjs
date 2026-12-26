@@ -1004,6 +1004,61 @@ const checks = [
     },
   },
   {
+    name: "engine snapshot keeps inherited variables through an internal filter wrapper",
+    async run(run) {
+      const results = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.position = 'fixed';
+        frame.srcdoc = '<!doctype html><style>:root{--ink:red}span{display:block;width:20px;height:20px;background:var(--ink)}</style>' +
+          '<main><span></span><b>Omit</b></main>' +
+          '<script type="module">import * as api from "/dist/index.js";window.api=api;</script>';
+        const loaded = new Promise(resolve => frame.onload = resolve);
+        document.documentElement.append(frame);
+        try {
+          await loaded;
+          const { api, document: doc, XMLSerializer } = frame.contentWindow;
+          const root = doc.querySelector('main');
+          // Simulate the controller pruning nodes around the host's filter.
+          // The wrapper must still run, even when the original filter is built in.
+          const capture = api.ContentLayer.prototype.capture;
+          api.ContentLayer.prototype.capture = function(el, w, h, filter, options) {
+            return capture.call(this, el, w, h, node => node !== root.lastChild && filter(node), options);
+          };
+          const serialize = XMLSerializer.prototype.serializeToString;
+          let declarations;
+          XMLSerializer.prototype.serializeToString = function(svg) {
+            declarations = ['main', 'main span', 'main b'].map(selector =>
+              svg.querySelector(selector)?.style.getPropertyValue('--ink') ?? null
+            );
+            return serialize.call(this, svg);
+          };
+          async function open(captureFilter) {
+            const engine = new api.RageLayerEngine({
+              contentRoot: root, captureMode: 'snapshot', captureFilter, surface: false,
+            });
+            try {
+              declarations = null;
+              return [await engine.whenReady(), declarations];
+            } finally {
+              engine.dispose();
+            }
+          }
+          return [await open(), await open(node => api.defaultCaptureFilter(node))];
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      const expected = [
+        ["snapshot", ["red", "", null]],
+        ["snapshot", ["red", "red", null]],
+      ];
+      assert(
+        JSON.stringify(results) === JSON.stringify(expected),
+        `unexpected wrapped filter declarations ${JSON.stringify(results)}`,
+      );
+    },
+  },
+  {
     name: "snapshot inherits matching custom properties only from the captured parent",
     async run(run) {
       const results = await run(`(async () => {

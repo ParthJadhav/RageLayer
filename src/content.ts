@@ -91,10 +91,9 @@ function snapshotCloneOptions(root: HTMLElement) {
   const seen = new Set<Element>();
   let plainTree: boolean | undefined;
   return {
-    // Skip known stylesheets up front. The cloner checks again after copying
-    // slots, symbols and pseudos. Limit each capture to 2M property slots and
-    // new string code units combined, then continue with explicit declarations.
-    vars: !root.querySelectorAll("style,link").length && {
+    // Limit each capture to 2M property slots and new string code units
+    // combined, then continue with explicit declarations.
+    vars: {
       nodes: new Map<Element, string[]>(),
       left: 2e6,
     },
@@ -136,6 +135,8 @@ function snapshotCloneOptions(root: HTMLElement) {
 }
 
 export interface CaptureOptions {
+  /** @internal Original filter before the controller adds snapshot-only pruning. */
+  hostFilter?: (node: Node) => boolean;
   /**
    * Where the rasterized root's border box sits inside the layer, in CSS px.
    * Defaults to the whole layer. Supplying the root's real document offset is
@@ -508,7 +509,7 @@ export class ContentLayer {
         filter,
         // The patched rasterizer strips this signal from shared font loads.
         fetchRequestInit: { signal },
-        ...(filter === defaultCaptureFilter && snapshotCloneOptions(root)),
+        ...((options.hostFilter ?? filter) === defaultCaptureFilter && snapshotCloneOptions(root)),
         // Paints the page's real backdrop under the root, recovering a
         // background that CSS propagated to the viewport canvas (and which the
         // root therefore no longer paints inside its own box).
