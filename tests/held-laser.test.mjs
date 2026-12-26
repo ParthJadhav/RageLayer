@@ -31,6 +31,8 @@ test("the held laser reports the exact pose only while alone", () => {
   engine.spawnFlame(100, 2500);
   expect(pose()).toBeUndefined();
   engine.fire.clear();
+  // Smoke or embers from the previous tick outlive the flame.
+  engine.particles.clear();
   expect(pose()).toBeDefined();
   engine.container.dispatchEvent(pointerEvent("pointermove", 280, 120));
   expect(pose()).toBeUndefined();
