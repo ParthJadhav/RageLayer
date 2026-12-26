@@ -25,7 +25,7 @@ function inactive(media?: MediaList) {
   return media?.mediaText && !matchMedia(media.mediaText).matches;
 }
 
-async function embed(rule: CSSFontFaceRule, base: string) {
+async function embed(rule: CSSFontFaceRule, base: string, signal?: AbortSignal) {
   // Rewrite only URLs in the CSSOM-serialized src. Keep format(), tech(),
   // local(), data URLs and the original fallback order intact.
   const src = rule.style.getPropertyValue("src");
@@ -37,7 +37,7 @@ async function embed(rule: CSSFontFaceRule, base: string) {
       // Reuse the rasterizer's encoder without its filename-only font cache.
       // Leave a failed source syntactically valid so the next one can load.
       try {
-        const data = await fetchAsDataURL(new URL(url, base).href, undefined, ({ res, result }) =>
+        const data = await fetchAsDataURL(new URL(url, base).href, { signal }, ({ res, result }) =>
           res.ok ? result : "data:,",
         );
         return `url(${JSON.stringify(data)})`;
@@ -52,7 +52,11 @@ async function embed(rule: CSSFontFaceRule, base: string) {
 
 /** html-to-image embeds every subset of a used family and inlines imports into
  * the host document. Supply the CSS directly so the host sheets stay untouched. */
-export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean) {
+export async function fontCSS(
+  root: HTMLElement,
+  filter: (node: Node) => boolean,
+  signal?: AbortSignal,
+) {
   const doc = root.ownerDocument;
   const used = new Set<string>();
   function visit(el: Element) {
@@ -102,7 +106,7 @@ export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean
       // The CSSOM may deny access while a CORS fetch is allowed.
       if (!sheet?.href) return "";
     }
-    const res = await fetch(base).catch(() => null);
+    const res = await fetch(base, { signal }).catch(() => null);
     if (!res?.ok) return "";
     // An inert document retains imports without applying styles to the host.
     // If detached CSSOM access fails, let capture fall back to the rasterizer.
@@ -118,7 +122,7 @@ export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean
     for (const rule of rules) {
       if (rule.type === CSSRule.FONT_FACE_RULE) {
         if (!unused((rule as CSSFontFaceRule).style))
-          parts.push(embed(rule as CSSFontFaceRule, base));
+          parts.push(embed(rule as CSSFontFaceRule, base, signal));
       } else if (rule.type === CSSRule.IMPORT_RULE) {
         const item = rule as CSSImportRule;
         // Firefox gives detached imports an empty sheet. Only the live
@@ -141,6 +145,7 @@ export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean
       inactive(sheet.media) ? "" : sheetCSS(sheet, sheet.href ?? doc.baseURI, []),
     ),
   );
+  if (signal?.aborted) return;
   // A new load replaces FontFaceSet.ready. Switching to an already loaded
   // family does not, so recheck only when we omitted a whole family. The
   // set only grows. Any new family defers font selection to the clone.

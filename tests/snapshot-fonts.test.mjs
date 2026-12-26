@@ -291,3 +291,67 @@ test("an empty import sheet in a detached document still fetches the relative UR
   expect(css).toContain("data:font/woff2");
   expect(requests.map(([url]) => url)).toEqual([href, child, "https://cdn.test/styles/used.ttf"]);
 });
+
+test("dispose cancels overlapping font and stylesheet requests only on its own layer", async () => {
+  const root = fixture([], blockedSheet("https://cdn.test/style.css"), {
+    cssRules: [rule('url("face.woff2")')],
+  });
+  const started = Promise.withResolvers();
+  const signals = [];
+  globalThis.fetch = (_url, { signal } = {}) => {
+    signals.push(signal);
+    if (signals.length === 6) started.resolve();
+    return new Promise((_, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  };
+  const first = new ContentLayer();
+  const second = new ContentLayer();
+  const include = () => true;
+  const capture = (layer) => layer.capture(root, 100, 100, include, { fontFilter: include });
+  try {
+    const overlapping = [capture(first), capture(first)];
+    const other = capture(second);
+    await started.promise;
+    expect(signals.every((signal) => signal && !signal.aborted)).toBe(true);
+
+    first.dispose();
+    first.dispose();
+    expect(signals.filter((signal) => signal.aborted)).toHaveLength(4);
+    await Promise.all(overlapping);
+    expect(first.ready).toBe(false);
+
+    second.dispose();
+    await other;
+    expect(second.ready).toBe(false);
+  } finally {
+    first.dispose();
+    second.dispose();
+  }
+});
+
+test("a late response after abort skips the family recheck and leaves a fresh capture intact", async () => {
+  serve();
+  const root = fixture([], {
+    cssRules: [rule('url("used")'), rule('url("unused")', { "font-family": "Other" })],
+  });
+  root.append(document.createElement("span"));
+  const controller = new AbortController();
+  const seen = [];
+  const pending = fontCSS(
+    root,
+    (node) => {
+      seen.push(node);
+      return true;
+    },
+    controller.signal,
+  );
+  controller.abort();
+  expect(await pending).toBeUndefined();
+  expect(seen).toEqual([root.firstChild]);
+  expect(await fontCSS(root, () => true)).toContain("data:font/woff2;base64,Zm9udA==");
+  expect(requests.map(([url]) => url)).toEqual([
+    "https://host.test/used",
+    "https://host.test/used",
+  ]);
+});
