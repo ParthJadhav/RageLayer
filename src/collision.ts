@@ -72,6 +72,68 @@ export function createManifold<TBody extends CollisionBody>(a: TBody, b: TBody):
   };
 }
 
+// Bounds over 8 vertices, then 16 such runs. Strides are in flat x,y entries.
+// Allocate the 17 KiB scratch only on the first dense pair. Like the clip
+// buffers it belongs to one synchronous query, never to a body or transform.
+const BLOCK = 8 * 2;
+const GROUP = 16 * BLOCK;
+const LIMIT = 4096 * 2;
+let blocks: Float64Array;
+let groups: Float64Array;
+
+function boundRuns(v: ArrayLike<number>, end: number, stride: number, boxes: Float64Array) {
+  for (let i = 0, p = 0; i < end; i += stride, p += 4) {
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    const stop = Math.min(i + stride, end);
+    for (let j = i; j < stop; j += 2) {
+      x0 = Math.min(x0, v[j]);
+      y0 = Math.min(y0, v[j + 1]);
+      x1 = Math.max(x1, v[j]);
+      y1 = Math.max(y1, v[j + 1]);
+    }
+    // Use the scalar scan for invalid coordinates or possible dot overflow.
+    if (!(Math.max(-x0, -y0, x1, y1) <= Number.MAX_VALUE / 2)) return false;
+    boxes[p] = x0;
+    boxes[p + 1] = y0;
+    boxes[p + 2] = x1;
+    boxes[p + 3] = y1;
+  }
+  return true;
+}
+
+function support(v: ArrayLike<number>, end: number, dx: number, dy: number, last: number) {
+  // The previous support gives a lower bound, never a tie-break. Walk in
+  // index order so equal dots still pick the first vertex, even across runs.
+  const floor = v[last] * dx + v[last + 1] * dy;
+  const x = dx < 0 ? 0 : 2;
+  const y = dy < 0 ? 1 : 3;
+  let best = -Infinity;
+  let s = 0;
+  for (let i = 0, g = 0; i < end; i += GROUP, g += 4) {
+    // For each component choose the extreme in the direction of the normal.
+    // This corner's dot bounds every vertex, regardless of convexity.
+    const upper = groups[g + x] * dx + groups[g + y] * dy;
+    if (upper < floor || upper <= best) continue;
+    const stop = Math.min(i + GROUP, end);
+    for (let j = i, p = (i / BLOCK) * 4; j < stop; j += BLOCK, p += 4) {
+      const bound = blocks[p + x] * dx + blocks[p + y] * dy;
+      if (bound < floor || bound <= best) continue;
+      const next = Math.min(j + BLOCK, stop);
+      for (let k = j; k < next; k += 2) {
+        const d = v[k] * dx + v[k + 1] * dy;
+        if (d > best) {
+          best = d;
+          s = k;
+        }
+      }
+    }
+  }
+  return s;
+}
+
 /**
  * Deepest penetration of `b` into any face of `a`. A positive result means the
  * bodies are separated along that face's normal, which is an early-out.
@@ -82,11 +144,10 @@ export function createManifold<TBody extends CollisionBody>(a: TBody, b: TBody):
  * property loads and call overhead. Same dot products, same strict-`>`
  * tie-breaks, so the chosen face and separation are bit-identical.
  */
-function leastPenetration(a: CollisionBody, b: CollisionBody, out: Penetration) {
+function scanFaces(a: CollisionBody, b: CollisionBody, out: Penetration, aEnd = a.count * 2) {
   const an = a.wn;
   const av = a.wv;
   const bv = b.wv;
-  const aEnd = a.count * 2;
   const bEnd = b.count * 2;
   let bestSep = -Infinity;
   let bestFace = 0;
@@ -113,6 +174,37 @@ function leastPenetration(a: CollisionBody, b: CollisionBody, out: Penetration) 
   }
   out.sep = bestSep;
   out.face = bestFace;
+}
+
+function densePenetration(a: CollisionBody, b: CollisionBody, out: Penetration) {
+  const aEnd = a.count * 2;
+  const bEnd = b.count * 2;
+
+  // Let the first four faces reject separated pairs before building any bounds.
+  scanFaces(a, b, out, 8);
+  if (out.sep > 0) return;
+
+  const bv = b.wv;
+  blocks ??= new Float64Array((LIMIT / BLOCK) * 4);
+  groups ??= new Float64Array((LIMIT / GROUP) * 4);
+  if (!boundRuns(bv, bEnd, BLOCK, blocks) || !boundRuns(bv, bEnd, GROUP, groups)) {
+    return scanFaces(a, b, out);
+  }
+  const an = a.wn;
+  const av = a.wv;
+  let s = 0;
+  for (let k = 8; k < aEnd; k += 2) {
+    const nx = an[k];
+    const ny = an[k + 1];
+    if (!(Math.abs(nx) <= 1 && Math.abs(ny) <= 1)) return scanFaces(a, b, out);
+    s = support(bv, bEnd, -nx, -ny, s);
+    const sep = nx * (bv[s] - av[k]) + ny * (bv[s + 1] - av[k + 1]);
+    if (sep > out.sep) {
+      out.sep = sep;
+      out.face = k >> 1;
+    }
+    if (sep > 0) break;
+  }
 }
 
 /** Clip a segment against a half-plane; returns the surviving points. */
@@ -154,6 +246,11 @@ export function collide<TBody extends CollisionBody>(
   b: TBody,
   out: Manifold<TBody>,
 ): boolean {
+  // Select once per pair. Ordinary debris and walls keep the inline vertex scan.
+  const leastPenetration =
+    a.count >= 256 && b.count >= 256 && a.count * 2 <= LIMIT && b.count * 2 <= LIMIT
+      ? densePenetration
+      : scanFaces;
   leastPenetration(a, b, penetrationA);
   if (penetrationA.sep > 0) return false;
   leastPenetration(b, a, penetrationB);
