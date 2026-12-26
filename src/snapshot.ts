@@ -1,5 +1,3 @@
-import { fetchAsDataURL } from "html-to-image/es/dataurl";
-
 // Keep font discovery in the same lazy chunk as the snapshot rasterizer.
 export { toCanvas } from "html-to-image";
 
@@ -26,6 +24,41 @@ function inactive({ media }: (CSSStyleSheet | CSSRule) & { media?: MediaList }) 
   return media?.mediaText && !matchMedia(media.mediaText).matches;
 }
 
+const failedSource = 'url("data:,")';
+
+interface FontFile {
+  source: string;
+  separate?: boolean;
+  retry?: "network" | "server";
+}
+
+async function requestFont(url: string, signal?: AbortSignal): Promise<FontFile> {
+  if (signal?.aborted) return { source: failedSource };
+  let separate = false;
+  try {
+    // Read the status before encoding. The rasterizer's helper throws on a
+    // 404, making a missing file indistinguishable from a dropped transfer.
+    const res = await fetch(url, { signal });
+    separate =
+      res.redirected ||
+      /(?:^|,)\s*no-store\s*(?:,|$)/i.test(res.headers.get("cache-control") ?? "");
+    if (!res.ok) {
+      const retry = [500, 502, 503, 504].includes(res.status) && !res.headers.has("retry-after");
+      return { source: failedSource, separate, retry: retry ? "server" : undefined };
+    }
+    const blob = await res.blob();
+    const source = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(`url(${JSON.stringify(reader.result)})`);
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+    return { source, separate };
+  } catch {
+    return { source: failedSource, separate, retry: "network" };
+  }
+}
+
 async function embed(rule: CSSFontFaceRule, base: string, file: (url: string) => Promise<string>) {
   // Rewrite only URLs in the CSSOM-serialized src. Keep format(), tech(),
   // local(), data URLs and the original fallback order intact.
@@ -38,7 +71,7 @@ async function embed(rule: CSSFontFaceRule, base: string, file: (url: string) =>
       try {
         return file(new URL(url, base).href);
       } catch {
-        return 'url("data:,")';
+        return failedSource;
       }
     }),
   );
@@ -95,26 +128,33 @@ export async function fontCSS(
 
   // Share the encoded source across faces and imports in this capture only.
   // Keep the entire resolved URL, including query parameters.
-  const files = new Map<string, { source: Promise<string>; shared: boolean }>();
-  function file(url: string) {
-    const existing = files.get(url);
-    if (existing) {
-      existing.shared = true;
-      return existing.source;
+  const files = new Map<string, { attempts: Promise<FontFile>[]; users: number }>();
+  async function file(url: string) {
+    let entry = files.get(url);
+    if (!entry) {
+      entry = { attempts: [requestFont(url, signal)], users: 0 };
+      files.set(url, entry);
     }
-    const request = () =>
-      fetchAsDataURL(url, { signal }, ({ res, result }) =>
-        res.ok ? `url(${JSON.stringify(result)})` : "",
-      ).catch(() => "");
-    const source = request().then(async (value) => {
-      // A dropped response must not strand every alias. Give concurrent
-      // callers one shared retry, then allow the next CSS source to load.
-      if (!value && files.get(url)?.shared && !signal?.aborted) value = await request();
-      if (!value) files.delete(url);
-      return value || 'url("data:,")';
-    });
-    files.set(url, { source, shared: false });
-    return source;
+    const index = entry.users++;
+    let owner = 0;
+    let result = await entry.attempts[owner];
+    // Borrow another waiting face's attempt after a transient failure. Limit
+    // retries to one for a server error and two for interrupted transfers.
+    while (!result.separate && result.retry && owner + 1 < entry.users && !signal?.aborted) {
+      if (owner >= (result.retry === "network" ? 2 : 1)) break;
+      owner++;
+      result = await (entry.attempts[owner] ??= requestFont(url, signal));
+    }
+    // Later imports may recover after this batch has failed.
+    if (index === 0 && result.source === failedSource) files.delete(url);
+    // A redirect can choose a new target for each face. Keep redirected and
+    // no-store responses with their original caller, even after a retry.
+    if (result.separate && index < owner) return failedSource;
+    // After repeated interruptions, let remaining faces proceed independently.
+    if (index > owner && (result.separate || result.retry === "network")) {
+      return (await requestFont(url, signal)).source;
+    }
+    return result.source;
   }
 
   async function read(sheet: CSSStyleSheet | null, base: string, path: string[]): Promise<string> {

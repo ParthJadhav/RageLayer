@@ -181,6 +181,66 @@ test("overlapping and later captures each read their own shared font", async () 
   expect(count).toBe(3);
 });
 
+test("no-store and redirected files retain per-face responses", async () => {
+  const root = fixture([], { cssRules: [rule("url(a)"), rule("url(a)"), rule("url(a)")] });
+  for (const redirected of [false, true]) {
+    let count = 0;
+    globalThis.fetch = async () => {
+      const res = new window.Response(String(++count), {
+        headers: {
+          "Cache-Control": redirected ? "max-age=300" : "private, NO-STORE, must-revalidate",
+        },
+      });
+      Object.defineProperty(res, "redirected", { value: redirected });
+      return res;
+    };
+    const css = await fontCSS(root, () => true);
+    expect(count).toBe(3);
+    expect(css.match(/base64,\w+==/g)).toEqual(["base64,MQ==", "base64,Mg==", "base64,Mw=="]);
+  }
+});
+
+test("a no-store response to a retry belongs only to the face that requested it", async () => {
+  const root = fixture([], { cssRules: [rule("url(a)"), rule("url(a)"), rule("url(a)")] });
+  let count = 0;
+  globalThis.fetch = async () => {
+    if (++count === 1) throw new TypeError("interrupted");
+    return new window.Response(String(count), { headers: { "Cache-Control": "no-store" } });
+  };
+  const css = await fontCSS(root, () => true);
+  expect(count).toBe(3);
+  expect(css.match(/data:,|base64,\w+==/g)).toEqual(["data:,", "base64,Mg==", "base64,Mw=="]);
+});
+
+test("missing, forbidden and rate-limited fonts do not prompt a shared retry", async () => {
+  const root = fixture([], { cssRules: [rule("url(a)"), rule("url(a)")] });
+  for (const status of [403, 404, 429, 503]) {
+    let count = 0;
+    globalThis.fetch = async () => {
+      count++;
+      return new window.Response("error", {
+        status,
+        headers: status === 503 ? { "Retry-After": "60" } : {},
+      });
+    };
+    const css = await fontCSS(root, () => true);
+    expect(count).toBe(1);
+    expect(css.match(/url\("data:,"\)/g)).toHaveLength(2);
+  }
+});
+
+test("a third face can recover two interrupted transfers without an extra request", async () => {
+  const root = fixture([], { cssRules: [rule("url(a)"), rule("url(a)"), rule("url(a)")] });
+  let count = 0;
+  globalThis.fetch = async () => {
+    if (++count <= 2) throw new TypeError("interrupted");
+    return new window.Response("font");
+  };
+  const css = await fontCSS(root, () => true);
+  expect(count).toBe(3);
+  expect(css.match(/base64,Zm9udA==/g)).toHaveLength(3);
+});
+
 test("a dropped shared font gets one more attempt for all its faces", async () => {
   const root = fixture([], { cssRules: [rule("url(a)"), rule("url(a)"), rule("url(a)")] });
   let count = 0;
