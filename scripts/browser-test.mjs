@@ -122,11 +122,12 @@ true;
 `;
 
 // Count the rasterizer's fetches separately from <img> loads by the page and its clone.
-const imageFetches = { red: 0, blue: 0 };
+const imageFetches = { red: 0, blue: 0, cyan: 0 };
 function snapshotImage(request, response) {
   const url = new URL(request.url, "http://localhost");
   if (url.pathname !== "/snapshot-image") return false;
-  const color = url.searchParams.get("color") === "red" ? "red" : "blue";
+  const color = url.searchParams.get("color");
+  if (!Object.hasOwn(imageFetches, color)) return false;
   if (request.headers["sec-fetch-dest"] === "empty") {
     imageFetches[color]++;
     if (color === "red" && imageFetches.red === 1) {
@@ -135,9 +136,21 @@ function snapshotImage(request, response) {
       return true;
     }
   }
-  response.writeHead(200, { "Content-Type": "image/svg+xml", "Cache-Control": "no-store" });
+  // Red changes on reopen, blue has no cache policy, cyan requires validation.
+  if (color === "red") response.setHeader("Cache-Control", "no-store");
+  if (color === "cyan") {
+    response.setHeader("Cache-Control", "max-age=0, must-revalidate");
+    response.setHeader("ETag", '"cyan"');
+    if (request.headers["if-none-match"] === '"cyan"') {
+      response.writeHead(304);
+      response.end();
+      return true;
+    }
+  }
+  const fill = color === "red" && imageFetches.red >= 3 ? "lime" : color;
+  response.writeHead(200, { "Content-Type": "image/svg+xml" });
   response.end(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="${color}"/></svg>`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="${fill}"/></svg>`,
   );
   return true;
 }
@@ -150,7 +163,7 @@ const checks = [
         const frame = document.createElement('iframe');
         frame.srcdoc = '<!doctype html><style>body{margin:0;display:flex}</style>' +
           '<img src="/snapshot-image?color=red">'.repeat(2) +
-          '<img src="/snapshot-image?color=blue">' +
+          '<img src="/snapshot-image?color=blue"><img src="/snapshot-image?color=cyan">' +
           '<script type="module">import { RageLayerEngine } from "/dist/index.js";' +
           'window.Engine = RageLayerEngine;</script>';
         const loaded = new Promise(resolve => frame.onload = resolve);
@@ -163,7 +176,7 @@ const checks = [
             try {
               const status = await engine.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS}));
               const layer = engine.content;
-              captures.push(layer ? [10, 30, 50].map(x =>
+              captures.push(layer ? [10, 30, 50, 70].map(x =>
                 [...layer.ctx.getImageData(x * layer.dpr, 10 * layer.dpr, 1, 1).data].join()
               ) : status);
             } finally {
@@ -175,14 +188,15 @@ const checks = [
           frame.remove();
         }
       })()`);
-      const pixels = ["255,0,0,255", "255,0,0,255", "0,0,255,255"];
+      const pixels = (color) => [color, color, "0,0,255,255", "0,255,255,255"];
       assert(
-        JSON.stringify(captures) === JSON.stringify(["idle", pixels, pixels]),
+        JSON.stringify(captures) ===
+          JSON.stringify(["idle", pixels("255,0,0,255"), pixels("0,255,0,255")]),
         `unexpected snapshot results ${JSON.stringify(captures)}`,
       );
       assert(
-        imageFetches.red === 3 && imageFetches.blue === 3,
-        `expected one fetch per URL per capture, got ${JSON.stringify(imageFetches)}`,
+        imageFetches.red === 3 && imageFetches.blue === 2 && imageFetches.cyan === 3,
+        `only blue should be reused after a successful capture, got ${JSON.stringify(imageFetches)}`,
       );
     },
   },
