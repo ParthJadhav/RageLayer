@@ -284,6 +284,7 @@ export class LiveContentSource {
   private stale = false;
   /** What the observer is currently judging mutations against. */
   private watched: { root: HTMLElement; filter: (node: HTMLElement) => boolean } | null = null;
+  private cancelFirstPaint: (() => void) | null = null;
 
   /**
    * Can this source redraw without re-cloning the page?
@@ -575,15 +576,26 @@ export class LiveContentSource {
     // same task. Drawing immediately would read the previous paint record.
     // Bound the wait by the same two layout frames as a fresh capture.
     const host = this.host! as PaintableCanvas;
-    await new Promise<void>((resolve) => {
-      const ready = () => {
+    const painted = await new Promise<boolean>((resolve) => {
+      const finish = (ok: boolean) => {
+        cancelAnimationFrame(frame);
         host.removeEventListener("paint", ready);
-        resolve();
+        this.cancelFirstPaint = null;
+        resolve(ok);
       };
+      const ready = () => finish(true);
+      this.cancelFirstPaint = () => finish(false);
       host.addEventListener("paint", ready);
-      host.requestPaint();
-      requestAnimationFrame(() => requestAnimationFrame(ready));
+      let frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(ready);
+      });
+      try {
+        host.requestPaint();
+      } catch {
+        finish(false);
+      }
     });
+    if (!painted) return null;
     this.checkPendingMutations();
     // A fresh clone would already show the destination of an active transition.
     if (
@@ -640,6 +652,8 @@ export class LiveContentSource {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    // Removing the enclosing iframe can stop both paint and frame callbacks.
+    this.cancelFirstPaint?.();
     if (this.host) {
       if (this.painting) (this.host as PaintableCanvas).onpaint = null;
       this.host.replaceChildren();

@@ -244,6 +244,31 @@ describe("LiveContentSource staleness", () => {
       expect(source.mounted.querySelector("main").textContent).toBe("changed during paint");
     });
 
+    test("disposal settles a first refresh even if no more frames arrive", async () => {
+      await open();
+      const request = globalThis.requestAnimationFrame;
+      const cancel = globalThis.cancelAnimationFrame;
+      let pending = false;
+      try {
+        globalThis.requestAnimationFrame = () => {
+          pending = true;
+          return -1;
+        };
+        globalThis.cancelAnimationFrame = (id) => {
+          if (id === -1) pending = false;
+          else cancel(id);
+        };
+        const refresh = engine.refreshContent();
+        expect(pending).toBe(true);
+        engine.dispose();
+        expect(pending).toBe(false);
+        await refresh;
+      } finally {
+        globalThis.requestAnimationFrame = request;
+        globalThis.cancelAnimationFrame = cancel;
+      }
+    });
+
     test("failed transition inspection falls back to a fresh clone", async () => {
       const source = await open();
       const clone = source.mounted;
