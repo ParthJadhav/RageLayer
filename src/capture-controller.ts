@@ -94,10 +94,8 @@ function hasPlainContent(box: HTMLElement, summary: HTMLElement | null) {
     if (child === summary) continue;
     if (
       !(child instanceof HTMLElement) ||
-      // Table structure is safe only under display:none, never on the disclosure path.
       (!/^(div|section|p|span|b|strong|i|em|small|a|ul|ol|li|br)$/.test(child.localName) &&
-        (summary ||
-          !/^(table|caption|colgroup|col|thead|tbody|tfoot|tr|th|td)$/.test(child.localName))) ||
+        !/^(table|caption|colgroup|col|thead|tbody|tfoot|tr|th|td)$/.test(child.localName)) ||
       child.matches("[id], [name], [is]")
     ) {
       return false;

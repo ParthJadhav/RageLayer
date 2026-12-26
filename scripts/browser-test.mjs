@@ -936,17 +936,24 @@ const checks = [
     },
   },
   {
-    name: "snapshots skip only hidden details content and keep the summary",
+    name: "snapshots skip plain tables in hidden details content and keep the summary",
     async run(run) {
       const result = await run(`(async () => {
         const { RageLayerEngine, defaultCaptureFilter } = await import('/dist/index.js');
         const root = document.createElement('div');
         root.style.cssText = 'position:absolute;top:0;left:0;width:700px;background:white';
-        root.innerHTML = '<details><summary>More</summary><div>Row</div></details><b>After</b>';
+        root.innerHTML =
+          '<details style="overflow:auto"><summary>More</summary><div>Row</div>' +
+          '<table dir="rtl" style="border-collapse:collapse;width:900px">' +
+          '<caption style="caption-side:bottom">Sales</caption><colgroup><col></colgroup>' +
+          '<thead><tr><th>Price</th></tr></thead><tbody><tr><td>10</td></tr></tbody>' +
+          '<tfoot><tr><td>Total</td></tr></tfoot></table></details><b>After</b>';
         const details = root.firstChild;
-        const row = details.lastChild;
+        const row = details.querySelector('tbody tr');
         const style = document.createElement('style');
-        style.textContent = 'details.show-row::details-content { content-visibility:visible }';
+        style.textContent =
+          'details.show-row::details-content { content-visibility:visible }' +
+          'details.sized::details-content { height:40px }';
         document.head.append(style);
         document.documentElement.append(root);
         let clones = 0;
@@ -971,7 +978,12 @@ const checks = [
           const full = await capture(node => defaultCaptureFilter(node));
           details.className = 'show-row';
           await capture();
+          details.className = 'sized';
+          await capture();
           details.className = '';
+          row.style.display = 'list-item';
+          await capture();
+          row.style.display = '';
           details.open = true;
           const opened = await capture();
           return { closed, clones, equal: image === full, changed: image !== opened };
@@ -981,7 +993,7 @@ const checks = [
         }
       })()`);
       assert(result.equal && result.changed, `disclosure pixels: ${JSON.stringify(result)}`);
-      assert(result.closed === 0 && result.clones === 3, `clones: ${JSON.stringify(result)}`);
+      assert(result.closed === 0 && result.clones === 5, `clones: ${JSON.stringify(result)}`);
     },
   },
   {

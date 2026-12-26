@@ -215,13 +215,30 @@ describe("CaptureController", () => {
       expect(await snapshot(root, (node) => defaultCaptureFilter(node))).toContain(row);
       row.parentElement.open = true;
       expect(await snapshot(root)).toContain(row);
+
+      const table = "<table><tr><td>Row</td></tr></table>";
+      setup(label, table);
+      const summary = root.querySelector("summary");
+      const cell = root.querySelector("td");
+      const closed = await snapshot(root);
+      expect(closed).not.toContain(cell);
+      expect(closed).toContain(summary.firstChild);
+      expect(await snapshot(root, (node) => defaultCaptureFilter(node))).toContain(cell);
+      root.firstElementChild.open = true;
+      expect(await snapshot(root)).toContain(cell);
+
       for (const fallback of [
         ["<summary data-ragelayer-ignore>More</summary>"],
         ["", label],
         [label, label],
         [label, "<details>Nested</details>"],
         [label, "<input>"],
-        [label, "<table><tr><td>Row</td></tr></table>"],
+        [label, `<details>${label}${table}</details>`],
+        [label, '<table><tr><td id="target">Row</td></tr></table>'],
+        [label, '<table><tr style="counter-increment:row"><td>Row</td></tr></table>'],
+        [label, "<table><tr><td><input></td></tr></table>"],
+        [label, `<article>${table}</article>`],
+        [label, "<table><tr><td><code>Row</code></td></tr></table>"],
         [label, "<style></style>"],
         [label, '<span style="counter-increment:chapter"></span>'],
       ]) {
