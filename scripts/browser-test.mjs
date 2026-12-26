@@ -469,6 +469,14 @@ const checks = [
             await capture('fail', 1), await capture('fail', 2), await capture('fail', 9),
             await capture('decode'), await capture('red'), await capture('lime'),
           ];
+          // Simulate a second poster origin without making native video requests to it.
+          // A batch must stop before the new origin, which must then succeed alone.
+          for (const index of [6, 2]) {
+            const video = root.children[index];
+            Object.defineProperty(video, 'poster', { configurable: true, value: 'https://cdn.invalid/poster.svg' });
+            results.push(await capture('fail', 2));
+            delete video.poster;
+          }
           // Selected media goes through drawImage. An empty poster still takes
           // the serial path and stops cloning before the following gallery.
           root.children[1].src = '/clip.mp4';
@@ -490,6 +498,8 @@ const checks = [
         ["idle", 1, 0, ["capture"], null],
         ["snapshot", 32, 0, [], pixels("255,0,0,255")],
         ["snapshot", 32, 0, [], pixels("0,255,0,255")],
+        ["idle", 5, 3, ["capture"], null],
+        ["idle", 2, 0, ["capture"], null],
         ["idle", 1, 0, ["capture"], null],
         [],
       ];

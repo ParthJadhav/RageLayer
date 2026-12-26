@@ -1,7 +1,7 @@
 diff --git a/es/clone-node.js b/es/clone-node.js
 --- a/es/clone-node.js
 +++ b/es/clone-node.js
-@@ -2,32 +2,31 @@
+@@ -2,32 +2,33 @@
  import { createImage, toArray, isInstanceOfElement, getStyleProperties, } from './util';
  import { getMimeType } from './mimes';
  import { resourceToDataURL } from './dataurl';
@@ -31,9 +31,11 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 +    const load = async () => createImage(await resourceToDataURL(poster, getMimeType(poster), options), false, img);
 +    // Use the same plain-tree guard as deferred styles. Keep custom filters,
 +    // iframe fallbacks and videos with a possible media source on the serial path.
-+    if (options.vars && !video.hasAttribute('src') && !video.srcObject && !video.querySelector('source') &&
-+        video.getAttribute('poster')?.trim() && /^https?:/.test(poster)) {
-+        options.posters.push(load);
++    // The poster getter resolves valid URLs. Only batch an HTTP(S) authority without credentials.
++    const origin = /^https?:\/\/[^/@]+\//.exec(poster)?.[0];
++    if (options.vars && origin && !video.hasAttribute('src') && !video.srcObject && !video.querySelector('source') &&
++        video.getAttribute('poster')?.trim()) {
++        options.posters.push({ origin, load });
 +        return img;
 +    }
 +    return load();
@@ -46,7 +48,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
              return (await cloneNode(iframe.contentDocument.body, options, true));
          }
      }
-@@ -38,7 +37,10 @@
+@@ -38,7 +39,10 @@
  }
  async function cloneSingleNode(node, options) {
      if (isInstanceOfElement(node, HTMLCanvasElement)) {
@@ -58,7 +60,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
      }
      if (isInstanceOfElement(node, HTMLVideoElement)) {
          return cloneVideoElement(node, options);
-@@ -48,36 +50,26 @@
+@@ -48,36 +52,26 @@
      }
      return node.cloneNode(isSVGElement(node));
  }
@@ -107,7 +109,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
  }
  function cloneCSSStyle(nativeNode, clonedNode, options) {
      const targetStyle = clonedNode.style;
-@@ -90,22 +82,45 @@
+@@ -90,22 +84,45 @@
          targetStyle.transformOrigin = sourceStyle.transformOrigin;
      }
      else {
@@ -159,7 +161,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
      }
  }
  function cloneInputValue(nativeNode, clonedNode) {
-@@ -147,8 +162,9 @@
+@@ -147,8 +164,9 @@
              const exist = clone.querySelector(id);
              const definition = document.querySelector(id);
              if (!exist && definition && !processedDefs[id]) {
@@ -170,7 +172,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
              }
          }
      }
-@@ -175,9 +191,33 @@
+@@ -175,9 +193,33 @@
      if (!isRoot && options.filter && !options.filter(node)) {
          return null;
      }
@@ -283,7 +285,16 @@ diff --git a/es/embed-images.js b/es/embed-images.js
 diff --git a/es/dataurl.js b/es/dataurl.js
 --- a/es/dataurl.js
 +++ b/es/dataurl.js
-@@ -41,8 +41,26 @@
+@@ -1,7 +1,4 @@
+-function getContentFromDataUrl(dataURL) {
+-    return dataURL.split(/,/)[1];
+-}
+ export function isDataUrl(url) {
+-    return url.search(/^(data:)/) !== -1;
++    return url.startsWith('data:');
+ }
+ export function makeDataUrl(content, mimeType) {
+@@ -41,25 +38,42 @@
  }
  export async function resourceToDataURL(resourceUrl, contentType, options) {
 +    // The snapshot image cache always uses the complete URL, even when
@@ -292,12 +303,10 @@ diff --git a/es/dataurl.js b/es/dataurl.js
 +    if (images)
 +        return images[resourceUrl] ??= loadResource(resourceUrl, contentType, options, resourceUrl);
      const cacheKey = getCacheKey(resourceUrl, contentType, options.includeQueryParams);
-     if (cache[cacheKey] != null) {
-         return cache[cacheKey];
-     }
-+    const dataURL = await loadResource(resourceUrl, contentType, options);
-+    cache[cacheKey] = dataURL;
-+    return dataURL;
+-    if (cache[cacheKey] != null) {
+-        return cache[cacheKey];
+-    }
++    return cache[cacheKey] ??= await loadResource(resourceUrl, contentType, options);
 +}
 +// Preserve upstream reuse for plain images. Leave HTTP caching and validation
 +// to the browser whenever a server specifies a policy or varies its response.
@@ -310,13 +319,20 @@ diff --git a/es/dataurl.js b/es/dataurl.js
 +    let reusable = false;
      // ref: https://developer.mozilla.org/en/docs/Web/API/XMLHttpRequest/Using_XMLHttpRequest#Bypassing_the_cache
      if (options.cacheBust) {
-@@ -53,4 +71,5 @@
+         // eslint-disable-next-line no-param-reassign
+-        resourceUrl += (/\?/.test(resourceUrl) ? '&' : '?') + new Date().getTime();
++        resourceUrl += (/\?/.test(resourceUrl) ? '&' : '?') + Date.now();
+     }
+     let dataURL;
      try {
          const content = await fetchAsDataURL(resourceUrl, options.fetchRequestInit, ({ res, result }) => {
 +            if (options.imageCache) reusable = reusableImage(res, key);
              if (!contentType) {
                  // eslint-disable-next-line no-param-reassign
-@@ -60,6 +79,9 @@
+                 contentType = res.headers.get('Content-Type') || '';
+             }
+-            return getContentFromDataUrl(result);
++            return result.split(',')[1];
          });
          dataURL = makeDataUrl(content, contentType);
 +        if (reusable && content) options.reusableURLs.add(key);
@@ -326,7 +342,7 @@ diff --git a/es/dataurl.js b/es/dataurl.js
 +        if (options.fetchRequestInit?.signal?.aborted) throw error;
          dataURL = options.imagePlaceholder || '';
          let msg = `Failed to fetch resource: ${resourceUrl}`;
-@@ -71,5 +93,4 @@
+@@ -71,5 +85,4 @@
          }
      }
 -    cache[cacheKey] = dataURL;
@@ -335,7 +351,7 @@ diff --git a/es/dataurl.js b/es/dataurl.js
 diff --git a/es/index.js b/es/index.js
 --- a/es/index.js
 +++ b/es/index.js
-@@ -4,9 +4,28 @@
+@@ -4,9 +4,36 @@
  import { embedWebFonts, getWebFontCSS } from './embed-webfonts';
  import { getImageSize, getPixelRatio, createImage, canvasToBlob, nodeToDataURL, checkCanvasDimensions, } from './util';
 +const captures = new WeakMap();
@@ -354,11 +370,19 @@ diff --git a/es/index.js b/es/index.js
 +    const clonedNode = (await cloneNode(node, imageOptions, true));
 +    // Shared font loads outlive this snapshot. Keep all request options except its signal.
 +    const { signal, ...fontInit } = options.fetchRequestInit || {};
-+    // Load the first poster alone so an offline gallery stops immediately.
-+    // Then risk at most seven extra starts. Promise.all observes every rejection.
-+    for (let i = 0, end = 1; i < posters.length; i = end, end += 8) {
++    // A displayed poster can still fail CORS. Try each origin alone before
++    // including it in a batch. Keep this evidence local to one capture.
++    const origins = new Set();
++    for (let i = 0; i < posters.length;) {
 +        if (signal?.aborted) throw signal.reason;
-+        await Promise.all(posters.slice(i, end).map(load => load()));
++        const start = i;
++        const { origin } = posters[i++];
++        if (origins.has(origin)) {
++            while (i < start + 8 && origins.has(posters[i]?.origin)) i++;
++        } else {
++            origins.add(origin);
++        }
++        await Promise.all(posters.slice(start, i).map(({ load }) => load()));
 +    }
 +    await embedWebFonts(clonedNode, { ...options, fetchRequestInit: fontInit });
 +    if (signal?.aborted) throw signal.reason;
@@ -380,7 +404,7 @@ diff --git a/es/embed-resources.js b/es/embed-resources.js
 diff --git a/es/util.js b/es/util.js
 --- a/es/util.js
 +++ b/es/util.js
-@@ -42,9 +42,5 @@
+@@ -42,21 +42,9 @@
  }
  export function toArray(arrayLike) {
 -    const arr = [];
@@ -391,7 +415,20 @@ diff --git a/es/util.js b/es/util.js
 +    return Array.from(arrayLike);
  }
  let styleProps = null;
-@@ -146,12 +142,8 @@
+ export function getStyleProperties(options = {}) {
+-    if (styleProps) {
+-        return styleProps;
+-    }
+-    if (options.includeStyleProperties) {
+-        styleProps = options.includeStyleProperties;
+-        return styleProps;
+-    }
+-    styleProps = toArray(window.getComputedStyle(document.documentElement));
+-    return styleProps;
++    return styleProps ||= options.includeStyleProperties || toArray(window.getComputedStyle(document.documentElement));
+ }
+ function px(node, styleProperty) {
+@@ -146,12 +134,8 @@
      });
  }
 -export function createImage(url) {
@@ -466,3 +503,19 @@ diff --git a/es/util.d.ts b/es/util.d.ts
 +export declare function createImage(url: string, canvasClone?: boolean, img?: HTMLImageElement): Promise<HTMLImageElement>;
  export declare function svgToDataURL(svg: SVGElement): Promise<string>;
  export declare function nodeToDataURL(node: HTMLElement, width: number, height: number): Promise<string>;
+diff --git a/es/mimes.js b/es/mimes.js
+--- a/es/mimes.js
++++ b/es/mimes.js
+@@ -14,10 +14,5 @@
+     webp: 'image/webp',
+ };
+-function getExtension(url) {
+-    const match = /\.([^./]*?)$/g.exec(url);
+-    return match ? match[1] : '';
+-}
+-export function getMimeType(url) {
+-    const extension = getExtension(url).toLowerCase();
+-    return mimes[extension] || '';
++export function getMimeType(url) {
++    return mimes[/\.([^./]*?)$/.exec(url)?.[1].toLowerCase() ?? ''] || '';
+ }
