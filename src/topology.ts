@@ -8,6 +8,8 @@
  * cursor path "looks closed".
  */
 
+import { polygonBounds } from "./cutout";
+
 export interface TopologyBounds {
   x0: number;
   y0: number;
@@ -94,16 +96,7 @@ export function polygonMaterialArea(
   opacityAt: (x: number, y: number) => number,
 ): number {
   if (points.length < 6) return 0;
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (let i = 0; i < points.length; i += 2) {
-    minX = Math.min(minX, points[i]);
-    minY = Math.min(minY, points[i + 1]);
-    maxX = Math.max(maxX, points[i]);
-    maxY = Math.max(maxY, points[i + 1]);
-  }
+  const { minX, minY, maxX, maxY } = polygonBounds(points);
   const geometricArea = Math.abs(polygonArea2(points)) * 0.5;
   if (geometricArea <= 0) return 0;
   // Roughly 144 samples for an ordinary shard, bounded for a very large loop.

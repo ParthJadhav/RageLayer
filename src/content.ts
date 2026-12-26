@@ -31,6 +31,7 @@ import {
   RAGELAYER_IGNORE_ATTR,
 } from "./capture";
 import { teeContexts } from "./ctx-proxy";
+import { carveIsland } from "./cutout";
 import { rand, TAU } from "./math";
 import { type OpacityBounds, OpacityMap } from "./opacity-map";
 import type { PerfCounterSink } from "./perf-counters";
@@ -1073,12 +1074,26 @@ export class ContentLayer {
     }
   }
 
+  [carveIsland](points: number[], bounds: OpacityBounds) {
+    if (!this.ready) return;
+    const path = this.opacity.removeCutout(points, bounds);
+    this.eraseShape(path);
+    this.recordWound(path, bounds);
+    this.touch(bounds.x0, bounds.y0, bounds.x1, bounds.y1);
+  }
+
   /**
    * The randomised geometry is built into a `Path2D` once and replayed against
    * both targets, so the visible canvas (immediate feedback) and the wound mask
    * (which survives a live refresh) can never drift apart.
    */
   private carve(path: Path2D, bounds: OpacityBounds, topologyPolygons?: number[][]) {
+    this.eraseShape(path);
+    this.opacity.remove(path, bounds, topologyPolygons);
+    this.recordWound(path, bounds);
+  }
+
+  private eraseShape(path: Path2D) {
     const ctx = this.ctx;
     // Composite mode is set and reset by hand rather than via save/restore:
     // these run against a document-sized canvas many times a second while fire
@@ -1086,7 +1101,9 @@ export class ContentLayer {
     ctx.globalCompositeOperation = "destination-out";
     ctx.fill(path);
     ctx.globalCompositeOperation = "source-over";
-    this.opacity.remove(path, bounds, topologyPolygons);
+  }
+
+  private recordWound(path: Path2D, bounds: OpacityBounds) {
     if (!this.live) return;
     this.ensureLayers(bounds);
     const wctx = this.woundsCtx;
@@ -1108,19 +1125,9 @@ export class ContentLayer {
       path.arc(x + Math.cos(a) * d, y + Math.sin(a) * d, br, 0, TAU);
     }
     const bounds = { x0: x - r * 1.7, y0: y - r * 1.7, x1: x + r * 1.7, y1: y + r * 1.7 };
-    const ctx = this.ctx;
-    ctx.globalCompositeOperation = "destination-out";
-    ctx.fill(path);
-    ctx.globalCompositeOperation = "source-over";
+    this.eraseShape(path);
     this.opacity.removeDisc(path, bounds, x, y, r);
-    if (this.live) {
-      this.ensureLayers(bounds);
-      const wctx = this.woundsCtx;
-      if (wctx) {
-        wctx.fillStyle = "#000";
-        wctx.fill(path);
-      }
-    }
+    this.recordWound(path, bounds);
     // Rim bites reach ~1.65r; the char below reaches 1.9r and marks its own.
     this.touchDisc(x, y, r * 1.7);
     this.char(x, y, r * 1.9, 0.45);
@@ -1201,16 +1208,21 @@ export class ContentLayer {
     // A saw tears irregular nicks out beside its blade. A laser gets no
     // randomness at all: one constant-width path is its entire physical edge.
     const len = Math.hypot(x2 - x1, y2 - y1);
+    const jitter = 3;
+    const maxNickRadius = 4;
     const nicks = new Path2D();
+    // Only long torn cuts have enough arcs to justify probing them separately.
+    const circles: number[] | undefined = !clean && len > 96 ? [] : undefined;
     if (!clean) {
       const steps = Math.max(2, Math.floor(len / 6));
       for (let i = 0; i < steps; i++) {
         const t = i / steps;
-        const nx = x1 + (x2 - x1) * t + rand(-3, 3);
-        const ny = y1 + (y2 - y1) * t + rand(-3, 3);
-        const nr = rand(1, 4);
+        const nx = x1 + (x2 - x1) * t + rand(-jitter, jitter);
+        const ny = y1 + (y2 - y1) * t + rand(-jitter, jitter);
+        const nr = rand(1, maxNickRadius);
         nicks.moveTo(nx + nr, ny);
         nicks.arc(nx, ny, nr, 0, TAU);
+        circles?.push(nx, ny, nr);
       }
     }
 
@@ -1251,7 +1263,25 @@ export class ContentLayer {
       x1: Math.max(x1, x2) + reach,
       y1: Math.max(y1, y2) + reach,
     };
-    this.opacity.removeCut(kerf, nicks, lineWidth, box);
+    // These endpoints already include blade chatter and clipping. A single
+    // round-capped segment has no joins and stays within half its width of
+    // the line. Each filled nick can stray by the diagonal jitter plus its
+    // radius. The decorative heat strokes never remove material.
+    this.opacity.removeCut(
+      kerf,
+      nicks,
+      lineWidth,
+      box,
+      {
+        x1,
+        y1,
+        dx: x2 - x1,
+        dy: y2 - y1,
+        length: len,
+        radius: Math.max(lineWidth / 2, clean ? 0 : jitter * Math.SQRT2 + maxNickRadius),
+      },
+      circles,
+    );
     if (this.live) {
       this.ensureLayers(box);
       const wctx = this.woundsCtx;

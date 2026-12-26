@@ -5,6 +5,7 @@ import { CaptureController, type CaptureHost } from "./capture-controller";
 import { type ComboEvent, ComboTracker, type InteractionKind } from "./combos";
 import { type ContentCheckpoint, type ContentLayer, exposedSurfaces } from "./content";
 import { atopAsOver } from "./ctx-proxy";
+import { appendPoly, carveIsland, polygonBounds } from "./cutout";
 import { drawPaintStreak } from "./decals";
 import { elementAt, type PageElement } from "./elements";
 import { type ResolvedEngineOptions, resolveEngineOptions } from "./engine-options";
@@ -1183,12 +1184,6 @@ export class RageLayerEngine implements RageLayerEngineApi {
     return { img: layer.surface, dpr: layer.dpr, width: layer.width, height: layer.height };
   }
 
-  private static appendPoly(path: Path2D, cell: number[]) {
-    path.moveTo(cell[0], cell[1]);
-    for (let i = 2; i < cell.length; i += 2) path.lineTo(cell[i], cell[i + 1]);
-    path.closePath();
-  }
-
   fracture(x: number, y: number, radius: number, options: FractureOptions = {}): number {
     if (this.bugs.count > 0) this.squashBugs(x, y, radius);
     const src = this.chunkSource;
@@ -1229,7 +1224,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
       body.vy = (dy / d) * speed + (options.dirY ?? 0) * power - 110;
       body.av = (Math.random() - 0.5) * 10;
       this.physics.add(body);
-      RageLayerEngine.appendPoly(carve, cell);
+      appendPoly(carve, cell);
       carvedCells.push(cell);
       made++;
     }
@@ -1361,6 +1356,10 @@ export class RageLayerEngine implements RageLayerEngineApi {
    * the true outline.
    */
   cutout(points: number[]): boolean {
+    return this.releaseCutout(points, false);
+  }
+
+  private releaseCutout(points: number[], detached: boolean): boolean {
     const src = this.chunkSource;
     if (!src || points.length < 8) return false;
 
@@ -1399,28 +1398,21 @@ export class RageLayerEngine implements RageLayerEngineApi {
     body.av = (Math.random() - 0.5) * 1.6;
     this.physics.add(body);
 
-    const carve = new Path2D();
-    RageLayerEngine.appendPoly(carve, points);
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (let i = 0; i < points.length; i += 2) {
-      minX = Math.min(minX, points[i]);
-      maxX = Math.max(maxX, points[i]);
-      minY = Math.min(minY, points[i + 1]);
-      maxY = Math.max(maxY, points[i + 1]);
+    const { minX, minY, maxX, maxY } = polygonBounds(points);
+    const w = maxX - minX;
+    const h = maxY - minY;
+    if (detached) {
+      this.contentLayer?.[carveIsland](points, {
+        x0: minX,
+        y0: minY,
+        x1: minX + w,
+        y1: minY + h,
+      });
+    } else {
+      const carve = new Path2D();
+      appendPoly(carve, points);
+      this.contentLayer?.carveShape(carve, { x: minX, y: minY, w, h }, [points]);
     }
-    this.contentLayer?.carveShape(
-      carve,
-      {
-        x: minX,
-        y: minY,
-        w: maxX - minX,
-        h: maxY - minY,
-      },
-      [points],
-    );
 
     this.sound.crack();
     return true;
@@ -1437,7 +1429,13 @@ export class RageLayerEngine implements RageLayerEngineApi {
     });
     let released = 0;
     for (const polygon of polygons) {
-      if (this.cutout(polygon)) released++;
+      // An override may reject or replace the outline. Only the built-in
+      // implementation can carry our geometry guarantee into hit testing.
+      const cutout = this.cutout;
+      if (
+        cutout === originalCutout ? this.releaseCutout(polygon, true) : cutout.call(this, polygon)
+      )
+        released++;
     }
     return released;
   }
@@ -1495,7 +1493,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
       body.vy = -30 - Math.random() * 110 + (body.y - fromY) * 0.3;
       body.av = (Math.random() - 0.5) * 3.6;
       this.physics.add(body);
-      RageLayerEngine.appendPoly(carve, cell);
+      appendPoly(carve, cell);
       carvedCells.push(cell);
       made++;
     }
@@ -2606,3 +2604,6 @@ export class RageLayerEngine implements RageLayerEngineApi {
     this.sound.loop("fire", Math.min(1, this.fire.totalIntensity / 4) * 0.5);
   }
 }
+
+// Keep the original identity even if a host patches the prototype.
+const originalCutout = RageLayerEngine.prototype.cutout;
