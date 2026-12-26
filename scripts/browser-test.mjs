@@ -426,22 +426,22 @@ const checks = [
           const unhandled = [];
           w.onunhandledrejection = e => unhandled.push(String(e.reason));
           const decode = w.HTMLImageElement.prototype.decode;
-          async function capture(mode) {
+          async function capture(mode, stopAt) {
             let requests = 0, canceled = 0;
             const errors = [];
             w.HTMLImageElement.prototype.decode = mode === 'decode'
               ? () => Promise.reject(new Error('poster decode failed')) : decode;
-            // Count rasterizer starts before HTTP connection limits. Hold siblings
-            // until the capture cancels them, even on the first failed request.
+            // Count starts before HTTP connection limits. After one success, hold
+            // the whole batch except the failure, including earlier siblings.
             w.fetch = (url, { signal }) => {
               requests++;
               if (mode === 'empty') {
                 if (url !== root.children[2].poster) errors.push('unexpected poster');
                 return Promise.reject(new Error('empty poster'));
               }
-              if (mode === 'dispose' || mode === 'fail') {
-                if (mode === 'dispose' && requests === 1) setTimeout(() => engine.dispose());
-                if (mode === 'fail' && requests === 9) return Promise.reject(new Error('offline'));
+              if (mode === 'fail' && requests === stopAt) return Promise.reject(new Error('offline'));
+              if (mode === 'dispose' && requests === stopAt) setTimeout(() => engine.dispose());
+              if ((mode === 'dispose' && requests >= stopAt) || (mode === 'fail' && requests > 1)) {
                 return new Promise((_, reject) => signal.addEventListener('abort', () => {
                   canceled++;
                   reject(signal.reason);
@@ -464,8 +464,11 @@ const checks = [
               engine.dispose();
             }
           }
-          const results = [await capture('dispose'), await capture('fail'), await capture('decode'),
-            await capture('red'), await capture('lime')];
+          const results = [
+            await capture('dispose', 1), await capture('dispose', 2),
+            await capture('fail', 1), await capture('fail', 2), await capture('fail', 9),
+            await capture('decode'), await capture('red'), await capture('lime'),
+          ];
           // Selected media goes through drawImage. An empty poster still takes
           // the serial path and stops cloning before the following gallery.
           root.children[1].src = '/clip.mp4';
@@ -479,9 +482,12 @@ const checks = [
       })()`);
       const pixels = (color) => [color, "0,0,255,255", color, "0,0,255,255"];
       const expected = [
-        ["AbortError", 16, 16, [], null],
-        ["idle", 16, 15, ["capture"], null],
-        ["idle", 16, 0, ["capture"], null],
+        ["AbortError", 1, 1, [], null],
+        ["AbortError", 9, 8, [], null],
+        ["idle", 1, 0, ["capture"], null],
+        ["idle", 9, 7, ["capture"], null],
+        ["idle", 9, 7, ["capture"], null],
+        ["idle", 1, 0, ["capture"], null],
         ["snapshot", 32, 0, [], pixels("255,0,0,255")],
         ["snapshot", 32, 0, [], pixels("0,255,0,255")],
         ["idle", 1, 0, ["capture"], null],

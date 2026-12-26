@@ -354,11 +354,11 @@ diff --git a/es/index.js b/es/index.js
 +    const clonedNode = (await cloneNode(node, imageOptions, true));
 +    // Shared font loads outlive this snapshot. Keep all request options except its signal.
 +    const { signal, ...fontInit } = options.fetchRequestInit || {};
-+    // Start nothing until cloning succeeds. A failure or disposal prevents
-+    // the next batch, and Promise.all observes every in-flight rejection.
-+    for (let i = 0; i < posters.length; i += 16) {
++    // Load the first poster alone so an offline gallery stops immediately.
++    // Then risk at most seven extra starts. Promise.all observes every rejection.
++    for (let i = 0, end = 1; i < posters.length; i = end, end += 8) {
 +        if (signal?.aborted) throw signal.reason;
-+        await Promise.all(posters.slice(i, i + 16).map(load => load()));
++        await Promise.all(posters.slice(i, end).map(load => load()));
 +    }
 +    await embedWebFonts(clonedNode, { ...options, fetchRequestInit: fontInit });
 +    if (signal?.aborted) throw signal.reason;
