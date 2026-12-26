@@ -69,22 +69,6 @@ interface DecalOp {
   value: unknown;
 }
 
-export interface CaptureOptions {
-  /**
-   * Where the rasterized root's border box sits inside the layer, in CSS px.
-   * Defaults to the whole layer. Supplying the root's real document offset is
-   * what keeps the snapshot seam-free when the root is inset.
-   */
-  source?: { x: number; y: number; width: number; height: number };
-  /**
-   * The root's own resolved size, re-applied to the clone so html-to-image
-   * doesn't stretch it to fill the rasterization box (see `measureCapture`).
-   */
-  rootSize?: { width: string; height: string };
-  /** The backdrop the browser paints behind the root (see `resolvePageBackdrop`). */
-  backdrop?: PageBackdrop;
-}
-
 const LOCAL_FRAGMENT = /^#[a-z_][\w-]*$/i;
 
 // Embedded CSS can observe the extra sibling (e.g. use:last-child). Frames,
@@ -142,6 +126,22 @@ function snapshotSymbolOptions(root: HTMLElement) {
       );
     },
   };
+}
+
+export interface CaptureOptions {
+  /**
+   * Where the rasterized root's border box sits inside the layer, in CSS px.
+   * Defaults to the whole layer. Supplying the root's real document offset is
+   * what keeps the snapshot seam-free when the root is inset.
+   */
+  source?: { x: number; y: number; width: number; height: number };
+  /**
+   * The root's own resolved size, re-applied to the clone so html-to-image
+   * doesn't stretch it to fill the rasterization box (see `measureCapture`).
+   */
+  rootSize?: { width: string; height: string };
+  /** The backdrop the browser paints behind the root (see `resolvePageBackdrop`). */
+  backdrop?: PageBackdrop;
 }
 
 export class ContentLayer {
