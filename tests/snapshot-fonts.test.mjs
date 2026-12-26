@@ -116,6 +116,23 @@ test("only an unambiguous unloaded match can exclude a font source", async () =>
   expect(css).toContain("font-weight: 700");
 });
 
+test("offscreen content with deferred layout keeps its unloaded Unicode subsets", async () => {
+  serve();
+  const root = fixture(
+    [face({ status: "loaded", unicodeRange: "U+0-FF" }), face({ unicodeRange: "U+400-4FF" })],
+    {
+      cssRules: [
+        rule('url("latin")', { "unicode-range": "U+0-FF" }),
+        rule('url("cyrillic")', { "unicode-range": "U+400-4FF" }),
+      ],
+    },
+  );
+  root.innerHTML =
+    'Hello<section style="content-visibility:auto"><span style="font-family:Test Face">Привет</span></section>';
+  expect(await fontCSS(root, () => true)).toContain("U+400-4FF");
+  expect(await fontCSS(root, (node) => node !== root.firstElementChild)).not.toContain("U+400-4FF");
+});
+
 test("ambiguous faces retain source order, local, data and format fallbacks after a drop", async () => {
   serve({ "https://cdn.test/fonts/broken": false });
   const src =

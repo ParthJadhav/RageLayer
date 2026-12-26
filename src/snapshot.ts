@@ -89,27 +89,34 @@ export async function fontCSS(
 ) {
   const doc = root.ownerDocument;
   const used = new Set<string>();
-  function collectFamilies(style: CSSStyleDeclaration) {
+  // A skipped subtree can become visible when the entire page is cloned.
+  // Its text may require subsets that the browser has not loaded yet.
+  const deferred = new Set<string>();
+  function collectFamilies(style: CSSStyleDeclaration, skipped: boolean) {
     // A quoted family name can itself contain a comma.
     for (const name of style.fontFamily.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,'"]+/g) ??
       []) {
-      used.add(family(name));
+      const key = family(name);
+      used.add(key);
+      if (skipped) deferred.add(key);
     }
   }
-  function visit(el: Element) {
-    collectFamilies(getComputedStyle(el));
+  function visit(el: Element, skipped = false) {
+    const style = getComputedStyle(el);
+    const deferredLayout = skipped || style.contentVisibility === "auto";
+    collectFamilies(style, deferredLayout);
     // Generated icons can be the only users of a web font.
     if (doc.fonts?.size) {
       for (const pseudo of [":before", ":after"]) {
         const style = getComputedStyle(el, pseudo);
         if (style.content && style.content !== "none" && style.content !== "normal")
-          collectFamilies(style);
+          collectFamilies(style, deferredLayout);
       }
     }
     for (const child of el instanceof HTMLSlotElement
       ? el.assignedElements()
       : (el.shadowRoot ?? el).children) {
-      if (filter(child)) visit(child);
+      if (filter(child)) visit(child, deferredLayout);
     }
   }
 
@@ -192,7 +199,11 @@ export async function fontCSS(
           continue;
         }
         const id = variant(s.fontFamily, s.fontWeight, s.fontStyle, s.fontStretch);
-        if (!known[id] || !known[id + range(s.getPropertyValue("unicode-range"))])
+        if (
+          deferred.has(family(s.fontFamily)) ||
+          !known[id] ||
+          !known[id + range(s.getPropertyValue("unicode-range"))]
+        )
           parts.push(embed(rule as CSSFontFaceRule, base, file));
       } else if (rule.type === CSSRule.IMPORT_RULE) {
         // Firefox gives detached imports an empty sheet. Only the live
