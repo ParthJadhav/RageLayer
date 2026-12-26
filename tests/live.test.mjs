@@ -109,6 +109,71 @@ describe("LiveContentSource staleness", () => {
     return { ...page, source };
   }
 
+  function animation(target, currentTime, pseudoElement = null) {
+    const effect = new KeyframeEffect(target, []);
+    effect.pseudoElement = pseudoElement;
+    return { effect, currentTime };
+  }
+
+  async function captureWithAnimations(getAnimations) {
+    const original = Element.prototype.getAnimations;
+    Element.prototype.getAnimations = getAnimations;
+    try {
+      await capturedPage();
+    } finally {
+      Element.prototype.getAnimations = original;
+    }
+  }
+
+  test("one mirror scan pairs clocks by element and index, leaving pseudo-elements alone", async () => {
+    const reads = [];
+    let mirror;
+    await captureWithAnimations(function (options) {
+      reads.push(options);
+      const child = this.firstElementChild;
+      if (this === document.body) {
+        return [
+          animation(this, 10),
+          animation(child, 20),
+          animation(child, 30),
+          animation(child, 40, "::after"),
+          animation(child, 50), // script animation with no twin
+        ];
+      }
+      mirror = [
+        animation(this, 0),
+        animation(child, 0),
+        animation(child, 0),
+        animation(child, 0, "::after"),
+      ];
+      return mirror;
+    });
+    expect(reads).toEqual([{ subtree: true }, { subtree: true }]);
+    expect(mirror.map((a) => a.currentTime)).toEqual([10, 20, 30, 0]);
+  });
+
+  test("an unanimated page skips the mirror scan", async () => {
+    let reads = 0;
+    await captureWithAnimations(() => {
+      reads++;
+      return [];
+    });
+    expect(reads).toBe(1);
+  });
+
+  test("an ambiguous mirror scan falls back to per-element clocks", async () => {
+    const twins = [];
+    await captureWithAnimations(function (options) {
+      if (this === document.body)
+        return [animation(this, 10), animation(this.firstElementChild, 20)];
+      if (options?.subtree) return [animation(this, 0), { effect: null }];
+      const twin = animation(this, 0);
+      twins.push(twin);
+      return [twin];
+    });
+    expect(twins.map((a) => a.currentTime)).toEqual([10, 20]);
+  });
+
   test("unavailable paint records reject instead of returning a blank canvas", async () => {
     const proto = CanvasRenderingContext2D.prototype;
     const draw = proto.drawElementImage;
