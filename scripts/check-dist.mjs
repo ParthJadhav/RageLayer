@@ -24,8 +24,21 @@ const expected = {
 
 for (const [file, names] of Object.entries(expected)) {
   const source = await readFile(file, "utf8");
-  if (file.includes("/react/") && !source.startsWith('"use client";')) {
-    throw new Error(`${file} lost its React client boundary`);
+  if (file.includes("/react/")) {
+    if (!source.startsWith('"use client";')) {
+      throw new Error(`${file} lost its React client boundary`);
+    }
+    if (!source.includes("__PURE__")) {
+      throw new Error(`${file} lost its JSX tree-shaking annotations`);
+    }
+    const map = JSON.parse(await readFile(`${file}.map`, "utf8"));
+    if (
+      !source.includes("sourceMappingURL=index.js.map") ||
+      !map.mappings ||
+      !map.sources.some((path) => path.endsWith(".tsx"))
+    ) {
+      throw new Error(`${file} lost its source map to the original TSX`);
+    }
   }
 
   const module = await import(new URL(`../${file}`, import.meta.url).href);
