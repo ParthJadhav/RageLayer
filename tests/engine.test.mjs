@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { ContentLayer } from "../src/content.ts";
 import { RageLayerEngine } from "../src/engine.ts";
 import { hammer } from "../src/tools.ts";
@@ -605,6 +605,13 @@ describe("pause and resume", () => {
 });
 
 describe("layout tracking", () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   test("a late-loading page growing taller is observed and re-measured", () => {
     const engine = makeEngine();
     expect(engine.height).toBe(2000);
@@ -697,8 +704,11 @@ describe("layout tracking", () => {
     expect(engine.container.style.height).toBe("500px");
   });
 
-  /** Longer than a recapture waits for the page to settle. */
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 450));
+  // Run the debounce and let any capture it started finish before asserting.
+  async function settle(engine) {
+    jest.advanceTimersByTime(450);
+    await engine.whenReady();
+  }
 
   test("a page that goes on reflowing after the resize is measured once it settles", async () => {
     const engine = makeEngine();
@@ -708,7 +718,7 @@ describe("layout tracking", () => {
     // A masonry grid, say, that lays itself out again a moment after the event.
     resizeTo(engine, { width: 1024, height: 768, page: 2000 });
     layOut(engine, { width: 1024, height: 768, page: 1200 });
-    await settle();
+    await settle(engine);
 
     expect(captures).toEqual([1200]);
     expect(engine.content.height).toBe(1200);
@@ -730,7 +740,7 @@ describe("layout tracking", () => {
 
     layOut(engine, menuClosed);
     await engine.refreshContent();
-    await settle();
+    await settle(engine);
     await engine.refreshContent();
 
     expect(repaints).toEqual([900, 900]);
@@ -739,7 +749,7 @@ describe("layout tracking", () => {
 
     // The next resize that is heard brings everything to the page's own size.
     window.dispatchEvent(new Event("resize"));
-    await settle();
+    await settle(engine);
     expect(captures).toEqual([768]);
     expect(engine.container.style.height).toBe("768px");
   });
@@ -771,7 +781,7 @@ describe("layout tracking", () => {
       layOut(engine, { ...page, page: height });
       await engine.refreshContent();
     }
-    await settle();
+    await settle(engine);
 
     expect(repaints).toEqual([2020, 2020, 2020, 2020]);
     expect(captures).toEqual([]);
@@ -792,7 +802,7 @@ describe("layout tracking", () => {
     expect(repaints).toEqual([2020, 2020, 2020]);
     expect(captures).toEqual([]);
 
-    await settle();
+    await settle(engine);
     expect(captures).toEqual([2007]);
     expect(engine.container.style.height).toBe("2007px");
   });
@@ -809,7 +819,7 @@ describe("layout tracking", () => {
     await engine.capture.capture();
     const attempts = captures.length;
     engine.checkpoint();
-    await settle();
+    await settle(engine);
 
     expect(captures).toHaveLength(attempts);
     expect(engine.captureStatus).toBe("snapshot");
@@ -825,7 +835,7 @@ describe("layout tracking", () => {
 
     layOut(engine, { ...page, page: 2100 });
     await engine.refreshContent();
-    await settle();
+    await settle(engine);
     layOut(engine, page);
     await engine.refreshContent();
 

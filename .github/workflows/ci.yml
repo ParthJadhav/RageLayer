@@ -176,8 +176,8 @@ jobs:
   browser:
     name: Chrome runtime suite
     runs-on: ubuntu-latest
+    # This job builds its own dist and can run alongside verification.
     timeout-minutes: 20
-    needs: verify
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

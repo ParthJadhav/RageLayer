@@ -67,20 +67,14 @@ describe("button list", () => {
     expect(model.state.hint).toContain(baseTools[1].name);
   });
 
-  test("undo and redo appear only when history is enabled", () => {
-    const withHistory = makeToolbar({}, { history: true }).model.state.buttons;
+  test("history actions start disabled and are omitted when history is off", () => {
+    const withHistory = makeToolbar().model.state.buttons;
     const without = makeToolbar({}, { history: false }).model.state.buttons;
 
-    expect(withHistory.some((button) => button.id === "undo")).toBe(true);
-    expect(without.some((button) => button.id === "undo")).toBe(false);
-  });
-
-  test("undo is present but disabled before anything has been destroyed", () => {
-    // Showing it only after the first blow would make the toolbar jump.
-    const undo = makeToolbar().model.state.buttons.find((button) => button.id === "undo");
-
-    expect(undo).toBeDefined();
-    expect(undo.disabled).toBe(true);
+    for (const id of ["undo", "redo"]) {
+      expect(withHistory.find((button) => button.id === id)?.disabled).toBe(true);
+      expect(without.some((button) => button.id === id)).toBe(false);
+    }
   });
 
   test("selecting a tool marks exactly that button as pressed", () => {

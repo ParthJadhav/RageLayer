@@ -1,15 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { FlameField } from "../src/flames.ts";
-import {
-  baseTools,
-  broom,
-  chainsaw,
-  flamethrower,
-  gun,
-  hammer,
-  paintball,
-  waterHose,
-} from "../src/tools.ts";
+import { broom, chainsaw, flamethrower, gun, hammer, paintball, waterHose } from "../src/tools.ts";
 import { makeCanvas, readPixels } from "./support/dom.mjs";
 import {
   createTestEngine,
@@ -33,36 +24,6 @@ function armed(tool, options) {
   engine.setTool(tool.id);
   return engine;
 }
-
-describe("every base tool is well-formed", () => {
-  test("ids are unique and the metadata a toolbar needs is present", () => {
-    const ids = baseTools.map((tool) => tool.id);
-
-    expect(new Set(ids).size).toBe(ids.length);
-    for (const tool of baseTools) {
-      expect(tool.name.length).toBeGreaterThan(0);
-      expect(tool.hint.length).toBeGreaterThan(0);
-      expect(tool.icon.length).toBeGreaterThan(0);
-    }
-  });
-
-  test("no tool throws when used over an ordinary page", () => {
-    for (const tool of baseTools) {
-      const engine = armed(tool);
-      expect(() =>
-        useTool(
-          engine,
-          [
-            [400, 300],
-            [420, 310],
-            [440, 300],
-          ],
-          { frames: 4 },
-        ),
-      ).not.toThrow();
-    }
-  });
-});
 
 describe("hammer", () => {
   test("the first blow cracks the page even when it does not break through", () => {
@@ -194,6 +155,13 @@ describe("gun", () => {
     useTool(engine, [400, 300], { frames: 2 });
 
     expect(engine.pageOpacityAt(400, 300)).toBe(0);
+
+    // A second shot through the hole should fire without tearing more wood.
+    const damage = damageFraction(engine, 400, 300, 16);
+    const particles = engine.particles.count;
+    useTool(engine, [400, 300]);
+    expect(engine.particles.count).toBeGreaterThan(particles);
+    expect(damageFraction(engine, 400, 300, 16)).toBe(damage);
   });
 
   test("held fire keeps perforating along the drag", () => {

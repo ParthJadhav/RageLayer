@@ -39,7 +39,7 @@ describe("mountRageLayer", () => {
   test("mounting registers the full toolset and selects the hammer", () => {
     const engine = track(mountRageLayer({ captureContent: false }));
 
-    expect(engine.getTools().length).toBeGreaterThan(1);
+    expect(engine.getTools().map((tool) => tool.id)).toEqual(defaultTools.map((tool) => tool.id));
     expect(engine.tool?.id).toBe("hammer");
     expect(document.body.contains(engine.container)).toBe(true);
   });
@@ -50,13 +50,6 @@ describe("mountRageLayer", () => {
     );
 
     expect(engine.getTools().map((tool) => tool.id)).toEqual(["hammer"]);
-  });
-
-  test("mounting registers the complete toolset", () => {
-    const engine = track(mountRageLayer({ captureContent: false }));
-
-    // Every tool ships visible: there is no preset that hides part of the set.
-    expect(engine.getTools().map((tool) => tool.id)).toEqual(defaultTools.map((tool) => tool.id));
   });
 
   test("initialTool: null mounts click-through", () => {
