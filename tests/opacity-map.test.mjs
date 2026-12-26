@@ -62,6 +62,84 @@ describe("pristine capture", () => {
   });
 });
 
+describe("a capture known to be opaque", () => {
+  /** Every plane and size the map derives from a capture. */
+  function state(target) {
+    const { baseAlpha, pristineMask, maskCells, topology } = target;
+    const { scaleX, scaleY, mapWidth, mapHeight, cols, maskRows } = target;
+    const { topologyCols, topologyRows, width, height } = target;
+    return {
+      planes: [baseAlpha, pristineMask, maskCells, topology].map((plane) => Buffer.from(plane)),
+      sizes: [scaleX, scaleY, mapWidth, mapHeight, cols, maskRows, topologyCols, topologyRows],
+      page: [width, height],
+    };
+  }
+
+  test("is never read back", () => {
+    let reads = 0;
+    const unreadable = new Proxy(source, {
+      get(target, key) {
+        reads++;
+        return target[key];
+      },
+    });
+
+    map.reset(unreadable, WIDTH, HEIGHT, true);
+
+    expect(reads).toBe(0);
+    expect(map.sample(WIDTH - 1, HEIGHT - 1)).toBe(1);
+  });
+
+  // Sizes off the 3px and 128px grids, fractional ones, and one past the
+  // two-million-cell budget, where the map is smaller than the page.
+  for (const [width, height] of [
+    [400, 300],
+    [385, 257],
+    [777.5, 333.25],
+    [1, 1],
+    [1280, 2400],
+  ]) {
+    test(`matches the pixel scan at ${width}x${height}`, () => {
+      const page = makeCanvas(Math.ceil(width), Math.ceil(height), "#204080");
+      const scanned = new OpacityMap();
+      scanned.reset(page, width, height);
+
+      map.reset(page, width, height, true);
+
+      expect(state(map)).toEqual(state(scanned));
+    });
+  }
+
+  test("forgets the holes and transparency of the capture before it", () => {
+    source.getContext("2d").clearRect(0, 0, 120, 120);
+    map.reset(source, WIDTH, HEIGHT);
+    removeDisc(map, 200, 150, 30);
+
+    map.reset(source, WIDTH, HEIGHT, true);
+
+    expect(map.sample(40, 40)).toBe(1);
+    expect(map.stateAt(200, 150)).toBe(1);
+    const suspect = [];
+    map.collectMaskRects(0, 0, WIDTH, HEIGHT, suspect);
+    expect(suspect).toEqual([]);
+  });
+
+  test("still breaks, repairs and clears", () => {
+    map.reset(source, WIDTH, HEIGHT, true);
+
+    removeDisc(map, 200, 150, 30);
+    expect(map.sample(200, 150)).toBe(0);
+    expect(map.stateAt(200, 150)).toBe(2);
+    map.restoreDisc(200, 150, 30);
+    expect(map.sample(200, 150)).toBe(1);
+    expect(map.stateAt(200, 150)).toBe(1);
+    removeDisc(map, 200, 150, 30);
+    map.restoreAll();
+    expect(map.sample(200, 150)).toBe(1);
+    expect(map.stateAt(200, 150)).toBe(1);
+  });
+});
+
 describe("removal", () => {
   test("a removed disc is void inside and untouched outside", () => {
     removeDisc(map, 200, 150, 40);
@@ -135,6 +213,66 @@ describe("repair", () => {
 
     expect(map.sample(100, 100)).toBe(1);
     expect(map.sample(300, 200)).toBe(1);
+  });
+
+  test("clear and history reuse an unflagged capture even after damage", () => {
+    // Alpha 250 is just high enough to leave the mask clear. The last pixel
+    // occupies a partial cell on both the mask and topology grids.
+    const page = makeCanvas(130, 130, "#204080fa");
+    map.reset(page, 130, 130);
+    removeDisc(map, 50, 50, 10);
+    map.pristineStateAt = () => {
+      throw new Error("unexpected per-cell alpha lookup");
+    };
+
+    page.getContext("2d").clearRect(129, 129, 1, 1);
+    map.restoreState(page);
+    expect(map.stateAt(50, 50)).toBe(1);
+    expect(map.stateAt(129, 129)).toBe(2);
+    expect(map.sample(129, 129)).toBe(0);
+
+    map.restoreAll();
+    expect(map.stateAt(129, 129)).toBe(1);
+    expect(map.sample(129, 129)).toBe(250 / 255);
+    expect(map.maskCells.includes(1)).toBe(false);
+  });
+
+  test("a resized capture keeps its own transparent edge through history and clear", () => {
+    map.reset(source, WIDTH, HEIGHT, true);
+    const page = makeCanvas(130, 130, "#204080");
+    const ctx = page.getContext("2d");
+    ctx.clearRect(129, 129, 1, 1);
+    map.reset(page, 130, 130);
+
+    ctx.clearRect(0, 0, 30, 30);
+    map.restoreState(page);
+    expect(map.stateAt(10, 10)).toBe(2);
+    expect(map.stateAt(129, 129)).toBe(0);
+    map.restoreAll();
+    expect(map.stateAt(10, 10)).toBe(1);
+    expect(map.stateAt(129, 129)).toBe(0);
+    const suspect = [];
+    map.collectMaskRects(0, 0, 130, 130, suspect);
+    expect(suspect).toEqual([128, 128, 130, 130]);
+  });
+
+  test("tainted history falls back to the pristine capture", () => {
+    source.getContext("2d").clearRect(0, 0, 30, 30);
+    map.reset(source, WIDTH, HEIGHT);
+    map.rasterCtx.getImageData = () => {
+      throw new DOMException("Tainted canvas", "SecurityError");
+    };
+    removeDisc(map, 50, 50, 10);
+    map.restoreState(source);
+    expect(map.stateAt(10, 10)).toBe(0);
+    expect(map.stateAt(50, 50)).toBe(1);
+
+    // When even the capture is unreadable, the existing fallback is solid.
+    map.reset(source, WIDTH, HEIGHT);
+    map.restoreState(source);
+    expect(map.stateAt(10, 10)).toBe(1);
+    map.restoreAll();
+    expect(map.sample(10, 10)).toBe(1);
   });
 });
 
@@ -281,6 +419,8 @@ describe("polygon topology", () => {
 describe("lifecycle", () => {
   test("an unreset map reports everything as void rather than throwing", () => {
     const fresh = new OpacityMap();
+    fresh.restoreAll();
+    fresh.restoreState(source);
     expect(fresh.sample(10, 10)).toBe(0);
     expect(fresh.stateAt(10, 10)).toBe(0);
   });
@@ -288,7 +428,10 @@ describe("lifecycle", () => {
   test("dispose is safe and leaves the map inert", () => {
     removeDisc(map, 200, 150, 30);
     map.dispose();
-
-    expect(() => map.sample(200, 150)).not.toThrow();
+    map.restoreState(source);
+    map.restoreAll();
+    expect(map.sample(200, 150)).toBe(0);
+    expect(map.stateAt(200, 150)).toBe(0);
+    expect(map.topology).toHaveLength(0);
   });
 });
