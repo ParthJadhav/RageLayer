@@ -331,8 +331,10 @@ export class CaptureController {
     if (this.disposed) return false;
 
     layer.live = false;
+    // A use reference can pull styles into the clone, so this tree is
+    // ineligible. Preserve the original filter for the SVG capture path.
     const filter =
-      this.settings.filter === defaultCaptureFilter
+      this.settings.filter === defaultCaptureFilter && !this.root!.querySelector("use")
         ? makeSelectFilter(this.root!)
         : this.settings.filter;
     await layer.capture(this.root!, geometry.width, geometry.height, filter, {
