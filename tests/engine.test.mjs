@@ -335,6 +335,28 @@ describe("tool registration", () => {
     expect(engine.frameClockSleeping).toBe(false);
   });
 
+  test("a custom art callback can retain its context across a held Hammer", () => {
+    let retained;
+    const engine = holdOverVoid({
+      ...hammer,
+      id: "custom",
+      art: (ctx) => {
+        retained = ctx;
+      },
+    });
+    engine.frame(engine.lastTime + 80);
+    window.dispatchEvent(pointerEvent("pointerup", 240, 200));
+    engine.registerTool(hammer);
+    engine.setTool(hammer.id);
+    engine.container.dispatchEvent(pointerEvent("pointerdown", 240, 200));
+    engine.frame(engine.lastTime + 100);
+    expect(retained).toBeDefined();
+    expect(engine.frameClockSleeping).toBe(false);
+    retained.fillRect(0, 0, 5, 5);
+    engine.frame(engine.lastTime + 20);
+    expect(retained.getImageData(0, 0, 1, 1).data[3]).toBe(0);
+  });
+
   test("a host taking the effects context keeps the held frame loop running", () => {
     const engine = holdOverVoid();
     engine.frame(engine.lastTime + 80);

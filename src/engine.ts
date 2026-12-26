@@ -1949,7 +1949,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
 
   private staticHold() {
     const tool = this.activeTool;
-    if (!tool || this.opts.toolStyle !== "3d" || this.fxContextExposed) return;
+    if (!tool || this.opts.toolStyle !== "3d" || this.fxContextExposed || this.fxArtExposed) return;
     const hold = staticHolds.get(tool);
     if (hold && "after" in hold && tool.art === hold.art && !tool.tick) return hold;
   }
