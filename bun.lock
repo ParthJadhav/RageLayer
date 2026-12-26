@@ -14,7 +14,7 @@
         "@types/react": "^19.2.18",
         "@types/react-dom": "^19.2.5",
         "happy-dom": "^21.0.4",
-        "html-to-image": "^1.11.13",
+        "html-to-image": "1.11.13",
         "playwright-core": "^1.62.1",
         "publint": "^0.3.24",
         "react": "^19.2.8",
@@ -37,6 +37,9 @@
         "vue",
       ],
     },
+  },
+  "patchedDependencies": {
+    "html-to-image@1.11.13": "patches/html-to-image@1.11.13.patch",
   },
   "overrides": {
     "launch-editor": "^2.14.2",

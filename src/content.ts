@@ -23,7 +23,13 @@
  * layer behaves exactly as it did before the renderer existed.
  */
 
-import { type PageBackdrop, pickPixelRatio, pinFixedDescendants } from "./capture";
+import {
+  defaultCaptureFilter,
+  type PageBackdrop,
+  pickPixelRatio,
+  pinFixedDescendants,
+  RAGELAYER_IGNORE_ATTR,
+} from "./capture";
 import { teeContexts } from "./ctx-proxy";
 import { rand, TAU } from "./math";
 import { type OpacityBounds, OpacityMap } from "./opacity-map";
@@ -67,7 +73,74 @@ interface DecalOp {
   value: unknown;
 }
 
+const LOCAL_FRAGMENT = /^#[a-z_][\w-]*$/i;
+
+// Embedded CSS can observe the extra sibling (e.g. use:last-child). Frames,
+// flattened shadow trees and references outside the root can import more CSS.
+function canShareSymbols(root: HTMLElement) {
+  if (root.shadowRoot || root.querySelector("style, link, iframe")) return false;
+  for (const el of root.querySelectorAll("*")) {
+    if (el.shadowRoot) return false;
+    if (el.localName !== "use") continue;
+    const id = el.getAttribute("xlink:href");
+    if (id && (!LOCAL_FRAGMENT.test(id) || !root.contains(document.querySelector(id))))
+      return false;
+  }
+  return true;
+}
+
+// html-to-image appends a hidden definition to each icon. Local fragments in
+// the serialized document all resolve to the first one, even for wrapped icons.
+function snapshotCloneOptions(root: HTMLElement) {
+  const seen = new Set<Element>();
+  let plainTree: boolean | undefined;
+  return {
+    // Share 2M units across array slots, new strings and per-node metadata.
+    // Once exhausted, continue with explicit declarations.
+    vars: {
+      nodes: new Map<Element, string[]>(),
+      left: 2e6,
+    },
+    skipRepeatedSymbol(use: Element, symbol: Element, id: string) {
+      const icon = use.parentElement;
+      if (
+        !(use instanceof SVGUseElement) ||
+        use.ownerDocument !== symbol.ownerDocument ||
+        !(icon instanceof SVGSVGElement) ||
+        icon.ownerSVGElement ||
+        icon.childElementCount !== 1 ||
+        use.childElementCount ||
+        use.hasAttribute("href") ||
+        use.hasAttribute(RAGELAYER_IGNORE_ATTR) ||
+        !(symbol instanceof SVGSymbolElement) ||
+        !(symbol.parentElement instanceof SVGSVGElement) ||
+        symbol.parentElement.ownerSVGElement ||
+        !LOCAL_FRAGMENT.test(id) ||
+        id !== `#${symbol.id}` ||
+        !root.contains(symbol)
+      )
+        return false;
+      if (!seen.has(symbol)) {
+        seen.add(symbol);
+        return false;
+      }
+
+      // Scan the tree only on the first repeat.
+      plainTree ??= canShareSymbols(root);
+      if (!plainTree || document.querySelectorAll(id).length !== 1) return false;
+      for (let el: Element | null = symbol; el && el !== root; el = el.parentElement) {
+        if (!defaultCaptureFilter(el)) return false;
+      }
+      return !symbol.querySelector(
+        `[id], [${RAGELAYER_IGNORE_ATTR}], :not(g, path, rect, circle, ellipse, line, polyline, polygon)`,
+      );
+    },
+  };
+}
+
 export interface CaptureOptions {
+  /** @internal Original filter before the controller adds snapshot-only pruning. */
+  hostFilter?: (node: Node) => boolean;
   /**
    * Where the rasterized root's border box sits inside the layer, in CSS px.
    * Defaults to the whole layer. Supplying the root's real document offset is
@@ -160,6 +233,8 @@ export class ContentLayer {
   /** Damage accumulated since the mask cache last consumed it (device px). */
   private readonly maskDamage = { x0: 0, y0: 0, x1: 0, y1: 0 };
   private hasMaskDamage = false;
+  /** Each pending snapshot owns its image fetches, including CSS backgrounds. */
+  private readonly snapshots = new Set<AbortController>();
   /** Whether this layer keeps a refreshable base (see `wounds`). */
   live = false;
   dpr = 1;
@@ -408,6 +483,28 @@ export class ContentLayer {
     filter: (node: Node) => boolean,
     options: CaptureOptions = {},
   ) {
+    const images = new AbortController();
+    this.snapshots.add(images);
+    try {
+      await this.rasterize(root, width, height, filter, options, images.signal);
+    } catch (error) {
+      if (this.disposed) return;
+      // One failed image can reject the capture while siblings are still loading.
+      images.abort();
+      throw error;
+    } finally {
+      this.snapshots.delete(images);
+    }
+  }
+
+  private async rasterize(
+    root: HTMLElement,
+    width: number,
+    height: number,
+    filter: (node: Node) => boolean,
+    options: CaptureOptions,
+    signal: AbortSignal,
+  ) {
     if (this.disposed) return;
     const { toCanvas } = await import("html-to-image");
     if (this.disposed) return;
@@ -430,6 +527,9 @@ export class ContentLayer {
         height: source.height,
         pixelRatio: this.dpr,
         filter,
+        // The patched rasterizer strips this signal from shared font loads.
+        fetchRequestInit: { signal },
+        ...((options.hostFilter ?? filter) === defaultCaptureFilter && snapshotCloneOptions(root)),
         // Paints the page's real backdrop under the root, recovering a
         // background that CSS propagated to the viewport canvas (and which the
         // root therefore no longer paints inside its own box).
@@ -1327,6 +1427,7 @@ export class ContentLayer {
     this.disposed = true;
     this.releasePins();
     this.ready = false;
+    for (const images of this.snapshots) images.abort();
     this.releaseLayers();
     if (this.base) {
       this.base.width = 0;

@@ -40,10 +40,14 @@ function assert(condition, message) {
  * timeout rather than as a wrong value keeps a slow machine distinguishable
  * from a broken one.
  */
-async function until(run, expression, label, timeoutMs = 15_000) {
+function until(run, expression, label, timeoutMs) {
+  return waitUntil(() => run(expression), label, timeoutMs);
+}
+
+async function waitUntil(predicate, label, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await run(expression)) return;
+    if (await predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error(`timed out after ${timeoutMs}ms waiting for ${label}`);
@@ -121,11 +125,426 @@ window.__dd = {
 true;
 `;
 
+let avatarFetches = 0;
+let releaseImage;
+function sendImage(response, fill) {
+  response.writeHead(200, { "Content-Type": "image/svg+xml" });
+  response.end(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="${fill}"/></svg>`,
+  );
+}
+
+// Count the rasterizer's fetches separately from <img> loads by the page and its clone.
+const imageFetches = { red: 0, blue: 0, cyan: 0 };
+let heldImages = 0;
+let canceledImages = 0;
+let pendingFont;
+let pendingHost;
+let fontFetches = 0;
+function snapshotImage(request, response) {
+  const url = new URL(request.url, "http://localhost");
+  if (url.pathname === "/poster.svg") {
+    const color = request.headers["x-account"] === "lime" ? "lime" : "red";
+    const fill = url.searchParams.get("id") === "1" ? "blue" : color;
+    response.writeHead(200, { "Cache-Control": "no-store", "Content-Type": "image/svg+xml" });
+    response.end(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="${fill}"/></svg>`,
+    );
+    return true;
+  }
+  if (url.pathname === "/pending-host") {
+    pendingHost = response;
+    return true;
+  }
+  if (url.pathname === "/pending.woff2") {
+    response.writeHead(200, { "Cache-Control": "no-store", "Content-Type": "font/woff2" });
+    if (++fontFetches === 1) pendingFont = response;
+    else response.end("probe");
+    return true;
+  }
+  if (url.pathname === "/pending-image") {
+    // Hold only the first capture's requests. The page, clone and reopen load normally.
+    response.setHeader("Cache-Control", "no-store");
+    if (request.headers["sec-fetch-dest"] === "empty" && heldImages < 2) {
+      heldImages++;
+      response.once("close", () => {
+        if (!response.writableEnded) canceledImages++;
+      });
+      return true;
+    }
+    response.writeHead(200, { "Content-Type": "image/svg+xml" });
+    response.end('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>');
+    return true;
+  }
+  if (url.pathname !== "/snapshot-image") return false;
+  const color = url.searchParams.get("color");
+  if (color === "avatar" || color === "slow") {
+    const fetching = request.headers["sec-fetch-dest"] === "empty";
+    if (fetching && color === "avatar") avatarFetches++;
+    if (fetching && color === "slow") releaseImage = () => sendImage(response, "gray");
+    else sendImage(response, avatarFetches <= 1 ? "red" : "blue");
+    return true;
+  }
+  if (!Object.hasOwn(imageFetches, color)) return false;
+  if (request.headers["sec-fetch-dest"] === "empty") {
+    imageFetches[color]++;
+    if (color === "red" && imageFetches.red === 1) {
+      response.writeHead(404, { "Cache-Control": "no-store" });
+      response.end();
+      return true;
+    }
+  }
+  // Red changes on reopen, blue has no cache policy, cyan requires validation.
+  if (color === "red") response.setHeader("Cache-Control", "no-store");
+  if (color === "cyan") {
+    response.setHeader("Cache-Control", "max-age=0, must-revalidate");
+    response.setHeader("ETag", '"cyan"');
+    if (request.headers["if-none-match"] === '"cyan"') {
+      response.writeHead(304);
+      response.end();
+      return true;
+    }
+  }
+  let fill = color;
+  if (color === "red" && imageFetches.red >= 3) fill = "lime";
+  if (color === "blue" && imageFetches.blue >= 3) {
+    fill = imageFetches.blue === 3 ? "yellow" : "magenta";
+  }
+  sendImage(response, fill);
+  return true;
+}
+
 const checks = [
+  {
+    name: "disposing a snapshot cancels images and CSS but preserves font and host requests",
+    async run(run) {
+      try {
+        await run(`(async () => {
+          const frame = window.pendingFrame = document.createElement('iframe');
+          // No glyphs, so only the rasterizer downloads the font. Keep that capture
+          // separate so the first engine can reach image embedding at the same time.
+          frame.srcdoc = '<!doctype html><style>@font-face{font-family:Probe;src:url(/pending.woff2)}</style>' +
+            '<aside style="font-family:Probe"></aside><main><img src="/pending-image?img">' +
+            '<div style="background:url(/pending-image?css);height:20px"></div></main>' +
+            '<script type="module">import { ContentLayer, RageLayerEngine, defaultCaptureFilter } from "/dist/index.js";' +
+            'window.fontLayer = new ContentLayer();' +
+            'window.openLayer = contentRoot => new RageLayerEngine({ contentRoot, captureMode: "snapshot", surface: false,' +
+            'captureFilter: node => defaultCaptureFilter(node), onError: e => console.error(e.scope) });</script>';
+          const loaded = new Promise(resolve => frame.onload = resolve);
+          document.documentElement.append(frame);
+          await loaded;
+          const w = frame.contentWindow;
+          w.console.warn = message => console.error(message);
+          // Check the actual embedded bytes. A canceled font cached as an empty
+          // placeholder would also skip the second download.
+          const serialize = w.XMLSerializer.prototype.serializeToString;
+          w.embedded = false;
+          w.serialized = 0;
+          w.XMLSerializer.prototype.serializeToString = function(node) {
+            const xml = serialize.call(this, node);
+            w.serialized++;
+            w.embedded ||= xml.includes('base64,' + btoa('probe'));
+            return xml;
+          };
+          w.host = w.fetch('/pending-host').then(response => response.text());
+          w.fontReady = w.fontLayer.capture(w.document.querySelector('aside'), 20, 20, () => true);
+          w.layer = w.openLayer(w.document.querySelector('main'));
+          w.ready = w.layer.whenReady().catch(error => error.name);
+        })()`);
+        await waitUntil(
+          () => heldImages === 2 && pendingHost && pendingFont,
+          "concurrent image, CSS, font and host requests",
+        );
+        await run(
+          "pendingFrame.contentWindow.layer.dispose(); pendingFrame.contentWindow.fontLayer.dispose()",
+        );
+        await waitUntil(() => canceledImages === 2, "both image requests to disconnect");
+        assert(!pendingHost.destroyed && !pendingFont.destroyed, "unrelated request disconnected");
+        pendingHost.end("ok");
+        pendingFont.end("probe");
+        const status = await run(`(async () => {
+          const w = pendingFrame.contentWindow;
+          await w.fontReady;
+          const reopened = w.openLayer();
+          try {
+            const mode = await reopened.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS}));
+            return { first: await w.ready, mode, host: await w.host, embedded: w.embedded, serialized: w.serialized };
+          } finally {
+            reopened.dispose();
+          }
+        })()`);
+        assert(
+          status.first === "AbortError" && status.mode === "snapshot" && status.serialized === 1,
+          `only the reopened snapshot should serialize, got ${JSON.stringify(status)}`,
+        );
+        assert(status.host === "ok", "host fetch did not complete");
+        assert(
+          status.embedded && fontFetches === 1,
+          "reopen did not reuse the original font bytes",
+        );
+      } finally {
+        for (const response of [pendingHost, pendingFont]) {
+          if (response && !response.writableEnded) response.destroy();
+        }
+        await run("window.pendingFrame?.remove(); delete window.pendingFrame");
+      }
+    },
+  },
+  {
+    name: "snapshot images share a fetch per URL, retry failures and keep query variants distinct",
+    async run(run) {
+      const captures = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        // Keep the fixture out of the demo's flow so it cannot resize the page and trigger recapture.
+        frame.style.position = 'fixed';
+        frame.srcdoc = '<!doctype html><style>body{margin:0;display:flex}</style>' +
+          '<img src="/snapshot-image?color=red">'.repeat(2) +
+          '<img src="/snapshot-image?color=blue"><img src="/snapshot-image?color=cyan">' +
+          '<script type="module">import { RageLayerEngine } from "/dist/index.js";' +
+          'window.Engine = RageLayerEngine;</script>';
+        const loaded = new Promise(resolve => frame.onload = resolve);
+        document.documentElement.append(frame);
+        try {
+          await loaded;
+          const captures = [];
+          for (let i = 0; i < 5; i++) {
+            // A host can replace an avatar or reload the same element at the same URL.
+            if (i >= 3) {
+              const original = frame.contentDocument.images[2];
+              const image = i === 3 ? new frame.contentWindow.Image() : original;
+              if (image !== original) original.replaceWith(image);
+              // Host handlers can hide same-URL reloads from later load listeners.
+              const loaded = new Promise((resolve, reject) => {
+                image.onload = event => {
+                  event.stopImmediatePropagation();
+                  resolve();
+                };
+                image.onerror = reject;
+              });
+              image.src = original.src;
+              await loaded;
+            }
+            const engine = new frame.contentWindow.Engine({ captureMode: 'snapshot', surface: false });
+            try {
+              const status = await engine.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS}));
+              const layer = engine.content;
+              captures.push(layer ? [10, 30, 50, 70].map(x =>
+                [...layer.ctx.getImageData(x * layer.dpr, 10 * layer.dpr, 1, 1).data].join()
+              ) : status);
+            } finally {
+              engine.dispose();
+            }
+          }
+          return captures;
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      const pixels = (color, avatar) => [color, color, avatar, "0,255,255,255"];
+      const expected = [
+        "idle",
+        pixels("255,0,0,255", "0,0,255,255"),
+        pixels("0,255,0,255", "0,0,255,255"),
+        pixels("0,255,0,255", "255,255,0,255"),
+        pixels("0,255,0,255", "255,0,255,255"),
+      ];
+      assert(
+        JSON.stringify(captures) === JSON.stringify(expected),
+        `unexpected snapshot results ${JSON.stringify(captures)}`,
+      );
+      assert(
+        imageFetches.red === 5 && imageFetches.blue === 4 && imageFetches.cyan === 5,
+        `only the unchanged blue image should be reused, got ${JSON.stringify(imageFetches)}`,
+      );
+    },
+  },
+  {
+    name: "snapshot images from a late capture cannot overwrite a newer avatar",
+    async run(run) {
+      try {
+        await run(`(async () => {
+          const { ContentLayer } = await import('/dist/index.js');
+          const root = document.createElement('div');
+          root.style.cssText = 'width:40px;height:20px;display:flex;visibility:visible';
+          root.innerHTML = '<img src="/snapshot-image?color=avatar"><img src="/snapshot-image?color=slow">';
+          __dd.avatar = { root };
+          document.body.append(root);
+          await Promise.all([...root.children].map(img => img.decode()));
+          const capture = async () => {
+            const layer = new ContentLayer();
+            try {
+              await layer.capture(root, 40, 20, () => true);
+              return [...layer.ctx.getImageData(10 * layer.dpr, 10 * layer.dpr, 1, 1).data].join();
+            } finally {
+              layer.dispose();
+            }
+          };
+          __dd.avatar.capture = capture;
+          __dd.avatar.first = capture();
+        })()`);
+        // Hold the other image while the same avatar URL starts serving a new account.
+        await waitUntil(() => releaseImage && avatarFetches === 1, "the first image requests");
+        const newer = await run("__dd.avatar.root.lastChild.remove(); __dd.avatar.capture()");
+        releaseImage();
+        releaseImage = undefined;
+        const older = await run("__dd.avatar.first");
+        const reopened = await run("__dd.avatar.capture()");
+        assert(
+          older === "255,0,0,255" && newer === "0,0,255,255",
+          `unexpected avatars ${older}, ${newer}`,
+        );
+        assert(
+          reopened === newer && avatarFetches === 2,
+          `reopened ${reopened} after ${avatarFetches} fetches`,
+        );
+      } finally {
+        releaseImage?.();
+        await run("__dd.avatar?.root.remove(); delete __dd.avatar");
+      }
+    },
+  },
+  {
+    name: "snapshot video posters bound requests, abort siblings and refresh on reopen",
+    async run(run) {
+      const result = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.position = 'fixed';
+        frame.srcdoc = '<!doctype html><style>body{margin:0}main{display:flex}video{flex:none;width:8px;height:8px}</style>' +
+          '<main></main><script type="module">import * as api from "/dist/index.js";window.api=api;</script>';
+        const loaded = new Promise(resolve => frame.onload = resolve);
+        document.documentElement.append(frame);
+        try {
+          await loaded;
+          const w = frame.contentWindow;
+          const root = w.document.querySelector('main');
+          for (let i = 0; i < 34; i++) {
+            const video = w.document.createElement('video');
+            video.preload = 'none';
+            video.poster = '/poster.svg?id=' + (i % 32);
+            root.append(video);
+          }
+          const skipped = root.firstChild.cloneNode();
+          skipped.poster = '/poster.svg?id=ignored';
+          skipped.setAttribute('data-ragelayer-ignore', '');
+          root.prepend(skipped);
+          const unhandled = [];
+          w.onunhandledrejection = e => unhandled.push(String(e.reason));
+          const decode = w.HTMLImageElement.prototype.decode;
+          const src = Object.getOwnPropertyDescriptor(w.HTMLImageElement.prototype, 'src');
+          const read = w.FileReader.prototype.readAsDataURL;
+          async function capture(mode, stopAt) {
+            let requests = 0, canceled = 0;
+            let pendingRead;
+            const errors = [];
+            if (mode === 'late') {
+              // A body already handed to FileReader can finish after fetch was aborted.
+              let reads = 0, disposed = false;
+              w.FileReader.prototype.readAsDataURL = function(blob) {
+                if (++reads === stopAt) {
+                  pendingRead = new Promise(resolve => this.addEventListener('loadend', resolve, { once: true }));
+                  disposed = true;
+                  engine.dispose();
+                }
+                return read.call(this, blob);
+              };
+              Object.defineProperty(w.HTMLImageElement.prototype, 'src', {
+                ...src, set(value) {
+                  if (disposed) errors.push('poster assigned after disposal');
+                  src.set.call(this, value);
+                },
+              });
+            }
+            w.HTMLImageElement.prototype.decode = mode === 'decode'
+              ? () => Promise.reject(new Error('poster decode failed')) : decode;
+            // Count starts before HTTP connection limits. After one success, hold
+            // the whole batch except the failure, including earlier siblings.
+            w.fetch = (url, { signal }) => {
+              requests++;
+              if (mode === 'empty') {
+                if (url !== root.children[2].poster) errors.push('unexpected poster');
+                return Promise.reject(new Error('empty poster'));
+              }
+              if (mode === 'fail' && requests === stopAt) return Promise.reject(new Error('offline'));
+              if (mode === 'sync' && requests === stopAt) engine.dispose();
+              if (mode === 'dispose' && requests === stopAt) setTimeout(() => engine.dispose());
+              if ((mode === 'dispose' && requests >= stopAt) || (mode === 'fail' && requests > 1)) {
+                return new Promise((_, reject) => signal.addEventListener('abort', () => {
+                  canceled++;
+                  reject(signal.reason);
+                }, {once:true}));
+              }
+              return fetch(url, { signal, headers: { 'X-Account': mode } });
+            };
+            const engine = new w.api.RageLayerEngine({
+              contentRoot: root, captureMode: 'snapshot', surface: false, onError: e => errors.push(e.scope),
+            });
+            try {
+              const status = await engine.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS})).catch(e => e.name);
+              await pendingRead;
+              await new Promise(resolve => setTimeout(resolve));
+              const layer = engine.content;
+              const pixels = layer && [0, 1, 32, 33].map(i =>
+                [...layer.ctx.getImageData((8*i+4)*layer.dpr, 4*layer.dpr, 1, 1).data].join()
+              );
+              return [status, requests, canceled, errors, pixels];
+            } finally {
+              w.FileReader.prototype.readAsDataURL = read;
+              Object.defineProperty(w.HTMLImageElement.prototype, 'src', src);
+              engine.dispose();
+            }
+          }
+          const results = [
+            await capture('dispose', 1), await capture('dispose', 2),
+            await capture('sync', 2), await capture('late', 2),
+            await capture('fail', 1), await capture('fail', 2), await capture('fail', 9),
+            await capture('decode'), await capture('red'), await capture('lime'),
+          ];
+          // Simulate a second poster origin without making native video requests to it.
+          // A batch must stop before the new origin, which must then succeed alone.
+          for (const index of [6, 2]) {
+            const video = root.children[index];
+            Object.defineProperty(video, 'poster', { configurable: true, value: 'https://cdn.invalid/poster.svg' });
+            results.push(await capture('fail', 2));
+            delete video.poster;
+          }
+          // Selected media goes through drawImage. An empty poster still takes
+          // the serial path and stops cloning before the following gallery.
+          root.children[1].src = '/clip.mp4';
+          root.children[2].poster = '';
+          await new Promise(resolve => setTimeout(resolve));
+          if (!root.children[1].currentSrc) throw new Error('media source was not selected');
+          return [...results, await capture('empty'), unhandled];
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      const pixels = (color) => [color, "0,0,255,255", color, "0,0,255,255"];
+      const expected = [
+        ["AbortError", 1, 1, [], null],
+        ["AbortError", 9, 8, [], null],
+        ["AbortError", 2, 0, [], null],
+        ["AbortError", 9, 0, [], null],
+        ["idle", 1, 0, ["capture"], null],
+        ["idle", 9, 7, ["capture"], null],
+        ["idle", 9, 7, ["capture"], null],
+        ["idle", 1, 0, ["capture"], null],
+        ["snapshot", 32, 0, [], pixels("255,0,0,255")],
+        ["snapshot", 32, 0, [], pixels("0,255,0,255")],
+        ["idle", 5, 3, ["capture"], null],
+        ["idle", 2, 0, ["capture"], null],
+        ["idle", 1, 0, ["capture"], null],
+        [],
+      ];
+      assert(
+        JSON.stringify(result) === JSON.stringify(expected),
+        `poster results ${JSON.stringify(result)}`,
+      );
+    },
+  },
   {
     name: "the live DOM is captured into a destructible surface",
     async run(run) {
-      const status = await run("__dd.engine.captureStatus");
+      const status = await run(`__dd.engine.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS}))`);
       console.log(`       capture mode: ${status}`);
       if (await run("typeof CanvasRenderingContext2D.prototype.drawElementImage === 'function'")) {
         assert(status === "live", `live capture fell back to ${status}`);
@@ -799,6 +1218,350 @@ const checks = [
     },
   },
   {
+    name: "engine snapshot keeps inherited variables through an internal filter wrapper",
+    async run(run) {
+      const results = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.position = 'fixed';
+        frame.srcdoc = '<!doctype html><style>:root{--ink:red}span{display:block;width:20px;height:20px;background:var(--ink)}</style>' +
+          '<main><span></span><b>Omit</b></main>' +
+          '<script type="module">import * as api from "/dist/index.js";window.api=api;</script>';
+        const loaded = new Promise(resolve => frame.onload = resolve);
+        document.documentElement.append(frame);
+        try {
+          await loaded;
+          const { api, document: doc, XMLSerializer } = frame.contentWindow;
+          const root = doc.querySelector('main');
+          // Simulate the controller pruning nodes around the host's filter.
+          // The wrapper must still run, even when the original filter is built in.
+          const capture = api.ContentLayer.prototype.capture;
+          api.ContentLayer.prototype.capture = function(el, w, h, filter, options) {
+            return capture.call(this, el, w, h, node => node !== root.lastChild && filter(node), options);
+          };
+          const serialize = XMLSerializer.prototype.serializeToString;
+          let declarations;
+          XMLSerializer.prototype.serializeToString = function(svg) {
+            declarations = ['main', 'main span', 'main b'].map(selector =>
+              svg.querySelector(selector)?.style.getPropertyValue('--ink') ?? null
+            );
+            return serialize.call(this, svg);
+          };
+          async function open(captureFilter) {
+            const engine = new api.RageLayerEngine({
+              contentRoot: root, captureMode: 'snapshot', captureFilter, surface: false,
+            });
+            try {
+              declarations = null;
+              return [await engine.whenReady(), declarations];
+            } finally {
+              engine.dispose();
+            }
+          }
+          return [await open(), await open(node => api.defaultCaptureFilter(node))];
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      const expected = [
+        ["snapshot", ["red", "", null]],
+        ["snapshot", ["red", "red", null]],
+      ];
+      assert(
+        JSON.stringify(results) === JSON.stringify(expected),
+        `unexpected wrapped filter declarations ${JSON.stringify(results)}`,
+      );
+    },
+  },
+  {
+    name: "snapshot inherits matching custom properties only from the captured parent",
+    async run(run) {
+      const results = await run(`(async () => {
+        // Use a fresh module because html-to-image enumerates :root's properties once.
+        const frame = document.createElement('iframe');
+        frame.srcdoc = '<!doctype html><style>:root{--a:0;--b:0;--c:0;--d:0}main{display:flex}.local{--ink:blue!important}' +
+          ':root:not(.changed){--ink:red}.changed{--other:lime}.changed main{--ink:lime}</style>' +
+          '<main style="position:relative"><div style="color:var(--ink)!important"></div>' +
+          '<div class="local"></div><div style="--ink:var(--absent,red)!important"></div></main>' +
+          '<script type="module">import * as api from "/dist/index.js";window.api=api;</script>';
+        const loaded = new Promise(resolve => frame.onload = resolve);
+        document.documentElement.append(frame);
+        try {
+          await loaded;
+          const { api, document: doc, XMLSerializer } = frame.contentWindow;
+          const root = doc.querySelector('main');
+          for (const box of root.children) {
+            box.innerHTML = '<svg width="20" height="20"><rect width="20" height="20" fill="var(--ink,magenta)"/></svg>';
+          }
+          const layer = new api.ContentLayer();
+          const serialize = XMLSerializer.prototype.serializeToString;
+          let copied, lengths, priority;
+          const names = ['--a', '--b', '--c', '--d'];
+          XMLSerializer.prototype.serializeToString = function(svg) {
+            const nodes = [...svg.querySelectorAll('main,main>div')];
+            copied = nodes.map(n => n.style.getPropertyValue('--ink'));
+            priority = nodes.at(-1).style.getPropertyPriority('--extra');
+            lengths = nodes.flatMap(n => names.map(name => n.style.getPropertyValue(name).length));
+            return serialize.call(this, svg);
+          };
+          async function capture(filter = api.defaultCaptureFilter) {
+            await layer.capture(root, 60, 20, filter);
+            return [copied, ...[10, 30, 50].map(x =>
+              layer.ctx.getImageData(x * layer.dpr, 10 * layer.dpr, 1, 1).data.join()
+            )];
+          }
+          try {
+            const first = await capture();
+            const custom = await capture(node => api.defaultCaptureFilter(node));
+            // Even an empty inline variable outside the enumerated root set
+            // keeps explicit values. The raw attribute contains no literal "--".
+            const last = root.lastElementChild;
+            const original = last.getAttribute('style');
+            last.setAttribute('style', 'position:relative;\\\\-\\\\-extra:!important');
+            const escaped = [await capture(), priority];
+            last.setAttribute('style', 'position:relative;--:blue');
+            // Some browsers discard the reserved name "--" at parse time.
+            const bareDeclared = [...last.style].includes('--');
+            const bare = !!(await capture())[0][3] === bareDeclared;
+            last.setAttribute('style', original);
+            // The cloner indexes values by html-to-image's property list. Swap a
+            // name on :root after reading the first child but before its parent.
+            // Re-enumerating at this point would write red to the wrong property.
+            const sibling = root.children[1];
+            sibling.cloneNode = function(deep) {
+              doc.documentElement.classList.add('changed');
+              return Node.prototype.cloneNode.call(this, deep);
+            };
+            const changed = await capture();
+            doc.documentElement.classList.remove('changed');
+            // This stylesheet only appears after the initial scan. The copied
+            // selector should still see the first child's explicit declaration.
+            root.insertAdjacentHTML('beforeend', '<form hidden><input name="localName"><input name="parentElement"></form>');
+            sibling.cloneNode = function(deep) {
+              root.lastElementChild.insertAdjacentHTML('beforeend', '<style>div[style*="--ink"] rect{fill:blue!important}</style>');
+              return Node.prototype.cloneNode.call(this, deep);
+            };
+            const inserted = await capture();
+            delete sibling.cloneNode;
+            const styled = await capture();
+            // Two siblings share their values. Clearing a property on the
+            // third must leave both earlier siblings and the fallback intact.
+            root.lastElementChild.remove();
+            doc.head.querySelector('style').textContent += '.reset{--ink:initial}.small{--a:1;--b:1;--c:1;--d:1}';
+            root.className = 'reset';
+            root.firstElementChild.className = 'local';
+            root.lastElementChild.removeAttribute('style');
+            const reset = await capture();
+            // Exceed the limit partway through replacing the previous sibling's
+            // values. Only the prefix read so far belongs to the large node.
+            root.innerHTML = '<div class="small"></div><div>Large values</div>';
+            for (const name of names) doc.documentElement.style.setProperty(name, 'x'.repeat(510000));
+            await capture();
+            return [first, custom, escaped, bare, changed, inserted, styled, reset, lengths];
+          } finally {
+            layer.dispose();
+          }
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      const red = "255,0,0,255";
+      const blue = "0,0,255,255";
+      const all = ["red", "red", "blue", "red"];
+      const inherited = [["red", "", "blue", "red"], red, blue, red];
+      const expected = [
+        inherited,
+        [all, red, blue, red],
+        [inherited, "important"],
+        true,
+        [["lime", "red", "blue", "red"], red, blue, red],
+        [all, blue, blue, blue],
+        [all, blue, blue, blue],
+        [["", "blue", "blue", ""], blue, blue, "255,0,255,255"],
+        [...Array(4).fill(510000), 1, 1, 1, 1, ...Array(4).fill(510000)],
+      ];
+      assert(
+        JSON.stringify(results) === JSON.stringify(expected),
+        `unexpected custom properties or colors ${JSON.stringify(results)}`,
+      );
+    },
+  },
+  {
+    name: "snapshot shares a simple SVG symbol only within one default-filter capture",
+    async run(run) {
+      const results = await run(`(async () => {
+        const { ContentLayer, defaultCaptureFilter } = await import('/dist/index.js');
+        const root = document.createElement('div');
+        root.style.cssText = 'position:absolute;left:0;top:0;width:60px;height:20px;display:flex';
+        const icons = '<span><svg width="20" height="20"><use xlink:href="#rl-icon"/></svg></span>'.repeat(3);
+        const sprite = '<svg width="0" height="0"><symbol id="rl-icon">' +
+          '<rect width="20" height="20" fill="red"/></symbol></svg>';
+        root.innerHTML = icons + sprite;
+        document.documentElement.append(root);
+        const layer = new ContentLayer();
+        const clone = SVGSymbolElement.prototype.cloneNode;
+        let copies = 0;
+        root.querySelector('symbol').cloneNode = function(deep) {
+          copies++;
+          return clone.call(this, deep);
+        };
+        async function capture(filter = defaultCaptureFilter) {
+          copies = 0;
+          await layer.capture(root, 60, 20, filter);
+          return [copies, ...[10, 30, 50].map(x =>
+            layer.ctx.getImageData(x * layer.dpr, 10 * layer.dpr, 1, 1).data.join()
+          )];
+        }
+        try {
+          const first = await capture();
+          root.querySelector('rect').setAttribute('fill', 'blue');
+          const reopened = await capture();
+          const custom = await capture(node => defaultCaptureFilter(node));
+          root.insertAdjacentHTML('beforeend', '<style>use:last-child{display:none}</style>');
+          const styled = await capture();
+          const outside = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          outside.innerHTML = '<symbol id="rl-external"><style>use:last-child{display:none}</style></symbol>';
+          root.lastElementChild.remove();
+          root.insertAdjacentHTML('beforeend', '<svg width="0"><use xlink:href="#rl-external"/></svg>');
+          root.after(outside);
+          const external = await capture().finally(() => outside.remove());
+          root.lastElementChild.remove();
+          root.insertAdjacentHTML('beforeend', sprite);
+          const conflict = await capture();
+          return [first, reopened, custom, styled, external, conflict];
+        } finally {
+          layer.dispose();
+          root.remove();
+        }
+      })()`);
+      const red = Array(3).fill("255,0,0,255");
+      const blue = Array(3).fill("0,0,255,255");
+      const expected = [
+        [1, ...red],
+        [1, ...blue],
+        [3, ...blue],
+        [3, ...blue],
+        [3, ...blue],
+        [3, ...blue],
+      ];
+      assert(
+        JSON.stringify(results) === JSON.stringify(expected),
+        `unexpected SVG copies or pixels ${JSON.stringify(results)}`,
+      );
+    },
+  },
+  {
+    name: "snapshot canvas clones decode in order and only the video and final SVG wait for frames",
+    async run(run) {
+      const result = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.position = 'fixed';
+        frame.srcdoc = '<!doctype html><style>body{margin:0;display:flex}body>*{width:20px;height:20px}</style>' +
+          '<canvas width="20" height="20"></canvas><img><canvas width="0" style="background:yellow"></canvas>' +
+          '<video></video><canvas width="20" height="20"></canvas>' +
+          '<script type="module">import { ContentLayer } from "/dist/index.js";window.layer=new ContentLayer()</script>';
+        const loaded = new Promise(resolve => frame.onload = resolve);
+        document.documentElement.append(frame);
+        try {
+          await loaded;
+          const win = frame.contentWindow;
+          const { layer, document: doc } = win;
+          const [left, , right] = doc.querySelectorAll('canvas');
+          function fill(canvas, color) {
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = color;
+            ctx.fillRect(0, 0, 20, 20);
+          }
+          fill(left, 'lime');
+          doc.querySelector('video').poster = left.toDataURL();
+          fill(left, 'red');
+          fill(right, 'blue');
+          doc.images[0].src = right.toDataURL();
+          await doc.images[0].decode();
+          const events = [];
+          const decode = win.HTMLImageElement.prototype.decode;
+          win.HTMLImageElement.prototype.decode = async function() {
+            await decode.call(this);
+            events.push(this.src.startsWith('data:image/svg') ? 'svg' : 'png');
+          };
+          // Count actual waits, independent of refresh rate and test machine load.
+          const raf = win.requestAnimationFrame.bind(win);
+          win.requestAnimationFrame = callback => raf(time => {
+            events.push('frame');
+            callback(time);
+          });
+          const capture = () => layer.capture(doc.body, 100, 20, () => true);
+          await capture();
+          const pixels = layer.ctx.getImageData(0, 0, layer.surface.width, layer.surface.height);
+          const expected = doc.createElement('canvas');
+          expected.width = pixels.width;
+          expected.height = pixels.height;
+          const ctx = expected.getContext('2d');
+          ['red', 'blue', 'yellow', 'lime', 'blue'].forEach((color, index) => {
+            ctx.fillStyle = color;
+            ctx.fillRect(index * 20 * layer.dpr, 0, 20 * layer.dpr, pixels.height);
+          });
+          const reference = ctx.getImageData(0, 0, pixels.width, pixels.height);
+          const same = pixels.data.every((byte, i) => byte === reference.data[i]);
+          // A tainted canvas must still fail capture before any image is created.
+          const taint = new DOMException('tainted', 'SecurityError');
+          left.toDataURL = () => { throw taint };
+          const rejected = await capture().then(() => false, error => error === taint);
+          left.toDataURL = () => 'data:image/png;base64,AAAA';
+          const broken = await capture().then(() => false, error => error.type === 'error');
+          return { same, events, rejected, broken };
+        } finally {
+          frame.contentWindow.layer?.dispose();
+          frame.remove();
+        }
+      })()`);
+      assert(result.same, "mixed canvas, image, empty canvas and video pixels changed");
+      assert(result.rejected && result.broken, "canvas export or image load errors were swallowed");
+      assert(
+        result.events.join() === "png,png,frame,png,svg,frame",
+        `unexpected decode and frame order: ${result.events}`,
+      );
+    },
+  },
+  {
+    name: "snapshot capture keeps inline frame sizes with bounded iframe checks",
+    async run(run) {
+      const result = await run(`(async () => {
+        const layer = new window.engine.contentLayer.constructor();
+        const root = document.createElement('div');
+        root.style.cssText = 'position:absolute;left:0;top:0;width:120px;height:80px;background:white';
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'display:inline;width:80px;height:40px;border:none;background:red';
+        frame.srcdoc = '<!doctype html><body style="margin:0">';
+        const loaded = new Promise((resolve) => (frame.onload = resolve));
+        const span = document.createElement('span');
+        span.textContent = 'A';
+        root.append(frame, span);
+        document.documentElement.append(root);
+        let checks = 0;
+        try {
+          await loaded;
+          Object.defineProperty(HTMLIFrameElement, Symbol.hasInstance, {
+            configurable: true,
+            value(node) {
+              if (node === span) checks++;
+              return Function.prototype[Symbol.hasInstance].call(this, node);
+            },
+          });
+          await layer.capture(root, 120, 80, () => true);
+          const pixel = layer.ctx.getImageData(40 * layer.dpr, 20 * layer.dpr, 1, 1);
+          return { checks, color: pixel.data.join() };
+        } finally {
+          delete HTMLIFrameElement[Symbol.hasInstance];
+          root.remove();
+          layer.dispose();
+        }
+      })()`);
+      // An inline iframe becomes a body in the copy. It needs display:block to keep its size.
+      assert(result.color === "255,0,0,255", `inline frame pixel was rgba(${result.color})`);
+      assert(result.checks < 10, `checked one span for iframe identity ${result.checks} times`);
+    },
+  },
+  {
     name: "opening does not move a page whose first margin collapses through the body",
     async run(run) {
       const top = await run(`(async () => {
@@ -1234,7 +1997,7 @@ const customElementChecks = [
 
 const selected = (list) => list.filter((check) => !filter || check.name.includes(filter));
 
-const server = await startStaticServer("/demo/index.html");
+const server = await startStaticServer("/demo/index.html", { onRequest: snapshotImage });
 const browser = await launchChrome({
   url: `${server.origin}/demo/index.html`,
   // Software GL: CI runners have no GPU, and the surface shader must still
