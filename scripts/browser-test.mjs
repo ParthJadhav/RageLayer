@@ -273,6 +273,8 @@ const checks = [
     async run(run) {
       const captures = await run(`(async () => {
         const frame = document.createElement('iframe');
+        // Keep the fixture out of the demo's flow so it cannot resize the page and trigger recapture.
+        frame.style.position = 'fixed';
         frame.srcdoc = '<!doctype html><style>body{margin:0;display:flex}</style>' +
           '<img src="/snapshot-image?color=red">'.repeat(2) +
           '<img src="/snapshot-image?color=blue"><img src="/snapshot-image?color=cyan">' +
@@ -333,7 +335,7 @@ const checks = [
   {
     name: "the live DOM is captured into a destructible surface",
     async run(run) {
-      const status = await run("__dd.engine.captureStatus");
+      const status = await run(`__dd.engine.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS}))`);
       console.log(`       capture mode: ${status}`);
       if (await run("typeof CanvasRenderingContext2D.prototype.drawElementImage === 'function'")) {
         assert(status === "live", `live capture fell back to ${status}`);
