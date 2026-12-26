@@ -398,6 +398,7 @@ export class ContentLayer {
     if (this.disposed) return;
     const source = options.source ?? { x: 0, y: 0, width, height };
     const backdrop = options.backdrop ?? {};
+    filter = filterSnapshotJson(root, filter, options.hostFilter);
     // Tall documents get a lower pixel ratio to bound canvas memory. Must
     // match the overlay's own ratio so the layers stay pixel-aligned.
     this.dpr = pickPixelRatio(width, height);
@@ -412,7 +413,7 @@ export class ContentLayer {
         width: source.width,
         height: source.height,
         pixelRatio: this.dpr,
-        filter: filterSnapshotJson(root, filter, options.hostFilter),
+        filter,
         // Paints the page's real backdrop under the root, recovering a
         // background that CSS propagated to the viewport canvas (and which the
         // root therefore no longer paints inside its own box).

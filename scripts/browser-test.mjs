@@ -755,6 +755,61 @@ const checks = [
     },
   },
   {
+    name: "snapshot skips hidden JSON text only with the default filter",
+    async run(run) {
+      const result = await run(`(async () => {
+        const { RageLayerEngine, defaultCaptureFilter } = await import('/dist/index.js');
+        const root = document.createElement('div');
+        root.style.cssText = 'position:absolute;inset:0 auto auto 0;width:400px;background:white';
+        root.id = 'json-fixture';
+        root.textContent = 'Customer report';
+        const script = document.createElement('script');
+        script.type = 'application/json';
+        const payload = JSON.stringify({ customers: '<東京> & ✈'.repeat(5000) });
+        script.textContent = payload;
+        const text = script.firstChild;
+        let clones = 0, scripts = 0;
+        text.cloneNode = () => { clones++; return Node.prototype.cloneNode.call(text); };
+        script.cloneNode = () => { scripts++; return Node.prototype.cloneNode.call(script); };
+        root.append(script);
+        const style = document.createElement('style');
+        document.documentElement.append(root);
+        async function capture(captureFilter) {
+          const engine = new RageLayerEngine({
+            contentRoot: root, captureMode: 'snapshot', captureFilter, surface: false
+          });
+          try {
+            if (await engine.whenReady() !== 'snapshot') throw Error('capture failed');
+            return engine.content.ctx.canvas.toDataURL();
+          } finally {
+            engine.dispose();
+          }
+        }
+        try {
+          const image = await capture();
+          const hidden = clones;
+          const full = await capture(node => defaultCaptureFilter(node));
+          const custom = clones - hidden;
+          style.textContent = '#json-fixture script {display:block!important;height:40px;overflow:hidden}';
+          document.head.append(style);
+          await capture();
+          return {
+            hidden, custom, shown: clones - hidden - custom, scripts, equal: image === full,
+            intact: script.firstChild === text && text.data === payload
+          };
+        } finally {
+          style.remove();
+          root.remove();
+        }
+      })()`);
+      assert(result.intact && result.equal, `JSON snapshot changed: ${JSON.stringify(result)}`);
+      assert(
+        result.hidden === 0 && result.custom === 1 && result.shown === 1 && result.scripts === 3,
+        `unexpected JSON clones: ${JSON.stringify(result)}`,
+      );
+    },
+  },
+  {
     name: "a snapshot of the wreckage can be exported",
     async run(run) {
       const size = await run("__dd.engine.snapshot().then((blob) => (blob ? blob.size : 0))");
@@ -938,61 +993,6 @@ const checks = [
       assert(
         header.aside === 30,
         `the box is stuck at ${header.aside}px, not at the 30px its variable changed to`,
-      );
-    },
-  },
-  {
-    name: "snapshot skips hidden JSON text only with the default filter",
-    async run(run) {
-      const result = await run(`(async () => {
-        const { RageLayerEngine, defaultCaptureFilter } = await import('/dist/index.js');
-        const root = document.createElement('div');
-        root.style.cssText = 'position:absolute;inset:0 auto auto 0;width:400px;background:white';
-        root.id = 'json-fixture';
-        root.textContent = 'Customer report';
-        const script = document.createElement('script');
-        script.type = 'application/json';
-        const payload = JSON.stringify({ customers: '<東京> & ✈'.repeat(5000) });
-        script.textContent = payload;
-        const text = script.firstChild;
-        let clones = 0, scripts = 0;
-        text.cloneNode = () => { clones++; return Node.prototype.cloneNode.call(text); };
-        script.cloneNode = () => { scripts++; return Node.prototype.cloneNode.call(script); };
-        root.append(script);
-        const style = document.createElement('style');
-        document.documentElement.append(root);
-        async function capture(captureFilter) {
-          const engine = new RageLayerEngine({
-            contentRoot: root, captureMode: 'snapshot', captureFilter, surface: false
-          });
-          try {
-            if (await engine.whenReady() !== 'snapshot') throw Error('capture failed');
-            return engine.content.ctx.canvas.toDataURL();
-          } finally {
-            engine.dispose();
-          }
-        }
-        try {
-          const image = await capture();
-          const hidden = clones;
-          const full = await capture(node => defaultCaptureFilter(node));
-          const custom = clones - hidden;
-          style.textContent = '#json-fixture script {display:block!important;height:40px;overflow:hidden}';
-          document.head.append(style);
-          await capture();
-          return {
-            hidden, custom, shown: clones - hidden - custom, scripts, equal: image === full,
-            intact: script.firstChild === text && text.data === payload
-          };
-        } finally {
-          style.remove();
-          root.remove();
-        }
-      })()`);
-      assert(result.intact && result.equal, `JSON snapshot changed: ${JSON.stringify(result)}`);
-      assert(
-        result.hidden === 0 && result.custom === 1 && result.shown === 1 && result.scripts === 3,
-        `unexpected JSON clones: ${JSON.stringify(result)}`,
       );
     },
   },
