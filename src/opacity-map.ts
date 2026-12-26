@@ -344,6 +344,17 @@ export class OpacityMap {
     }
   }
 
+  /** Borrow the current grid for a synchronous connectivity scan. */
+  topologyGrid() {
+    return {
+      width: this.width,
+      height: this.height,
+      states: this.topology,
+      stride: this.topologyCols,
+      step: TOPOLOGY_CELL,
+    };
+  }
+
   /** 0 = pristine void, 1 = surviving material, 2 = structurally removed. */
   stateAt(x: number, y: number): 0 | 1 | 2 {
     if (x < 0 || y < 0 || x >= this.width || y >= this.height || this.topology.length === 0)
