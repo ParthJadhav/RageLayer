@@ -29,7 +29,7 @@ import {
 import { uploadsProbedFast } from "./gl";
 import { DestructionHistory, type DestructionHistoryEntry, type HistoryState } from "./history";
 import { isParked, PARKED_POINTER, REST_AIM_X, REST_AIM_Y, TAU } from "./math";
-import { Overlay, paintVoid } from "./overlay";
+import { type FxView, Overlay, paintVoid } from "./overlay";
 import { ParticleSystem, type ParticleWorld, scratchParticle } from "./particles";
 import {
   detectInitialQuality,
@@ -87,6 +87,15 @@ interface EngineHistoryEntry extends DestructionHistoryEntry {
   fuel: FieldSnapshot | null;
   destruction: number;
   takenElements: boolean[];
+}
+
+function flameInView(f: Flame, view: FxView) {
+  return (
+    f.y >= view.top - 300 &&
+    f.y <= view.bottom + 300 &&
+    f.x >= view.left - 300 &&
+    f.x <= view.right + 300
+  );
 }
 
 /**
@@ -208,6 +217,8 @@ export class RageLayerEngine implements RageLayerEngineApi {
   private nextImpactDust = 0;
   /** Whether the last frame put anything on the fx canvas (drives clear skips). */
   private fxPainted = false;
+  /** A tool can retain the public context and paint between any two frames. */
+  private fxContextExposed = false;
   /**
    * Cached scroll offset. Reading `window.scrollY` inside the render loop
    * forces a style/layout flush, because the previous frame's shake transform
@@ -400,6 +411,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
     return (this._damageToolCtx ??= atopAsOver(this.overlay.damageCtx));
   }
   get fxCtx() {
+    this.fxContextExposed = true;
     return this.overlay.fxCtx;
   }
   get flames(): Flame[] {
@@ -2181,6 +2193,13 @@ export class RageLayerEngine implements RageLayerEngineApi {
     return this.bugs.flush(this, x, y, radius);
   }
 
+  private hasVisibleFlame(view: FxView) {
+    for (const f of this.fire.list) {
+      if (flameInView(f, view)) return true;
+    }
+    return false;
+  }
+
   private render() {
     this.postFXFrameMs = 0;
     const time = this.lastTime / 1000;
@@ -2193,23 +2212,30 @@ export class RageLayerEngine implements RageLayerEngineApi {
     // Held gestures and live effects still animate through `hasActiveWork`.
     const artVisible =
       this.opts.toolStyle === "3d" && !!this.activeTool?.art && !isParked(this.pointer);
-    const idle =
-      this.particles.count === 0 &&
-      this.fire.count === 0 &&
-      this.physics.count === 0 &&
-      this.bugs.count === 0 &&
-      !this._singularity &&
-      !artVisible;
+    // Classify once. Only look for a flame or bug if nothing else needs the
+    // canvas. Offscreen effects still simulate and affect bloom on drawn frames.
+    this.fx.classify(this.particles.particles, view);
     const drew = this.frameRender;
-    if (idle) {
-      drew.wet = drew.puffs = drew.solids = drew.hot = drew.flames = drew.bodies = 0;
-      // Nothing to draw: clear once after the last active frame, then leave the
-      // canvas (and the compositor) completely alone while idle.
-      if (this.fxPainted) {
-        this.overlay.clearFx();
-        if (this.postfxActive) this.postfx?.clear();
-        this.fxPainted = false;
-      }
+    drew.wet = this.fx.wetCount;
+    drew.puffs = this.fx.puffCount;
+    drew.solids = this.fx.solidCount;
+    drew.hot = this.fx.hotCount;
+    // Submitted bodies; the debris renderer culls to the view internally.
+    drew.bodies = this.physics.count;
+    if (
+      !artVisible &&
+      !this._singularity &&
+      drew.bodies === 0 &&
+      drew.wet + drew.puffs + drew.solids + drew.hot === 0 &&
+      !this.hasVisibleFlame(view) &&
+      !this.bugs.hasVisible(view.top, view.bottom)
+    ) {
+      drew.flames = 0;
+      // Clear the last frame once. Only a retained context can dirty the
+      // source again without the engine drawing anything.
+      if (this.fxPainted || this.fxContextExposed) this.overlay.clearFx();
+      if (this.fxPainted && this.postfxActive) this.postfx?.clear();
+      this.fxPainted = false;
       return;
     }
     this.overlay.clearFx();
@@ -2218,12 +2244,6 @@ export class RageLayerEngine implements RageLayerEngineApi {
     // Bugs crawl *on* the page, under every particle and piece of debris.
     if (this.bugs.count > 0) this.bugs.render(ctx, view.top, view.bottom, time);
 
-    // One classification pass up front; the four passes below draw from it.
-    this.fx.classify(this.particles.particles, view);
-    drew.wet = this.fx.wetCount;
-    drew.puffs = this.fx.puffCount;
-    drew.solids = this.fx.solidCount;
-    drew.hot = this.fx.hotCount;
     this.fx.drawWet(ctx);
 
     // Flames render here — with the other *surface-bound* effects, before the
@@ -2231,8 +2251,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
     let flamesDrawn = 0;
     ctx.globalCompositeOperation = "lighter";
     for (const f of this.fire.list) {
-      if (f.y < view.top - 300 || f.y > view.bottom + 300) continue;
-      if (f.x < view.left - 300 || f.x > view.right + 300) continue;
+      if (!flameInView(f, view)) continue;
       flamesDrawn++;
       drawFlame(ctx, f, time, this.qualityProfile.flameLayers);
       // Air above a fire is what the shimmer shader distorts.
@@ -2240,8 +2259,6 @@ export class RageLayerEngine implements RageLayerEngineApi {
     }
     ctx.globalCompositeOperation = "source-over";
     drew.flames = flamesDrawn;
-    // Submitted bodies; the debris renderer culls to the view internally.
-    drew.bodies = this.physics.count;
 
     // ── The void line ──────────────────────────────────────────────────────
     // Everything drawn so far lives ON the page: crawling bugs, water sheeting

@@ -115,7 +115,7 @@ export class FxPainter {
     return this.wet.length > 0;
   }
 
-  // Bucket sizes from the most recent `classify`, for render telemetry only.
+  // Visible bucket sizes from the most recent `classify`, shared by rendering and telemetry.
   get wetCount(): number {
     return this.wet.length;
   }
