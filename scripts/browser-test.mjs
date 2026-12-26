@@ -1343,7 +1343,7 @@ const checks = [
         async function scenario(name) {
           // A new document gives each unusual property name its own computed property list.
           const frame = document.createElement('iframe');
-          frame.srcdoc = '<!doctype html><style>:root{--ink:red}div{display:flex}' +
+          frame.srcdoc = '<!doctype html><style>:root{--ink:red;--label:x}div{display:flex}' +
             'div::before,div::after{content:"";width:20px;height:20px;background:var(--ink)}' +
             'div::after{background:blue}</style>' +
             '<main><div><svg width="20" height="20"><rect width="20" height="20" fill="var(--ink)"/></svg></div></main>' +
@@ -1373,6 +1373,9 @@ const checks = [
               if (name) return await capture();
               const generated = await capture();
               const custom = await capture(node => api.defaultCaptureFilter(node));
+              doc.documentElement.style.setProperty('--label', '"}"');
+              const value = (await capture())[0];
+              doc.documentElement.style.removeProperty('--label');
               sheet.textContent += 'div::after{content:"}"}';
               const braces = (await capture())[0];
               sheet.textContent += 'div::after{content:""}';
@@ -1415,12 +1418,27 @@ const checks = [
                 return clone;
               };
               root.append(host);
+              const selector = 'div[style*="--ink"] rect{fill:lime!important}';
+              let alter;
               host.cloneNode = function(deep) {
-                clone.querySelector('style').textContent += 'div[style*="--ink"] rect{fill:lime!important}';
+                alter(clone.querySelector('style'));
                 return Node.prototype.cloneNode.call(this, deep);
               };
+              alter = style => style.textContent += selector;
               const changed = await capture();
-              return { generated, custom, braces, author, flattened, slotted, link, registered, nested, changed };
+              // The serializer reads the child nodes even if an own property
+              // masks the sheet's textContent accessor.
+              alter = style => {
+                const text = style.firstChild;
+                Object.defineProperty(style, 'textContent', { value: text.data });
+                Object.defineProperty(text, 'data', { value: text.data });
+                text.appendData(selector);
+              };
+              const masked = await capture();
+              alter = style => style.append(doc.createComment('edited'));
+              const extra = await capture();
+              return { generated, custom, value, braces, author, flattened, slotted, link, registered,
+                nested, changed, masked, extra };
             } finally {
               layer.dispose();
             }
@@ -1443,6 +1461,7 @@ const checks = [
       const expected = {
         generated: ["", red, red, blue],
         custom: explicit,
+        value: "red",
         braces: "red",
         author: explicit,
         flattened: explicit,
@@ -1451,6 +1470,8 @@ const checks = [
         registered: "red",
         nested: explicit,
         changed: selected,
+        masked: selected,
+        extra: explicit,
       };
       assert(
         JSON.stringify(cases) === JSON.stringify(expected) &&

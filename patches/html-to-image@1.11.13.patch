@@ -195,9 +195,9 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 +    await ensureSVGSymbols(clone, options);
 +    const vars = options.vars;
 +    if (isRoot && vars?.nodes.size) {
-+        // Only unchanged pseudo rules from this clone are safe to inherit through.
++        // Compare the single serialized text node, even if the sheet masks textContent.
 +        const plain = toArray(clone.querySelectorAll('style,link')).every(
-+            sheet => !sheet.childElementCount && vars.pseudos?.get(sheet) === sheet.textContent);
++            el => el.childNodes.length === 1 && vars.rules?.get(el)?.isEqualNode(el.firstChild));
 +        const props = getStyleProperties(options);
 +        for (const [el, values] of vars.nodes) {
 +            // Compare the actual clone parents, including flattened slots.
@@ -253,7 +253,7 @@ diff --git a/es/clone-pseudos.js b/es/clone-pseudos.js
 +        catch {
 +            continue;
 +        }
-+        const sheet = document.createElement('style');
++        const el = document.createElement('style');
 +        const css = style.cssText
 +            ? `${style.cssText} content: '${content.replace(/'|"/g, '')}';`
 +            : getStyleProperties(options).map(name => {
@@ -261,14 +261,14 @@ diff --git a/es/clone-pseudos.js b/es/clone-pseudos.js
 +                return `${name}: ${value}${style.getPropertyPriority(name) ? ' !important' : ''};`;
 +            }).join(' ');
 +        const rule = `.${id}:${pseudo}{${css}}`;
-+        sheet.textContent = rule;
++        el.textContent = rule;
 +        // Property names and values are interpolated verbatim. Reject extra
 +        // blocks, escapes and attr() reads of the host's style attribute.
 +        const vars = options.vars;
 +        if (vars && !/[{}\\]|attr\(/i.test(css)) {
-+            (vars.pseudos ??= new WeakMap()).set(sheet, rule);
++            (vars.rules ??= new WeakMap()).set(el, document.createTextNode(rule));
 +        }
-+        clone.appendChild(sheet);
++        clone.appendChild(el);
      }
 -    const className = uuid();
 -    try {
