@@ -391,9 +391,9 @@ export class ContentLayer {
     options: CaptureOptions = {},
   ) {
     if (this.disposed) return;
-    const { toCanvas, snapshotFontCSS } = await import("./snapshot");
+    const { toCanvas, fontCSS } = await import("./snapshot");
     if (this.disposed) return;
-    const fontEmbedCSS = await snapshotFontCSS(root).catch(() => undefined);
+    const fontEmbedCSS = await fontCSS(root, filter).catch(() => undefined);
     if (this.disposed) return;
     const source = options.source ?? { x: 0, y: 0, width, height };
     const backdrop = options.backdrop ?? {};

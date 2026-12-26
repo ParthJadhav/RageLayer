@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import "./support/dom.mjs";
-import { snapshotFontCSS } from "../src/snapshot.ts";
+import { fontCSS } from "../src/snapshot.ts";
 
 const originalFetch = globalThis.fetch;
 const requests = [];
@@ -37,7 +37,13 @@ function rule(src, overrides = {}) {
   const props = { "font-family": '"Test Face"', src, ...overrides };
   return {
     type: CSSRule.FONT_FACE_RULE,
-    style: { getPropertyValue: (name) => props[name] ?? "" },
+    style: {
+      fontFamily: props["font-family"],
+      fontStyle: props["font-style"],
+      fontWeight: props["font-weight"],
+      fontStretch: props["font-stretch"],
+      getPropertyValue: (name) => props[name] ?? "",
+    },
     cssText: `@font-face { ${Object.entries(props)
       .map(([name, value]) => `${name}: ${value};`)
       .join(" ")} }`,
@@ -71,6 +77,9 @@ test("only an unambiguous unloaded match can exclude a font source", async () =>
       face({ status: "loaded", unicodeRange: "U+0-40, U+5B-FF" }),
       face({ unicodeRange: "U+41-5A" }),
       face({ status: "loading", weight: "700" }),
+      face({ unicodeRange: "U+100-1FF" }),
+      face({ status: "loading", unicodeRange: "U+100-1FF" }),
+      face({ status: "unloaded", unicodeRange: "U+100-1FF" }),
       face({ style: "italic" }),
       face({ stretch: "condensed" }),
       face({ family: "TestFace" }),
@@ -79,6 +88,7 @@ test("only an unambiguous unloaded match can exclude a font source", async () =>
       cssRules: [
         rule('url("letters")', { "unicode-range": "U+0-40,U+5B-FF" }),
         rule('url("unused")', { "unicode-range": "U+41-5A" }),
+        rule('url("shared")', { "unicode-range": "U+100-1FF" }),
         rule('url("bold")', { "font-weight": "700" }),
         rule('url("italic")', { "font-style": "italic" }),
         rule('url("condensed")', { "font-stretch": "condensed" }),
@@ -87,9 +97,12 @@ test("only an unambiguous unloaded match can exclude a font source", async () =>
       ],
     },
   );
-  const css = await snapshotFontCSS(root);
+  const css = await fontCSS(root, () => true);
   expect(requests).toEqual(
-    ["letters", "bold", "unknown"].map((name) => [`https://host.test/${name}`, "force-cache"]),
+    ["letters", "shared", "bold", "italic", "condensed", "unknown"].map((name) => [
+      `https://host.test/${name}`,
+      undefined,
+    ]),
   );
   expect(css).toContain("unicode-range: U+0-40,U+5B-FF");
   expect(css).toContain("font-weight: 700");
@@ -101,9 +114,9 @@ test("ambiguous faces retain source order, local, data and format fallbacks afte
     'local("url(not-a-fetch)"), url("broken") format("woff2"), url("valid(1).ttf?v=2") format("truetype"), url("data:font/woff;base64,AA==")';
   const sheet = { href: "https://cdn.test/fonts/main.css", cssRules: [rule(src)] };
   const root = fixture([face({ status: "loaded" }), face()], {
-    cssRules: [{ type: CSSRule.IMPORT_RULE, styleSheet: sheet }],
+    cssRules: [{ type: CSSRule.IMPORT_RULE, href: sheet.href, styleSheet: sheet }],
   });
-  const css = await snapshotFontCSS(root);
+  const css = await fontCSS(root, () => true);
   expect(requests.map(([url]) => url)).toEqual([
     "https://cdn.test/fonts/broken",
     "https://cdn.test/fonts/valid(1).ttf?v=2",
@@ -121,11 +134,22 @@ test("a blocked sheet cannot suppress fonts from a readable sibling", async () =
   const root = fixture([face({ status: "error" })], blockedSheet(href), {
     cssRules: [rule('url("retry")')],
   });
-  expect(await snapshotFontCSS(root)).toContain("data:font/woff2;base64,Zm9udA==");
+  expect(await fontCSS(root, () => true)).toContain("data:font/woff2;base64,Zm9udA==");
 });
 
-test("a missing FontFaceSet leaves font discovery to the rasterizer", async () => {
-  expect(await snapshotFontCSS(fixture(undefined))).toBeUndefined();
+test("a missing, empty or unselected font set keeps every candidate", async () => {
+  serve();
+  for (const fonts of [
+    undefined,
+    [],
+    [face({ unicodeRange: "U+0-FF" })],
+    [face({ status: "loading" }), face({ unicodeRange: "U+0-FF" })],
+  ]) {
+    const root = fixture(fonts, {
+      cssRules: [rule('url("latin")', { "unicode-range": "U+0-FF" })],
+    });
+    expect(await fontCSS(root, () => true)).toContain("data:font/woff2");
+  }
 });
 
 test("a CORS-readable stylesheet is parsed off the page on every open", async () => {
@@ -134,7 +158,7 @@ test("a CORS-readable stylesheet is parsed off the page on every open", async ()
   const host = new CSSStyleSheet();
   const root = fixture([face({ status: "loaded" })], blockedSheet(href), host);
   for (let open = 0; open < 2; open++) {
-    expect(await snapshotFontCSS(root)).toContain("data:font/woff2;base64,Zm9udA==");
+    expect(await fontCSS(root, () => true)).toContain("data:font/woff2;base64,Zm9udA==");
     expect(host.cssRules.length).toBe(0);
   }
   expect(requests.map(([url]) => url)).toEqual([
@@ -145,18 +169,35 @@ test("a CORS-readable stylesheet is parsed off the page on every open", async ()
   ]);
 });
 
-test("a cached link without CORS headers gets a normal stylesheet request", async () => {
-  const href = "https://cdn.test/fonts.css";
-  serve({ [href]: '@font-face { font-family: "Test Face"; src: url(font.woff2); }' });
-  const fetchFile = globalThis.fetch;
-  globalThis.fetch = async (url, options) => {
-    if (url === href && options?.cache === "force-cache") throw new TypeError("opaque");
-    return fetchFile(url, options);
-  };
-  const root = fixture([face({ status: "loaded" })], blockedSheet(href));
-  expect(await snapshotFontCSS(root)).toContain("data:font/woff2;base64,Zm9udA==");
+test("excluded subtrees do not trigger font downloads", async () => {
+  serve();
+  const root = fixture([face({ family: "Widget", status: "loaded" })], {
+    cssRules: [rule('url("widget")', { "font-family": "Widget" })],
+  });
+  root.innerHTML = '<section><span style="font-family: Widget">Ignored</span></section>';
+  const seen = [];
+  expect(
+    await fontCSS(root, (node) => {
+      seen.push(node);
+      return node !== root.firstChild;
+    }),
+  ).toBe("");
+  expect(seen).toEqual([root.firstChild]);
+  expect(requests).toEqual([]);
+  expect(await fontCSS(root, () => true)).toContain("data:font/woff2");
+});
+
+test("an import without a CSSOM sheet uses the parent URL and normal HTTP caching", async () => {
+  const href = "https://cdn.test/styles/main.css";
+  const child = "https://cdn.test/styles/sub/fonts.css";
+  serve({ [child]: '@font-face { font-family: "Test Face"; src: url(../font.woff2); }' });
+  const root = fixture([face({ status: "loaded" })], {
+    href,
+    cssRules: [{ type: CSSRule.IMPORT_RULE, href: "sub/fonts.css", styleSheet: null }],
+  });
+  expect(await fontCSS(root, () => true)).toContain("data:font/woff2");
   expect(requests).toEqual([
-    [href, undefined],
-    ["https://cdn.test/font.woff2", "force-cache"],
+    [child, undefined],
+    ["https://cdn.test/styles/font.woff2", undefined],
   ]);
 });

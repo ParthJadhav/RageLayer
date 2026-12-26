@@ -3,52 +3,54 @@ import { fetchAsDataURL } from "html-to-image/es/dataurl";
 // Keep font discovery in the same lazy chunk as the snapshot rasterizer.
 export { toCanvas } from "html-to-image";
 
-function familyName(name: string) {
+function family(name: string) {
   return name
     .trim()
     .replace(/^["']|["']$/g, "")
     .toLowerCase();
 }
 
-function faceKey(family: string, weight: string, style: string, stretch: string, range: string) {
-  return JSON.stringify([
-    familyName(family),
-    weight || "normal",
-    style || "normal",
-    stretch || "normal",
-    (range || "U+0-10FFFF").replace(/\s/g, "").toUpperCase(),
-  ]);
+// Only skip a Unicode subset after the browser has selected a sibling with
+// the same family, style, weight and stretch. Missing data, pending loads
+// and duplicate descriptors must not drop a potentially visible face.
+function variant(name: string, ...traits: string[]) {
+  return JSON.stringify([family(name), ...traits.map((value) => value || "normal")]);
 }
 
-/** CSSOM has no link from a rule to its FontFace. If several faces share a
- * descriptor tuple, one loaded, loading or unknown face keeps every candidate. */
-function unloadedFaces(fonts: FontFaceSet) {
+function range(value: string) {
+  return value.replace(/\s/g, "").toUpperCase();
+}
+
+function unusedSubsets(fonts: FontFaceSet) {
+  const loaded = new Set<string>();
   const unused = new Map<string, boolean>();
-  for (const face of fonts) {
-    const key = faceKey(face.family, face.weight, face.style, face.stretch, face.unicodeRange);
+  for (const face of fonts ?? []) {
+    if (!face.unicodeRange) continue;
+    const id = variant(face.family, face.weight, face.style, face.stretch);
+    if (face.status === "loaded") loaded.add(id);
+    const key = id + range(face.unicodeRange);
     unused.set(key, unused.get(key) !== false && face.status === "unloaded");
   }
-  return unused;
+  return (style: CSSStyleDeclaration) => {
+    const id = variant(style.fontFamily, style.fontWeight, style.fontStyle, style.fontStretch);
+    return loaded.has(id) && unused.get(id + range(style.getPropertyValue("unicode-range")));
+  };
 }
 
-function usedFamilies(root: HTMLElement) {
-  const families = new Set<string>();
-  function visit(el: Element) {
-    // A quoted family name can itself contain a comma.
-    const stack = getComputedStyle(el).fontFamily;
-    for (const name of stack.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,'"]+/g) ?? []) {
-      families.add(familyName(name));
-    }
-    for (const child of el.children) visit(child);
-    if (el.shadowRoot) {
-      for (const child of el.shadowRoot.children) visit(child);
-    }
+function collectFamilies(el: Element, filter: (node: Node) => boolean, families: Set<string>) {
+  // A quoted family name can itself contain a comma.
+  const stack = getComputedStyle(el).fontFamily;
+  for (const name of stack.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,'"]+/g) ?? []) {
+    families.add(family(name));
   }
-  visit(root);
-  return families;
+  const children =
+    el instanceof HTMLSlotElement ? el.assignedElements() : (el.shadowRoot ?? el).children;
+  for (const child of children) if (filter(child)) collectFamilies(child, filter, families);
 }
 
-const fontRequest = { cache: "force-cache" } as const;
+function inactive(media?: MediaList) {
+  return media?.mediaText && !matchMedia(media.mediaText).matches;
+}
 
 async function embed(rule: CSSFontFaceRule, base: string) {
   // Rewrite only URLs in the CSSOM-serialized src. Keep format(), tech(),
@@ -56,17 +58,15 @@ async function embed(rule: CSSFontFaceRule, base: string) {
   const src = rule.style.getPropertyValue("src");
   const urls = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|url\((?:"([^"]*)"|'([^']*)'|([^)]*))\)/g;
   // Quoted strings outside url() are opaque, even in local("url(...)").
-  const replacements = await Promise.all(
+  const sources = await Promise.all(
     Array.from(src.matchAll(urls), async ([token, double, single, bare]) => {
       const url = double ?? single ?? bare;
       if (!url || /^data:/i.test(url)) return token;
       // Reuse the rasterizer's encoder without its filename-only font cache.
       // Leave a failed source syntactically valid so the next one can load.
       try {
-        const data = await fetchAsDataURL(
-          new URL(url, base).href,
-          fontRequest,
-          ({ res, result }) => (res.ok ? result : "data:,"),
+        const data = await fetchAsDataURL(new URL(url, base).href, undefined, ({ res, result }) =>
+          res.ok ? result : "data:,",
         );
         return `url(${JSON.stringify(data)})`;
       } catch {
@@ -75,72 +75,69 @@ async function embed(rule: CSSFontFaceRule, base: string) {
     }),
   );
   let index = 0;
-  return rule.cssText.replace(src, () => src.replace(urls, () => replacements[index++]));
+  return rule.cssText.replace(src, () => src.replace(urls, () => sources[index++]));
 }
 
 /** html-to-image embeds every subset of a used family and inlines imports into
  * the host document. Supply the CSS directly so the host sheets stay untouched. */
-export async function snapshotFontCSS(root: HTMLElement): Promise<string | undefined> {
+export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean) {
   const doc = root.ownerDocument;
-  if (!doc.fonts) return undefined;
-  if (doc.fonts.size === 0) return "";
-  const families = usedFamilies(root);
-  const unused = unloadedFaces(doc.fonts);
+  const families = new Set<string>();
+  collectFamilies(root, filter, families);
+  const unused = unusedSubsets(doc.fonts);
 
-  async function sheetCSS(sheet: CSSStyleSheet): Promise<string> {
-    if (sheet.disabled || (sheet.media?.mediaText && !matchMedia(sheet.media.mediaText).matches))
-      return "";
-    let base = sheet.href ?? doc.baseURI;
-    let rules: CSSRuleList;
+  async function sheetCSS(
+    sheet: CSSStyleSheet | null,
+    base: string,
+    path: string[],
+  ): Promise<string> {
+    if (sheet?.disabled || path.includes(base)) return "";
     try {
-      rules = sheet.cssRules;
+      if (sheet) return rulesCSS(sheet.cssRules, base, path);
     } catch {
-      // Cross-origin sheets can forbid CSSOM access but allow CORS fetches.
-      // Parse on a detached sheet and resolve relative URLs against the response.
-      const href = sheet.href;
-      if (!href) return "";
-      try {
-        // A cached <link> response may lack the CORS headers sent to fetch.
-        const response = await fetch(href, fontRequest).catch(() => fetch(href));
-        if (!response.ok) return "";
-        base = response.url || base;
-        const copy = new CSSStyleSheet();
-        copy.replaceSync(await response.text());
-        rules = copy.cssRules;
-      } catch {
-        return "";
-      }
+      // The CSSOM may deny access while a CORS fetch is allowed.
+      if (!sheet?.href) return "";
     }
-    return rulesCSS(rules, base);
+    try {
+      const response = await fetch(base);
+      if (!response.ok) return "";
+      // Constructed sheets drop @import. An inert document retains import
+      // rules without applying styles to the host or loading subresources.
+      const copy = document.implementation.createHTMLDocument();
+      const style = copy.createElement("style");
+      style.textContent = await response.text();
+      copy.head.append(style);
+      return rulesCSS(style.sheet!.cssRules, response.url || base, [...path, base]);
+    } catch {
+      return "";
+    }
   }
 
-  async function rulesCSS(rules: CSSRuleList, base: string): Promise<string> {
+  async function rulesCSS(rules: CSSRuleList, base: string, path: string[]): Promise<string> {
     const parts: Promise<string>[] = [];
     for (const rule of rules) {
       if (rule.type === CSSRule.FONT_FACE_RULE) {
         const face = rule as CSSFontFaceRule;
-        const get = (name: string) => face.style.getPropertyValue(name);
-        const family = get("font-family");
-        if (!families.has(familyName(family))) continue;
-        const key = faceKey(
-          family,
-          get("font-weight"),
-          get("font-style"),
-          get("font-stretch"),
-          get("unicode-range"),
-        );
-        if (!unused.get(key)) parts.push(embed(face, base));
+        if (families.has(family(face.style.fontFamily)) && !unused(face.style))
+          parts.push(embed(face, base));
       } else if (rule.type === CSSRule.IMPORT_RULE) {
-        const imported = (rule as CSSImportRule).styleSheet;
-        if (imported) parts.push(sheetCSS(imported));
+        const item = rule as CSSImportRule;
+        if (!inactive(item.media))
+          parts.push(sheetCSS(item.styleSheet, new URL(item.href, base).href, path));
       } else if (rule.type !== CSSRule.STYLE_RULE && "cssRules" in rule) {
-        if (rule instanceof CSSMediaRule && !matchMedia(rule.conditionText).matches) continue;
+        if (rule instanceof CSSMediaRule && inactive(rule.media)) continue;
         if (rule instanceof CSSSupportsRule && !CSS.supports(rule.conditionText)) continue;
-        parts.push(rulesCSS(rule.cssRules as CSSRuleList, base));
+        parts.push(rulesCSS(rule.cssRules as CSSRuleList, base, path));
       }
     }
     return (await Promise.all(parts)).join("\n");
   }
 
-  return (await Promise.all(Array.from(doc.styleSheets, sheetCSS))).join("\n");
+  return (
+    await Promise.all(
+      Array.from(doc.styleSheets, (sheet) =>
+        inactive(sheet.media) ? "" : sheetCSS(sheet, sheet.href ?? doc.baseURI, []),
+      ),
+    )
+  ).join("\n");
 }
