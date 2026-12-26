@@ -143,6 +143,15 @@ let pendingHost;
 let fontFetches = 0;
 function snapshotImage(request, response) {
   const url = new URL(request.url, "http://localhost");
+  if (url.pathname === "/poster.svg") {
+    const color = request.headers["x-account"] === "lime" ? "lime" : "red";
+    const fill = url.searchParams.get("id") === "1" ? "blue" : color;
+    response.writeHead(200, { "Cache-Control": "no-store", "Content-Type": "image/svg+xml" });
+    response.end(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="${fill}"/></svg>`,
+    );
+    return true;
+  }
   if (url.pathname === "/pending-host") {
     pendingHost = response;
     return true;
@@ -388,6 +397,100 @@ const checks = [
         releaseImage?.();
         await run("__dd.avatar?.root.remove(); delete __dd.avatar");
       }
+    },
+  },
+  {
+    name: "snapshot video posters bound requests, abort siblings and refresh on reopen",
+    async run(run) {
+      const result = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.position = 'fixed';
+        frame.srcdoc = '<!doctype html><style>body{margin:0}main{display:flex}video{flex:none;width:8px;height:8px}</style>' +
+          '<main></main><script type="module">import * as api from "/dist/index.js";window.api=api;</script>';
+        const loaded = new Promise(resolve => frame.onload = resolve);
+        document.documentElement.append(frame);
+        try {
+          await loaded;
+          const w = frame.contentWindow;
+          const root = w.document.querySelector('main');
+          for (let i = 0; i < 34; i++) {
+            const video = w.document.createElement('video');
+            video.preload = 'none';
+            video.poster = '/poster.svg?id=' + (i % 32);
+            root.append(video);
+          }
+          const skipped = root.firstChild.cloneNode();
+          skipped.poster = '/poster.svg?id=ignored';
+          skipped.setAttribute('data-ragelayer-ignore', '');
+          root.prepend(skipped);
+          const unhandled = [];
+          w.onunhandledrejection = e => unhandled.push(String(e.reason));
+          const decode = w.HTMLImageElement.prototype.decode;
+          async function capture(mode) {
+            let requests = 0, canceled = 0;
+            const errors = [];
+            w.HTMLImageElement.prototype.decode = mode === 'decode'
+              ? () => Promise.reject(new Error('poster decode failed')) : decode;
+            // Count rasterizer starts before HTTP connection limits. Hold siblings
+            // until the capture cancels them, even on the first failed request.
+            w.fetch = (url, { signal }) => {
+              requests++;
+              if (mode === 'empty') {
+                if (url !== root.children[2].poster) errors.push('unexpected poster');
+                return Promise.reject(new Error('empty poster'));
+              }
+              if (mode === 'dispose' || mode === 'fail') {
+                if (mode === 'dispose' && requests === 1) setTimeout(() => engine.dispose());
+                if (mode === 'fail' && requests === 9) return Promise.reject(new Error('offline'));
+                return new Promise((_, reject) => signal.addEventListener('abort', () => {
+                  canceled++;
+                  reject(signal.reason);
+                }, {once:true}));
+              }
+              return fetch(url, { signal, headers: { 'X-Account': mode } });
+            };
+            const engine = new w.api.RageLayerEngine({
+              contentRoot: root, captureMode: 'snapshot', surface: false, onError: e => errors.push(e.scope),
+            });
+            try {
+              const status = await engine.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS})).catch(e => e.name);
+              await new Promise(resolve => setTimeout(resolve));
+              const layer = engine.content;
+              const pixels = layer && [0, 1, 32, 33].map(i =>
+                [...layer.ctx.getImageData((8*i+4)*layer.dpr, 4*layer.dpr, 1, 1).data].join()
+              );
+              return [status, requests, canceled, errors, pixels];
+            } finally {
+              engine.dispose();
+            }
+          }
+          const results = [await capture('dispose'), await capture('fail'), await capture('decode'),
+            await capture('red'), await capture('lime')];
+          // Selected media goes through drawImage. An empty poster still takes
+          // the serial path and stops cloning before the following gallery.
+          root.children[1].src = '/clip.mp4';
+          root.children[2].poster = '';
+          await new Promise(resolve => setTimeout(resolve));
+          if (!root.children[1].currentSrc) throw new Error('media source was not selected');
+          return [...results, await capture('empty'), unhandled];
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      const pixels = (color) => [color, "0,0,255,255", color, "0,0,255,255"];
+      const expected = [
+        ["AbortError", 16, 16, [], null],
+        ["idle", 16, 15, ["capture"], null],
+        ["idle", 16, 0, ["capture"], null],
+        ["snapshot", 32, 0, [], pixels("255,0,0,255")],
+        ["snapshot", 32, 0, [], pixels("0,255,0,255")],
+        ["idle", 1, 0, ["capture"], null],
+        [],
+      ];
+      assert(
+        JSON.stringify(result) === JSON.stringify(expected),
+        `poster results ${JSON.stringify(result)}`,
+      );
     },
   },
   {

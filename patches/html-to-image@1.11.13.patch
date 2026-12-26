@@ -1,7 +1,8 @@
 diff --git a/es/clone-node.js b/es/clone-node.js
 --- a/es/clone-node.js
 +++ b/es/clone-node.js
-@@ -3,11 +3,4 @@
+@@ -2,32 +2,31 @@
+ import { createImage, toArray, isInstanceOfElement, getStyleProperties, } from './util';
  import { getMimeType } from './mimes';
  import { resourceToDataURL } from './dataurl';
 -async function cloneCanvasElement(canvas) {
@@ -13,8 +14,29 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 -}
  async function cloneVideoElement(video, options) {
      if (video.currentSrc) {
-@@ -25,9 +18,8 @@
-     return createImage(dataURL);
+         const canvas = document.createElement('canvas');
+         const ctx = canvas.getContext('2d');
+         canvas.width = video.clientWidth;
+         canvas.height = video.clientHeight;
+-        ctx === null || ctx === void 0 ? void 0 : ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
++        ctx?.drawImage(video, 0, 0, canvas.width, canvas.height);
+         const dataURL = canvas.toDataURL();
+         return createImage(dataURL);
+     }
+     const poster = video.poster;
+-    const contentType = getMimeType(poster);
+-    const dataURL = await resourceToDataURL(poster, contentType, options);
+-    return createImage(dataURL);
++    const img = new Image();
++    const load = async () => createImage(await resourceToDataURL(poster, getMimeType(poster), options), false, img);
++    // Use the same plain-tree guard as deferred styles. Keep custom filters,
++    // iframe fallbacks and videos with a possible media source on the serial path.
++    if (options.vars && !video.hasAttribute('src') && !video.srcObject && !video.querySelector('source') &&
++        video.getAttribute('poster')?.trim() && /^https?:/.test(poster)) {
++        options.posters.push(load);
++        return img;
++    }
++    return load();
  }
  async function cloneIFrameElement(iframe, options) {
 -    var _a;
@@ -24,7 +46,8 @@ diff --git a/es/clone-node.js b/es/clone-node.js
              return (await cloneNode(iframe.contentDocument.body, options, true));
          }
      }
-@@ -39,5 +31,8 @@
+@@ -38,7 +37,10 @@
+ }
  async function cloneSingleNode(node, options) {
      if (isInstanceOfElement(node, HTMLCanvasElement)) {
 -        return cloneCanvasElement(node);
@@ -34,7 +57,8 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 +        return createImage(url, true);
      }
      if (isInstanceOfElement(node, HTMLVideoElement)) {
-@@ -48,10 +43,9 @@
+         return cloneVideoElement(node, options);
+@@ -48,36 +50,26 @@
      }
      return node.cloneNode(isSVGElement(node));
  }
@@ -44,10 +68,13 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 +const isSVGElement = (node) => node.tagName?.toUpperCase() === 'SVG';
  async function cloneChildren(nativeNode, clonedNode, options) {
 -    var _a, _b;
-     if (isSVGElement(clonedNode)) {
-         return clonedNode;
-     }
-@@ -60,11 +54,11 @@
+-    if (isSVGElement(clonedNode)) {
+-        return clonedNode;
+-    }
+-    let children = [];
++    if (isSVGElement(clonedNode)) return;
++    let children;
+     if (isSlotElement(nativeNode) && nativeNode.assignedNodes) {
          children = toArray(nativeNode.assignedNodes());
      }
      else if (isInstanceOfElement(nativeNode, HTMLIFrameElement) &&
@@ -57,11 +84,30 @@ diff --git a/es/clone-node.js b/es/clone-node.js
      }
      else {
 -        children = toArray(((_b = nativeNode.shadowRoot) !== null && _b !== void 0 ? _b : nativeNode).childNodes);
+-    }
+-    if (children.length === 0 ||
+-        isInstanceOfElement(nativeNode, HTMLVideoElement)) {
+-        return clonedNode;
+-    }
+-    await children.reduce((deferred, child) => deferred
+-        .then(() => cloneNode(child, options))
+-        .then((clonedChild) => {
+-        if (clonedChild) {
+-            clonedNode.appendChild(clonedChild);
+-        }
+-    }), Promise.resolve());
+-    return clonedNode;
 +        children = toArray((nativeNode.shadowRoot ?? nativeNode).childNodes);
-     }
-     if (children.length === 0 ||
-         isInstanceOfElement(nativeNode, HTMLVideoElement)) {
-@@ -90,22 +84,45 @@
++    }
++    if (!children.length || isInstanceOfElement(nativeNode, HTMLVideoElement)) return;
++    for (const child of children) {
++        const copy = await cloneNode(child, options);
++        if (copy) clonedNode.appendChild(copy);
++    }
+ }
+ function cloneCSSStyle(nativeNode, clonedNode, options) {
+     const targetStyle = clonedNode.style;
+@@ -90,22 +82,45 @@
          targetStyle.transformOrigin = sourceStyle.transformOrigin;
      }
      else {
@@ -113,7 +159,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
      }
  }
  function cloneInputValue(nativeNode, clonedNode) {
-@@ -147,8 +164,9 @@
+@@ -147,8 +162,9 @@
              const exist = clone.querySelector(id);
              const definition = document.querySelector(id);
              if (!exist && definition && !processedDefs[id]) {
@@ -124,7 +170,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
              }
          }
      }
-@@ -175,9 +193,36 @@
+@@ -175,9 +191,33 @@
      if (!isRoot && options.filter && !options.filter(node)) {
          return null;
      }
@@ -140,14 +186,11 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 +        (isRoot && node.querySelector('style,link')))) {
 +        options = { ...options, vars: null };
 +    }
-+    const clone = await Promise.resolve(node)
-+        .then((copy) => cloneSingleNode(copy, options))
-+        .then((copy) => cloneChildren(node, copy, options))
-+        .then((copy) => {
-+            if (node instanceof HTMLImageElement) options.imageSources.set(copy, node);
-+            return decorate(node, copy, options);
-+        })
-+        .then((copy) => ensureSVGSymbols(copy, options));
++    const clone = await cloneSingleNode(node, options);
++    await cloneChildren(node, clone, options);
++    if (node instanceof HTMLImageElement) options.imageSources.set(clone, node);
++    decorate(node, clone, options);
++    await ensureSVGSymbols(clone, options);
 +    const vars = options.vars;
 +    if (isRoot && vars?.nodes.size) {
 +        // The SVG has its own document. Only styles copied into it can
@@ -169,7 +212,15 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 diff --git a/es/embed-images.js b/es/embed-images.js
 --- a/es/embed-images.js
 +++ b/es/embed-images.js
-@@ -22,4 +22,20 @@
+@@ -4,6 +4,5 @@
+ import { getMimeType } from './mimes';
+ async function embedProp(propName, node, options) {
+-    var _a;
+-    const propValue = (_a = node.style) === null || _a === void 0 ? void 0 : _a.getPropertyValue(propName);
++    const propValue = node.style?.getPropertyValue(propName);
+     if (propValue) {
+         const cssString = await embedResources(propValue, null, options);
+@@ -22,13 +21,37 @@
          (await embedProp('-webkit-mask-image', clonedNode, options));
  }
 +// A URL alone cannot identify the displayed image after a same-page account switch.
@@ -190,10 +241,13 @@ diff --git a/es/embed-images.js b/es/embed-images.js
 +}
  async function embedImageNode(clonedNode, options) {
      const isImageElement = isInstanceOfElement(clonedNode, HTMLImageElement);
-@@ -30,5 +46,16 @@
-     }
-     const url = isImageElement ? clonedNode.src : clonedNode.href.baseVal;
--    const dataURL = await resourceToDataURL(url, getMimeType(url), options);
+-    if (!(isImageElement && !isDataUrl(clonedNode.src)) &&
+-        !(isInstanceOfElement(clonedNode, SVGImageElement) &&
+-            !isDataUrl(clonedNode.href.baseVal))) {
+-        return;
++    if (!isImageElement && !isInstanceOfElement(clonedNode, SVGImageElement)) return;
++    const url = isImageElement ? clonedNode.src : clonedNode.href.baseVal;
++    if (isDataUrl(url)) return;
 +    const source = options.imageSources.get(clonedNode);
 +    const token = imageLoad(source, url);
 +    const previous = options.previousImages?.get(token);
@@ -205,9 +259,27 @@ diff --git a/es/embed-images.js b/es/embed-images.js
 +    } else if (token && loads.get(source) === token) {
 +        source.removeEventListener('load', forgetLoad);
 +        loads.delete(source);
-+    }
+     }
+-    const url = isImageElement ? clonedNode.src : clonedNode.href.baseVal;
+-    const dataURL = await resourceToDataURL(url, getMimeType(url), options);
      await new Promise((resolve, reject) => {
          clonedNode.onload = resolve;
+@@ -59,14 +82,9 @@
+     });
+ }
+-async function embedChildren(clonedNode, options) {
+-    const children = toArray(clonedNode.childNodes);
+-    const deferreds = children.map((child) => embedImages(child, options));
+-    await Promise.all(deferreds).then(() => clonedNode);
+-}
+ export async function embedImages(clonedNode, options) {
+     if (isInstanceOfElement(clonedNode, Element)) {
+         await embedBackground(clonedNode, options);
+         await embedImageNode(clonedNode, options);
+-        await embedChildren(clonedNode, options);
++        await Promise.all(toArray(clonedNode.childNodes).map(child => embedImages(child, options)));
+     }
+ }
 diff --git a/es/dataurl.js b/es/dataurl.js
 --- a/es/dataurl.js
 +++ b/es/dataurl.js
@@ -263,24 +335,31 @@ diff --git a/es/dataurl.js b/es/dataurl.js
 diff --git a/es/index.js b/es/index.js
 --- a/es/index.js
 +++ b/es/index.js
-@@ -4,9 +4,21 @@
+@@ -4,9 +4,28 @@
  import { embedWebFonts, getWebFontCSS } from './embed-webfonts';
  import { getImageSize, getPixelRatio, createImage, canvasToBlob, nodeToDataURL, checkCanvasDimensions, } from './util';
 +const captures = new WeakMap();
  export async function toSvg(node, options = {}) {
      const { width, height } = getImageSize(node, options);
 -    const clonedNode = (await cloneNode(node, options, true));
+-    await embedWebFonts(clonedNode, options);
+-    await embedImages(clonedNode, options);
 +    const capture = { images: captures.get(node)?.images };
 +    captures.set(node, capture); // A slower, older capture can only update its own record.
-+    const imageOptions = { ...options,
++    const posters = [];
++    const imageOptions = { ...options, posters,
 +        imageCache: Object.create(null), imageSources: new WeakMap(), reusableURLs: new Set(),
 +        previousImages: capture.images, reusableImages: new WeakMap(),
 +    };
 +    const clonedNode = (await cloneNode(node, imageOptions, true));
--    await embedWebFonts(clonedNode, options);
--    await embedImages(clonedNode, options);
 +    // Shared font loads outlive this snapshot. Keep all request options except its signal.
 +    const { signal, ...fontInit } = options.fetchRequestInit || {};
++    // Start nothing until cloning succeeds. A failure or disposal prevents
++    // the next batch, and Promise.all observes every in-flight rejection.
++    for (let i = 0; i < posters.length; i += 16) {
++        if (signal?.aborted) throw signal.reason;
++        await Promise.all(posters.slice(i, i + 16).map(load => load()));
++    }
 +    await embedWebFonts(clonedNode, { ...options, fetchRequestInit: fontInit });
 +    if (signal?.aborted) throw signal.reason;
 +    await embedImages(clonedNode, imageOptions);
@@ -301,20 +380,31 @@ diff --git a/es/embed-resources.js b/es/embed-resources.js
 diff --git a/es/util.js b/es/util.js
 --- a/es/util.js
 +++ b/es/util.js
-@@ -146,12 +146,9 @@
+@@ -42,9 +42,5 @@
+ }
+ export function toArray(arrayLike) {
+-    const arr = [];
+-    for (let i = 0, l = arrayLike.length; i < l; i++) {
+-        arr.push(arrayLike[i]);
+-    }
+-    return arr;
++    return Array.from(arrayLike);
+ }
+ let styleProps = null;
+@@ -146,12 +142,8 @@
      });
  }
 -export function createImage(url) {
-+export function createImage(url, canvasClone) {
++export function createImage(url, canvasClone, img = new Image()) {
      return new Promise((resolve, reject) => {
-         const img = new Image();
+-        const img = new Image();
 -        img.onload = () => {
 -            img.decode().then(() => {
 -                requestAnimationFrame(() => resolve(img));
 -            });
 -        };
 +        img.onload = () => img.decode().then(() =>
-+            canvasClone ? resolve(img) : requestAnimationFrame(() => resolve(img)));
++            canvasClone ? resolve(img) : requestAnimationFrame(() => resolve(img)), reject);
          img.onerror = reject;
          img.crossOrigin = 'anonymous';
 diff --git a/src/clone-node.ts b/src/clone-node.ts
@@ -351,9 +441,9 @@ diff --git a/src/util.ts b/src/util.ts
 -
 -export function createImage(url: string): Promise<HTMLImageElement> {
 +
-+export function createImage(url: string, canvasClone?: boolean): Promise<HTMLImageElement> {
++export function createImage(url: string, canvasClone?: boolean, img = new Image()): Promise<HTMLImageElement> {
    return new Promise((resolve, reject) => {
-     const img = new Image()
+-    const img = new Image()
 -    img.onload = () => {
 -      img.decode().then(() => {
 -        requestAnimationFrame(() => resolve(img))
@@ -362,6 +452,7 @@ diff --git a/src/util.ts b/src/util.ts
 +    img.onload = () =>
 +      img.decode().then(() =>
 +        canvasClone ? resolve(img) : requestAnimationFrame(() => resolve(img)),
++        reject,
 +      )
      img.onerror = reject
      img.crossOrigin = 'anonymous'
@@ -372,6 +463,6 @@ diff --git a/es/util.d.ts b/es/util.d.ts
  export declare function checkCanvasDimensions(canvas: HTMLCanvasElement): void;
  export declare function canvasToBlob(canvas: HTMLCanvasElement, options?: Options): Promise<Blob | null>;
 -export declare function createImage(url: string): Promise<HTMLImageElement>;
-+export declare function createImage(url: string, canvasClone?: boolean): Promise<HTMLImageElement>;
++export declare function createImage(url: string, canvasClone?: boolean, img?: HTMLImageElement): Promise<HTMLImageElement>;
  export declare function svgToDataURL(svg: SVGElement): Promise<string>;
  export declare function nodeToDataURL(node: HTMLElement, width: number, height: number): Promise<string>;
