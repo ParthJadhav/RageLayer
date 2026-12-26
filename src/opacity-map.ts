@@ -35,7 +35,7 @@ export interface OpacityBounds {
   y1: number;
 }
 
-/** Conservative CSS-pixel bounds for a known straight cut, used only while rasterizing. */
+/** Conservative CSS-pixel bounds for a known straight cut, including edge nicks. */
 interface CutBand {
   x1: number;
   y1: number;
@@ -45,9 +45,20 @@ interface CutBand {
   radius: number;
 }
 
+// Allow a pixel for native path rounding (float32 spacing at 2^16 is 1/128 px).
+// Outside that coordinate range, keep the full native scan.
+const CUT_SLACK = 1;
+const CUT_LIMIT = 2 ** 16;
+
+/** Distance to the infinite line times its length, avoiding division. */
+function scaledCutDistance(cut: CutBand, x: number, y: number) {
+  return Math.abs((x - cut.x1) * cut.dy - (y - cut.y1) * cut.dx);
+}
+
 interface OpacityOperation {
   restores: boolean;
   bounds: OpacityBounds;
+  band?: CutBand;
   fill: Path2D;
   stroke?: Path2D;
   lineWidth?: number;
@@ -170,9 +181,25 @@ export class OpacityMap {
   }
 
   removeCut(kerf: Path2D, nicks: Path2D, lineWidth: number, bounds: OpacityBounds, band?: CutBand) {
-    const operation = { restores: false, bounds, fill: nicks, stroke: kerf, lineWidth };
-    this.rasterizeTopology(operation, band);
-    this.add(operation, true);
+    // Keep the hint only on the operation so it dies with the last cell's paths.
+    const cut =
+      band &&
+      band.length > 0 &&
+      Number.isFinite(band.length) &&
+      Number.isFinite(band.x1) &&
+      Number.isFinite(band.y1) &&
+      Number.isFinite(band.dx) &&
+      Number.isFinite(band.dy) &&
+      Number.isFinite(band.radius) &&
+      lineWidth > 0 &&
+      band.radius >= lineWidth / 2 &&
+      bounds.x0 >= -CUT_LIMIT &&
+      bounds.y0 >= -CUT_LIMIT &&
+      bounds.x1 <= CUT_LIMIT &&
+      bounds.y1 <= CUT_LIMIT
+        ? band
+        : undefined;
+    this.add({ restores: false, bounds, band: cut, fill: nicks, stroke: kerf, lineWidth });
   }
 
   restoreDisc(x: number, y: number, r: number) {
@@ -287,6 +314,8 @@ export class OpacityMap {
         const operation = this.operations[cell[i]]!;
         const b = operation.bounds;
         if (x < b.x0 || y < b.y0 || x > b.x1 || y > b.y1) continue;
+        const cut = operation.band;
+        if (cut && scaledCutDistance(cut, x, y) > (cut.radius + CUT_SLACK) * cut.length) continue;
         tests++;
         let hit = this.testCtx.isPointInPath(operation.fill, x, y);
         if (!hit && operation.stroke) {
@@ -512,7 +541,7 @@ export class OpacityMap {
     this.topology = topology;
   }
 
-  private rasterizeTopology(operation: OpacityOperation, band?: CutBand) {
+  private rasterizeTopology(operation: OpacityOperation) {
     if (this.topology.length === 0) return;
     const b = operation.bounds;
     const c0 = Math.max(0, Math.floor(b.x0 / TOPOLOGY_CELL));
@@ -526,21 +555,14 @@ export class OpacityMap {
     }
     const offset = TOPOLOGY_CELL * 0.3;
     const probeOffsets = [0, 0, offset, offset, -offset, offset, offset, -offset, -offset, -offset];
-    // Distance to the infinite line times its length is the absolute cross
-    // product. Include the farthest diagonal probe and a pixel of slack for
-    // native path rounding (float32 spacing at 2^16 is 1/128 px). Fall back
-    // to the full box for extreme coordinates or unknown/degenerate paths.
-    const limit = 2 ** 16;
-    const cut =
-      band && band.length > 0 && b.x0 >= -limit && b.y0 >= -limit && b.x1 <= limit && b.y1 <= limit
-        ? band
-        : undefined;
-    const reach = cut ? (cut.radius + offset * Math.SQRT2 + 1) * cut.length : 0;
+    // Topology also checks four diagonal probes around each cell center.
+    const cut = operation.band;
+    const reach = cut ? (cut.radius + offset * Math.SQRT2 + CUT_SLACK) * cut.length : 0;
     for (let r = r0; r <= r1; r++) {
       const y = Math.min(this.height - 0.01, (r + 0.5) * TOPOLOGY_CELL);
       for (let c = c0; c <= c1; c++) {
         const x = Math.min(this.width - 0.01, (c + 0.5) * TOPOLOGY_CELL);
-        if (cut && Math.abs((x - cut.x1) * cut.dy - (y - cut.y1) * cut.dx) > reach) continue;
+        if (cut && scaledCutDistance(cut, x, y) > reach) continue;
         let hit = false;
         for (let p = 0; p < probeOffsets.length; p += 2) {
           const px = x + probeOffsets[p];

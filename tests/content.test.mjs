@@ -82,7 +82,7 @@ describe("adoption", () => {
   });
 });
 
-describe("cut topology", () => {
+describe("cut topology and opacity", () => {
   test("matches full native probing for clipped, reversed, wide and degenerate cuts", () => {
     const source = makeCanvas(278, 182, "#204080");
     source.getContext("2d").clearRect(0, 0, 40, 60);
@@ -118,6 +118,11 @@ describe("cut topology", () => {
           i = 0;
           layer.cut(x1, y1, x2, y2, { edge, width });
           expect(map.topology).toEqual(full.topology);
+          for (let y = 0.25; y < 91; y += 2) {
+            for (let x = 0.5; x < 139; x += 2) {
+              expect(map.sample(x, y)).toBe(full.sample(x, y));
+            }
+          }
         }
       }
     } finally {
@@ -137,6 +142,54 @@ describe("cut topology", () => {
     expect(probes).toBeGreaterThan(0);
     // Even one probe per bounding-box cell would exceed this budget.
     expect(probes).toBeLessThan(layer.opacity.topology.length);
+  });
+
+  test("distant samples skip native tests, while nearby cuts and repairs keep their order", () => {
+    const map = layer.opacity;
+    let tests = 0;
+    map.counters = {
+      count(key, n = 1) {
+        if (key === "opacityPathTests") tests += n;
+      },
+    };
+    layer.cut(10, 10, 290, 290, { edge: "clean" });
+    expect(map.sample(200, 40)).toBe(1);
+    expect(tests).toBe(0);
+    expect(map.sample(200, 200)).toBe(0);
+    expect(tests).toBe(2);
+    layer.restore(200, 200, 10);
+    layer.cut(10, 290, 290, 10, { edge: "clean" });
+    expect(map.sample(200, 200)).toBe(1);
+    expect(map.sample(180, 180)).toBe(0);
+    layer.cut(290, 290, 10, 10, { edge: "clean" });
+    expect(map.sample(200, 200)).toBe(0);
+  });
+
+  test("a flattened cut still decides points missed by newer diagonals", () => {
+    layer.cut(20, 100, 100, 20, { edge: "clean" });
+    for (let i = 0; i < 33; i++) layer.cut(20, 20, 100, 100, { edge: "clean" });
+    expect(layer.opacityAt(90, 30)).toBe(0);
+    expect(layer.opacityAt(90, 45)).toBe(1);
+    layer.restore(90, 30, 8);
+    expect(layer.opacityAt(90, 30)).toBe(1);
+  });
+
+  test("missing or unsafe segment hints leave the entire box eligible", () => {
+    const map = layer.opacity;
+    const nicks = new Path2D();
+    nicks.rect(70, 10, 10, 10);
+    const box = { x0: 0, y0: 0, x1: 100, y1: 100 };
+    const band = { x1: 0, y1: 0, dx: 90, dy: 90, length: Math.hypot(90, 90), radius: 3 };
+    for (const [bounds, hint] of [
+      [box, undefined],
+      [box, { ...band, length: 0 }],
+      [box, { ...band, dy: Infinity }],
+      [{ ...box, x1: 1e9 }, band],
+    ]) {
+      map.restoreAll();
+      map.removeCut(new Path2D(), nicks, 6, bounds, hint);
+      expect(map.sample(75, 15)).toBe(0);
+    }
   });
 });
 
