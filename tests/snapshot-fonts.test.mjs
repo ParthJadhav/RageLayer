@@ -1,7 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import "./support/dom.mjs";
 import { ContentLayer } from "../src/content.ts";
-import { fontCSS } from "../src/snapshot.ts";
+import { fontCSS as prepareFonts } from "../src/snapshot.ts";
+
+async function fontCSS(root, filter) {
+  const read = await prepareFonts(root, filter);
+  return read();
+}
 
 const originalFetch = globalThis.fetch;
 const createHTMLDocument = document.implementation.createHTMLDocument;
@@ -260,6 +265,29 @@ test("switching to an already loaded family during a fetch defers discovery to t
   ]);
 });
 
+test("the font CSS is revalidated after cloning even when options were read earlier", async () => {
+  serve();
+  const root = fixture([face({ status: "loaded" }), face({ family: "Other", status: "loaded" })], {
+    cssRules: [rule('url("first")'), rule('url("second")', { "font-family": "Other" })],
+  });
+  const read = await prepareFonts(root, () => true);
+  expect(read()).toContain("data:font/woff2");
+  root.style.fontFamily = "Other";
+  expect(read()).toBeUndefined();
+  expect(read()).toBeUndefined();
+});
+
+test("replacing a face with the same descriptors invalidates the prepared CSS", async () => {
+  serve();
+  const old = face({ status: "loaded" });
+  const root = fixture([old], { cssRules: [rule('url("old")')] });
+  const read = await prepareFonts(root, () => true);
+  expect(read()).toContain("data:font/woff2");
+  root.ownerDocument.fonts.delete(old);
+  root.ownerDocument.fonts.add({ ...old });
+  expect(read()).toBeUndefined();
+});
+
 // Model browser-specific CSSOM behavior absent from happy-dom.
 function detachedSheets(...sheets) {
   document.implementation.createHTMLDocument = () => ({
@@ -338,7 +366,7 @@ test("a late response after abort skips the family recheck and leaves a fresh ca
   root.append(document.createElement("span"));
   const controller = new AbortController();
   const seen = [];
-  const pending = fontCSS(
+  const pending = prepareFonts(
     root,
     (node) => {
       seen.push(node);

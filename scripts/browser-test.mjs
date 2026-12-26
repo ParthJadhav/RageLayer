@@ -942,6 +942,41 @@ const checks = [
     },
   },
   {
+    name: "snapshot fonts recheck the stylesheet when cloning replaces a face",
+    async run(run) {
+      const result = await run(`(async () => {
+        const frame = document.createElement("iframe");
+        // No text, so the browser won't start a new font load. Only the
+        // rasterizer requests bytes, and the face keeps the same family.
+        frame.srcdoc = '<!doctype html><style>@font-face{font-family:Probe;src:url(/old.woff2)}</style>' +
+          '<body style="font-family:Probe;height:200px">' +
+          '<script type="module">import {RageLayerEngine} from "/dist/index.js";' +
+          'window.paths = [];' +
+          'window.fetch = async url => { paths.push(String(url)); return new Response("font"); };' +
+          'document.body.cloneNode = function(deep) {' +
+          '  const sheet = document.querySelector("style");' +
+          '  sheet.textContent = sheet.textContent.replace("old.woff2","new.woff2");' +
+          '  return Node.prototype.cloneNode.call(this,deep);' +
+          '};' +
+          'window.engine = new RageLayerEngine({captureMode:"snapshot",surface:false});</script>';
+        document.documentElement.append(frame);
+        try {
+          await new Promise(resolve => frame.onload = resolve);
+          const {engine, paths} = frame.contentWindow;
+          const mode = await engine.whenReady();
+          engine.dispose();
+          return {mode, paths};
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      assert(
+        result.mode === "snapshot" && result.paths.some((url) => url.endsWith("/new.woff2")),
+        JSON.stringify(result),
+      );
+    },
+  },
+  {
     name: "snapshot fonts follow cross-origin imports and skip excluded subtrees",
     async run(run) {
       // Only a browser can parse @import in a detached document. A second

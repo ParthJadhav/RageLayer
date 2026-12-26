@@ -404,7 +404,7 @@ export class ContentLayer {
     if (this.disposed) return;
     const { toCanvas, fontCSS } = await import("./snapshot");
     if (this.disposed) return;
-    const fontEmbedCSS =
+    const fonts =
       options.fontFilter &&
       (await fontCSS(root, options.fontFilter, this.fontRequests.signal).catch(() => undefined));
     if (this.disposed) return;
@@ -421,7 +421,11 @@ export class ContentLayer {
     let raster: HTMLCanvasElement;
     try {
       raster = await toCanvas(root, {
-        fontEmbedCSS,
+        // html-to-image reads this after cloning. If fonts changed while
+        // cloning, let the rasterizer use the styles on its filtered clone.
+        get fontEmbedCSS() {
+          return fonts?.();
+        },
         width: source.width,
         height: source.height,
         pixelRatio: this.dpr,
