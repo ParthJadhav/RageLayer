@@ -275,8 +275,24 @@ export class RageLayerElement extends ElementBase {
     this.teardown();
   }
 
-  attributeChangedCallback() {
-    if (!this.isConnected) return;
+  attributeChangedCallback(
+    name?: string,
+    oldValue?: string | null,
+    newValue?: string | null,
+    namespace?: string | null,
+  ) {
+    // During upgrade, attributes can be reported before connectedCallback.
+    // The first setup reads them all together.
+    if (!this.isConnected || !this.session || namespace) return;
+    if (name === "initial-tool" && oldValue === newValue) return;
+    if (name === "sound") {
+      // Only presence matters. Rewriting the value must not undo a visitor's
+      // mute choice. Match the config spread in setup, even for undefined.
+      if (oldValue !== null && newValue !== null) return;
+      if (Object.prototype.propertyIsEnumerable.call(this.config, "soundEnabled")) return;
+      this.session.model.setSound(newValue !== null);
+      return;
+    }
     this.teardown();
     this.setup();
   }
