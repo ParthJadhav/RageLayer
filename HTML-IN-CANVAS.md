@@ -143,9 +143,9 @@ and three of them generalise to us:
    renders your markup as a canvas child in JSX, so it can draw it directly. Works when the canvas
    is the thing rendering your markup; does **not** generalise to "destroy the page you are already
    on", which is our problem. See §3 for what we do instead.
-2. **`canvas.onpaint` + `requestPaint()`** rather than polling. Chrome fires `onpaint` when the
-   canvas's element content needs repainting; the handler is just
-   `ctx.reset(); ctx.drawElementImage(content, 0, 0)`. **Adopted** — see §3.1.
+2. **`canvas.onpaint` + `requestPaint()`**. Chrome fires `onpaint` when the canvas's element
+   content needs repainting. **Adapted** — we request a fresh paint record but draw the mirror
+   only on capture and refresh (see §3.1).
 3. **The 2D canvas is a source texture, not the thing on screen.** It is uploaded with
    `texImage2D(…, sourceCanvas)` and a WebGL canvas is what sits in the DOM; every effect is a
    fragment shader over that texture. **Adopted** — see `surface.ts`, and §6.
@@ -184,11 +184,14 @@ The clock in the site hero therefore keeps ticking under the destruction until y
 region — that is the demo, and it is delivered by cheap re-capture rather than by the canvas
 holding live DOM.
 
-### 3.1 Repaint instead of re-clone (canvasui.dev's `onpaint`)
+### 3.1 Repaint the mounted clone on demand
 
-The clone is ~90% of a refresh. canvas-ui never pays it, because it mounts its content once and
-lets Chrome drive redraws through `onpaint`. We can do the same to the *mirror*: mount the pruned
-clone once, register `onpaint`, and refresh with a bare `drawElementImage`.
+The clone is ~90% of a refresh. On browsers with paint events we mount the pruned clone once
+and draw it with `drawElementImage` when the refresh timer fires or the caller invokes
+`refreshContent()`. An animated element can trigger `onpaint` every frame. Drawing the mirror
+on each event would repeat a full-page draw between refreshes, while the visible layer only
+copies pixels from the mirror at refresh time. With `liveRefreshMs: 0`, the mirror stays mounted
+and animations advance without extra draws between manual refreshes.
 
 That changes what the mirror should do about animations. The re-clone path has to **freeze** them
 (`freezeAnimations`) — a fresh clone restarts every animation from t=0, so an un-frozen twin

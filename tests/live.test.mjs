@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { LiveContentSource, mutationTouchesCapture } from "../src/live.ts";
 import "./support/dom.mjs";
 
@@ -134,6 +134,40 @@ describe("LiveContentSource staleness", () => {
     const { source } = await capturedPage();
     expect(document.querySelector('canvas[content="drawable"] > [drawable]')).not.toBeNull();
     expect(source.canRepaint).toBe(true);
+  });
+
+  test("browser paints between refreshes do not redraw the mirror", async () => {
+    const draw = spyOn(CanvasRenderingContext2D.prototype, "drawElementImage");
+    try {
+      const { source } = await capturedPage();
+      const host = document.querySelector('canvas[content="drawable"]');
+      const clone = host.firstElementChild;
+      // Simulate Chrome reporting an animation frame, then the paint requested by repaint().
+      host.onpaint?.();
+      expect(draw).toHaveBeenCalledTimes(1);
+      expect(source.repaint()).toBe(host);
+      host.onpaint?.();
+      expect(draw).toHaveBeenCalledTimes(2);
+      expect(host.firstElementChild).toBe(clone);
+    } finally {
+      draw.mockRestore();
+    }
+  });
+
+  test("a lost paint record disables reuse until the next capture", async () => {
+    const { source } = await capturedPage();
+    const draw = spyOn(CanvasRenderingContext2D.prototype, "drawElementImage");
+    try {
+      draw.mockImplementationOnce(() => {
+        throw new Error("no record");
+      });
+      expect(source.repaint()).toBeNull();
+      expect(source.canRepaint).toBe(false);
+      expect(source.repaint()).toBeNull();
+      expect(draw).toHaveBeenCalledTimes(1);
+    } finally {
+      draw.mockRestore();
+    }
   });
 
   test("a mutation inside a filtered-out element leaves the mirror repaintable", async () => {
