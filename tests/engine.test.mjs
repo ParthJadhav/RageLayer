@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { ContentLayer } from "../src/content.ts";
 import { RageLayerEngine } from "../src/engine.ts";
-import { broom, hammer } from "../src/tools.ts";
+import { hammer } from "../src/tools.ts";
 import {
   flushResizeObservers,
   makeCanvas,
@@ -322,7 +322,8 @@ describe("tool registration", () => {
     expect(engine.frameClockSleeping).toBe(false);
   });
 
-  test("copies, ticking tools and the animated Broom keep their held frames", () => {
+  test("copies, ticking tools and the animated Broom keep their held frames", async () => {
+    const { broom } = await import("../src/tools.ts");
     const ticking = { ...hammer, tick() {}, hasPendingWork: () => false };
     for (const tool of [{ ...hammer }, ticking, broom]) {
       const engine = holdOverVoid(tool);
