@@ -37,7 +37,7 @@ function isFixedSizeMenu(select: HTMLSelectElement) {
 // A sheet inside the serialized subtree could restyle the clone based on
 // option count (e.g. :has) or override the copied dimensions. Shadow trees,
 // frames and SVG references can bring in sheets from outside that subtree.
-function mayCopyStyles(root: HTMLElement) {
+export function mayCopyStyles(root: HTMLElement) {
   if (root.shadowRoot || root.querySelector("style, link, iframe, slot, use")) return true;
   for (const node of root.querySelectorAll("*")) {
     if (node.shadowRoot) return true;

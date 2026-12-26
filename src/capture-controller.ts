@@ -34,7 +34,7 @@ import { harvestElements, type PageElement } from "./elements";
 import { LiveContentSource, supportsLiveCapture } from "./live";
 import type { Overlay } from "./overlay";
 import type { PerfCounterSink } from "./perf-counters";
-import { makeSelectFilter } from "./snapshot-select";
+import { makeSelectFilter, mayCopyStyles } from "./snapshot-select";
 import { DEFAULT_SURFACE_PARAMS, type SurfaceParams } from "./surface";
 import { buildTextMask } from "./textmask";
 import type { CaptureMode, CaptureStatus, EngineErrorScope } from "./types";
@@ -83,6 +83,59 @@ export interface CaptureHost {
  * page that never stops changing size still opens, one resize behind.
  */
 const MAX_RESIZE_RETRIES = 3;
+
+function hasPlainContent(box: HTMLElement, font: string) {
+  // Keep definitions, reference targets, controls and other special elements.
+  // Even plain rows can contribute image requests or a font to the snapshot.
+  if (box.closest('bdi, [dir="auto" i]')) return false;
+  for (const child of box.querySelectorAll("*")) {
+    if (
+      !(child instanceof HTMLElement) ||
+      !/^(div|section|p|span|b|strong|i|em|small|a|ul|ol|li|br)$/.test(child.localName) ||
+      child.matches("[id], [name], [is]")
+    ) {
+      return false;
+    }
+    const style = getComputedStyle(child);
+    if (
+      style.fontFamily !== font ||
+      (style.backgroundImage && style.backgroundImage !== "none") ||
+      (style.maskImage && style.maskImage !== "none")
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function makeSnapshotFilter(root: HTMLElement) {
+  const include = makeSelectFilter(root);
+  const empty = new WeakSet<Element>();
+  let canPrune: boolean | undefined;
+  return (node: Node) => {
+    if (node.parentElement && empty.has(node.parentElement)) return false;
+    if (!include(node)) return false;
+    // Keep the container itself. html-to-image asks about each child before
+    // descending, so rejecting just the direct children cuts off that walk.
+    if (
+      canPrune !== false &&
+      node instanceof HTMLElement &&
+      /^(div|section|article|aside|nav|ul|ol)$/.test(node.localName) &&
+      !node.hasAttribute("is") &&
+      node.childElementCount
+    ) {
+      const style = getComputedStyle(node);
+      if (
+        style.display === "none" &&
+        (canPrune ??= !mayCopyStyles(root)) &&
+        hasPlainContent(node, style.fontFamily)
+      ) {
+        empty.add(node);
+      }
+    }
+    return true;
+  };
+}
 
 export class CaptureController {
   /** Non-null once a capture has been attempted; `ready` once one succeeded. */
@@ -333,7 +386,7 @@ export class CaptureController {
     layer.live = false;
     const filter =
       this.settings.filter === defaultCaptureFilter
-        ? makeSelectFilter(this.root!)
+        ? makeSnapshotFilter(this.root!)
         : this.settings.filter;
     await layer.capture(this.root!, geometry.width, geometry.height, filter, {
       source: geometry.source,

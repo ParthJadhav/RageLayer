@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { defaultCaptureFilter } from "../src/capture.ts";
 import { CaptureController } from "../src/capture-controller.ts";
 import { ContentLayer } from "../src/content.ts";
 import { Overlay } from "../src/overlay.ts";
@@ -73,6 +74,88 @@ afterEach(() => {
 });
 
 describe("CaptureController", () => {
+  // html-to-image keeps the root and asks about each child before cloning it.
+  // Record that walk at the snapshot boundary without relying on SVG decode.
+  async function snapshot(root, filter = defaultCaptureFilter) {
+    const { controller, events } = makeController({ root, filter });
+    const layer = makeLayer();
+    const kept = [];
+    layer.capture = async (node, _width, _height, include) => {
+      function visit(parent) {
+        for (const child of parent.childNodes) {
+          if (!include(child)) continue;
+          kept.push(child);
+          visit(child);
+        }
+      }
+      visit(node);
+    };
+    controller.install(layer);
+    await controller.capture();
+    controller.dispose();
+    expect(events.errors).toEqual([]);
+    return kept;
+  }
+
+  test("only the default snapshot skips plain content inside display:none containers", async () => {
+    const root = document.createElement("main");
+    root.innerHTML = `<section style="display:none">text<div><b>Row</b></div></section><aside data-ragelayer-ignore></aside>`;
+    document.body.append(root);
+    const box = root.firstElementChild;
+    const row = box.firstElementChild;
+    expect(await snapshot(root)).toEqual([box]);
+    expect(defaultCaptureFilter(row)).toBe(true);
+    expect(await snapshot(root, (node) => defaultCaptureFilter(node))).toContain(row);
+
+    box.hidden = true;
+    box.style.display = "block";
+    expect(await snapshot(root)).toContain(row);
+    box.hidden = false;
+    box.style.visibility = "hidden";
+    row.style.visibility = "visible";
+    expect(await snapshot(root)).toContain(row);
+  });
+
+  test("snapshot keeps references, resources and special content in hidden branches", async () => {
+    const root = document.createElement("main");
+    document.body.append(root);
+    for (const content of [
+      '<span id="target">label</span>',
+      '<svg><defs id="symbol"></defs></svg>',
+      '<span style="background-image:url(/tile.png)">tile</span>',
+      '<span style="font-family:monospace">code</span>',
+      "<select><option>choice</option></select>",
+      "<slot></slot>",
+    ]) {
+      root.innerHTML = `<div style="display:none"><b>Row</b>${content}</div>`;
+      expect(await snapshot(root)).toContain(root.querySelector("b"));
+    }
+  });
+
+  test("closed details and datalists keep their children", async () => {
+    const root = document.createElement("main");
+    root.innerHTML = `<details><summary>More</summary><div>Expandable</div></details>
+      <input type="range" list="ticks"><datalist id="ticks"><option value="20"></option></datalist>`;
+    document.body.append(root);
+    const kept = await snapshot(root);
+    for (const child of root.querySelectorAll("summary, div, option")) {
+      expect(kept).toContain(child);
+    }
+  });
+
+  test("copied styles and shadow trees can depend on hidden children elsewhere", async () => {
+    const root = document.createElement("main");
+    root.innerHTML = `<div style="display:none"><span>Row</span></div><section></section>`;
+    document.body.append(root);
+    const row = root.querySelector("span");
+    const host = root.lastElementChild;
+    host.innerHTML = "<style>main:has(div:empty) { color: red !important }</style>";
+    expect(await snapshot(root)).toContain(row);
+    host.replaceChildren();
+    host.attachShadow({ mode: "open" }).innerHTML = "<slot></slot>";
+    expect(await snapshot(root)).toContain(row);
+  });
+
   test("starts idle with no content", () => {
     const { controller } = makeController();
     expect(controller.captureStatus).toBe("idle");

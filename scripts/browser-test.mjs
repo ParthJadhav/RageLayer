@@ -838,8 +838,14 @@ const checks = [
         const { RageLayerEngine, defaultCaptureFilter } = await import('/dist/index.js');
         const root = document.createElement('div');
         root.style.cssText = 'position:absolute;top:0;left:0;width:700px;background:white';
-        root.innerHTML = '<select></select><b>After</b>';
+        root.innerHTML = '<select></select><b>After</b><section hidden><div>Row</div></section>';
         const select = root.firstChild;
+        const row = root.querySelector('section > div');
+        let rows = 0;
+        row.cloneNode = function(deep) {
+          rows++;
+          return Node.prototype.cloneNode.call(this, deep);
+        };
         for (let i = 0; i < 120; i++) select.add(new Option('Item ' + i, String(i)));
         select.lastChild.textContent = 'A much wider unselected label';
         select.options[3].value = '42';
@@ -866,14 +872,19 @@ const checks = [
         try {
           const image = await capture();
           const kept = cloned;
+          const keptRows = rows;
           const full = await capture(node => defaultCaptureFilter(node));
-          return { kept, full: cloned - kept, equal: image === full, index: select.selectedIndex };
+          return {
+            kept, full: cloned - kept, keptRows, fullRows: rows - keptRows,
+            equal: image === full, index: select.selectedIndex
+          };
         } finally {
           root.remove();
         }
       })()`);
       assert(result.equal && result.index === 42, `dropdown changed: ${JSON.stringify(result)}`);
       assert(result.kept === 3 && result.full === 120, `cloned: ${JSON.stringify(result)}`);
+      assert(result.keptRows === 0 && result.fullRows === 1, `hidden: ${JSON.stringify(result)}`);
     },
   },
   {
