@@ -32,6 +32,11 @@ import { defaultCaptureFilter, type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "
 export const hideLiveRoot = Symbol();
 export const firstRepaint = Symbol();
 
+// Native HTML elements that can host a shadow root. Custom elements always
+// take the full capture path, including those not yet upgraded.
+const SHADOW_HOST =
+  /^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/;
+
 /** Shape of the experimental 2D-context method we depend on. */
 type DrawElementImageCtx = CanvasRenderingContext2D & {
   drawElementImage(element: Element, dx: number, dy: number): void;
@@ -558,19 +563,12 @@ export class LiveContentSource {
 
   async [firstRepaint](): Promise<HTMLCanvasElement | null> {
     this.checkPendingMutations();
-    if (!this.canRepaint) return null;
+    const root = this.watched?.root;
+    if (!root || !this.canRepaint) return null;
     const clone = this.mounted!;
     // Inspect the pruned mirror: the real body also contains our own canvases.
-    // Form state, canvas pixels and custom element callbacks can all change the
-    // result of cloning without producing a mutation on the watched subtree.
+    // Form state and canvas pixels can change without a DOM mutation.
     if (!customElements.getName || clone.querySelector("input,textarea,select,canvas")) return null;
-    const elements = document.createTreeWalker(clone, NodeFilter.SHOW_ELEMENT);
-    do {
-      // A customized built-in created with { is } need not have an is attribute.
-      // Read the prototype because a form control can be named "constructor".
-      if (customElements.getName(Object.getPrototypeOf(elements.currentNode).constructor))
-        return null;
-    } while (elements.nextNode());
 
     // A CSSOM edit or a class change on <html> can precede refresh in the
     // same task. Drawing immediately would read the previous paint record.
@@ -597,13 +595,35 @@ export class LiveContentSource {
     });
     if (!painted) return null;
     this.checkPendingMutations();
-    // A fresh clone would already show the destination of an active transition.
+    // Seeking even a paused animation leaves no mutation. Let capture sync
+    // the clocks, and settle transitions, whenever either tree is animated.
     if (
       !this.canRepaint ||
-      clone.getAnimations({ subtree: true }).some((a) => a instanceof CSSTransition)
+      root.getAnimations({ subtree: true }).length ||
+      clone.getAnimations({ subtree: true }).length
     ) {
       return null;
     }
+    // Check the page after the wait. Attaching a shadow root to an existing
+    // element, or editing inside one, is invisible to the body observer.
+    const inert = document.createElement("template").content.ownerDocument;
+    const elements = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    do {
+      const el = elements.currentNode as Element;
+      // A customized built-in created with { is } need not have an is attribute.
+      if (
+        el.shadowRoot ||
+        el.localName.includes("-") ||
+        customElements.getName(Object.getPrototypeOf(el).constructor)
+      )
+        return null;
+      if (SHADOW_HOST.test(el.localName)) {
+        // A clonable closed root survives a shallow import and refuses an open
+        // root. The controller falls back on any exception. Use an inert document
+        // so copying shadow children cannot run custom element constructors.
+        inert.importNode(el, false).attachShadow({ mode: "open" });
+      }
+    } while (elements.nextNode());
     // We already requested a fresh record. repaint() would request another.
     return this.paint() ? host : null;
   }

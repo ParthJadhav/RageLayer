@@ -269,7 +269,49 @@ describe("LiveContentSource staleness", () => {
       }
     });
 
-    test("failed transition inspection falls back to a fresh clone", async () => {
+    for (const mode of ["open", "closed"]) {
+      test(`a clonable ${mode} shadow tree on a native host forces a fresh clone`, async () => {
+        const host = document.createElement("div");
+        const shadow = host.attachShadow({ mode, clonable: true });
+        shadow.textContent = "before";
+        document.body.append(host);
+        const source = await open();
+        const clone = source.mounted;
+        shadow.textContent = "after";
+        await engine.refreshContent();
+        expect(source.mounted).not.toBe(clone);
+        expect(shadow.textContent).toBe("after");
+      });
+    }
+
+    test("a shadow tree attached during the paint wait is captured", async () => {
+      const source = await open();
+      const refresh = engine.refreshContent();
+      const host = document.querySelector("main");
+      host.attachShadow({ mode: "open", clonable: true }).textContent = "new";
+      await refresh;
+      expect(source.mounted.querySelector("main").shadowRoot.textContent).toBe("new");
+    });
+
+    for (const side of ["page", "mirror"]) {
+      test(`seeking a paused animation on the ${side} forces clock synchronization`, async () => {
+        const source = await open();
+        const clone = source.mounted;
+        const target = side === "page" ? document.body : clone;
+        const animation = target.animate({ opacity: [0, 1] }, 3000);
+        animation.pause();
+        try {
+          animation.currentTime = 2250;
+          await engine.refreshContent();
+          expect(source.mounted).not.toBe(clone);
+        } finally {
+          animation.finished.catch(() => {});
+          animation.cancel();
+        }
+      });
+    }
+
+    test("failed animation inspection falls back to a fresh clone", async () => {
       const source = await open();
       const clone = source.mounted;
       clone.getAnimations = () => {
