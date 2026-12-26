@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { ContentLayer } from "../src/content.ts";
 import { RageLayerEngine } from "../src/engine.ts";
-import { hammer } from "../src/tools.ts";
+import { hammer, waterHose } from "../src/tools.ts";
 import {
   flushResizeObservers,
   makeCanvas,
@@ -479,6 +479,94 @@ describe("pointer dispatch", () => {
 
     expect(ups).toBe(0);
     expect(heldStates.at(-1)).toBe(false);
+  });
+
+  describe("surface uploads", () => {
+    function trackMarks(engine) {
+      const layer = new ContentLayer();
+      layer.adopt(makeCanvas(800, 600, "#fff"), 800, 600);
+      // The test DOM has no WebGL. Mount the shaded canvas and inspect what
+      // the engine submits to the renderer before its upload/merge step.
+      layer.renderer.available = true;
+      engine.contentLayer = layer;
+      const direct = [];
+      const bounded = [];
+      layer.renderer.markDirty = (x0, y0, x1, y1, reconcile) => {
+        (reconcile ? direct : bounded).push([(x0 + x1) / 2, (y0 + y1) / 2]);
+      };
+      return { direct, bounded, layer };
+    }
+
+    test("water marks its wash alone, then a quick hammer tap gets both pointer marks", () => {
+      const engine = armed(makeEngine(), waterHose);
+      const { direct, bounded } = trackMarks(engine);
+      const now = performance.now();
+      engine.container.dispatchEvent(pointerEvent("pointerdown", 400, 300));
+      engine.frame(now + 20);
+      engine.frame(now + 40);
+      window.dispatchEvent(pointerEvent("pointerup", 400, 300));
+      engine.frame(now + 60);
+      expect(bounded).toContainEqual([400, 300]);
+      expect(direct).toEqual([]);
+
+      armed(engine, hammer);
+      engine.container.dispatchEvent(pointerEvent("pointerdown", 100, 120));
+      window.dispatchEvent(pointerEvent("pointerup", 700, 500));
+      engine.frame(now + 80);
+      expect(direct).toEqual([
+        [100, 120],
+        [700, 500],
+      ]);
+    });
+
+    test("first access on release covers the press, and a cached context works after clear", () => {
+      let ctx;
+      let start;
+      const engine = armed(makeEngine(), {
+        id: "stamp",
+        onDown(_engine, event) {
+          start = event;
+        },
+        onUp(engine) {
+          ctx ??= engine.surfaceCtx;
+          ctx.fillRect(start.x, start.y, 5, 5);
+        },
+      });
+      const { direct } = trackMarks(engine);
+      engine.container.dispatchEvent(pointerEvent("pointerdown", 100, 120));
+      window.dispatchEvent(pointerEvent("pointerup", 700, 500));
+      engine.frame(performance.now() + 20);
+      expect(direct).toContainEqual([100, 120]);
+      expect(direct).toContainEqual([700, 500]);
+
+      engine.clear();
+      engine.strike(300, 300);
+      expect(direct).toContainEqual([300, 300]);
+    });
+
+    test("a caller can retain the concrete page canvas through engine.content", () => {
+      const engine = armed(makeEngine(), waterHose);
+      const { direct } = trackMarks(engine);
+      const ctx = engine.content.surface.getContext("2d");
+      engine.container.dispatchEvent(pointerEvent("pointerdown", 300, 300));
+      ctx.fillRect(300, 300, 5, 5);
+      engine.frame(performance.now() + 20);
+      expect(direct).toContainEqual([300, 300]);
+    });
+
+    test("a context cached from the 2D fallback remains covered after GL recovery", () => {
+      let ctx;
+      const engine = armed(makeEngine(), {
+        id: "stamp",
+        onDown: (_engine, event) => ctx.fillRect(event.x, event.y, 5, 5),
+      });
+      const { layer, direct } = trackMarks(engine);
+      layer.renderer.available = false;
+      ctx = layer.canvas.getContext("2d");
+      layer.renderer.available = true;
+      engine.strike(200, 250);
+      expect(direct).toEqual([[200, 250]]);
+    });
   });
 
   describe("scrolling under a still pointer", () => {

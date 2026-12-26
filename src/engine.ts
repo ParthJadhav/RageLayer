@@ -3,7 +3,7 @@ import { BugSwarm } from "./bugs-sim";
 import { defaultCaptureFilter, MAX_CAPTURE_HEIGHT } from "./capture";
 import { CaptureController, type CaptureHost } from "./capture-controller";
 import { type ComboEvent, ComboTracker, type InteractionKind } from "./combos";
-import type { ContentCheckpoint, ContentLayer } from "./content";
+import { type ContentCheckpoint, type ContentLayer, exposedSurfaces } from "./content";
 import { atopAsOver } from "./ctx-proxy";
 import { drawPaintStreak } from "./decals";
 import { elementAt, type PageElement } from "./elements";
@@ -76,9 +76,8 @@ const HEAT_SCALE = 8;
  * The content surface re-uploads by dirty rectangle, and a tool painting a
  * decal straight into `surfaceCtx` never tells it which pixels moved. Rather
  * than make that bookkeeping every tool author's problem, the engine assumes
- * anything a gesture paints lands within this reach of the pointer — true of
- * every built-in decal, and cheap enough to pay unconditionally. Marks that
- * land further out (paint splashes, lightning channels) call `markSurface`.
+ * a direct draw lands within this reach of the pointer. Marks that land
+ * further out (paint splashes, lightning channels) call `markSurface`.
  */
 const TOOL_DECAL_REACH = 96;
 interface EngineHistoryEntry extends DestructionHistoryEntry {
@@ -412,7 +411,10 @@ export class RageLayerEngine implements RageLayerEngineApi {
     return this.damageCtx;
   }
   get content(): ContentApi | null {
-    return this.contentLayer?.ready ? this.contentLayer : null;
+    const layer = this.contentLayer;
+    // The concrete layer also gives JavaScript callers access to ctx and surface.
+    if (layer) exposedSurfaces.add(layer);
+    return layer;
   }
   private get qualityProfile(): QualityProfile {
     return QUALITY_PROFILES[this.qualityTier];
@@ -568,6 +570,8 @@ export class RageLayerEngine implements RageLayerEngineApi {
     this.requestFrame();
   }
 
+  private readonly pendingToolMarks: number[] = [];
+
   /**
    * Safety net for decals painted straight into `surfaceCtx` by a tool, which
    * the content layer cannot observe. Every built-in decal lands within this
@@ -575,7 +579,27 @@ export class RageLayerEngine implements RageLayerEngineApi {
    * up; anything further out marks itself via `markSurface`.
    */
   private markToolReach(x: number, y: number) {
-    this.contentLayer?.markSurface(x, y, TOOL_DECAL_REACH, true);
+    const layer = this.contentLayer;
+    if (!layer) return;
+    // A snapshot's own edits report their bounds. Keep a press and release
+    // until presentation in case a tool first gets the context later in this
+    // frame. Extra events and live decal recording keep the immediate path.
+    if (!layer.live && !exposedSurfaces.has(layer) && this.pendingToolMarks.length < 4) {
+      this.pendingToolMarks.push(x, y);
+      return;
+    }
+    layer.markSurface(x, y, TOOL_DECAL_REACH, true);
+  }
+
+  private flushToolMarks() {
+    const pending = this.pendingToolMarks;
+    const layer = this.contentLayer;
+    if (layer && exposedSurfaces.has(layer)) {
+      for (let i = 0; i < pending.length; i += 2) {
+        layer.markSurface(pending[i], pending[i + 1], TOOL_DECAL_REACH, true);
+      }
+    }
+    pending.length = 0;
   }
 
   /**
@@ -1827,6 +1851,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
     if (this.pointerDown && this.activeTool) {
       this.markToolReach(this.pointer.x, this.pointer.y);
     }
+    if (this.pendingToolMarks.length) this.flushToolMarks();
     // Push page damage to the screen before the effects layer draws over it.
     const surfaceStartedAt = performance.now();
     // A safety-net reconcile is a document-sized correctness sweep. Defer it
