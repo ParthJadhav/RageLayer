@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import {
   defaultCaptureFilter,
   measureCapture,
@@ -195,10 +195,14 @@ describe("pinFixedDescendants", () => {
     const release = pinFixedDescendants(root);
 
     expect(nav.style.position).toBe("absolute");
+    expect(nav.style.width).toBe("200px");
+    expect(nav.style.height).toBe("40px");
 
     release();
 
     expect(nav.style.position).toBe("fixed");
+    expect(nav.style.width).toBe("");
+    expect(nav.style.height).toBe("");
   });
 
   /**
@@ -223,6 +227,28 @@ describe("pinFixedDescendants", () => {
     };
     return element;
   }
+
+  test("sticky headers only read offset sizes during the initial zero-size check", () => {
+    const readWidth = mock(() => 1000);
+    const readHeight = mock(() => 40);
+    const headers = Array.from({ length: 100 }, () => {
+      const header = stickyBox(document.body, { stuck: 0, natural: -780 });
+      Object.defineProperties(header, {
+        offsetWidth: { get: readWidth },
+        offsetHeight: { get: readHeight },
+      });
+      return header;
+    });
+
+    const release = pinFixedDescendants(document.body);
+
+    expect(headers.every((header) => header.style.position === "relative")).toBe(true);
+    // A nonzero width short-circuits the check. Reading sizes again between
+    // position writes would force layout once per header.
+    expect(readWidth).toHaveBeenCalledTimes(headers.length);
+    expect(readHeight).not.toHaveBeenCalled();
+    release();
+  });
 
   test("a stuck header keeps its place on screen and its space in the layout", () => {
     const root = document.createElement("main");
