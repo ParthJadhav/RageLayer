@@ -1,5 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "tsdown";
@@ -91,7 +99,9 @@ rmSync(publicDemo, { recursive: true, force: true });
 rmSync(publicDist, { recursive: true, force: true });
 rmSync(publicScreenshots, { recursive: true, force: true });
 mkdirSync(publicDemo, { recursive: true });
-cpSync(resolve(root, "demo/index.html"), resolve(publicDemo, "index.html"));
+// VitePress serves docs/public at the site root. The standalone demo runs from the repo root.
+const demo = readFileSync(resolve(root, "demo/index.html"), "utf8");
+writeFileSync(resolve(publicDemo, "index.html"), demo.replaceAll("../docs/public/", "../"));
 cpSync(resolve(root, "docs/screenshots"), publicScreenshots, { recursive: true });
 await bundleDemoPackage();
 
