@@ -14,9 +14,10 @@
  * pieces the chainsaw has disconnected from the rest of the page.
  */
 
+import { appendPoly, polygonBounds } from "./cutout";
 import { TAU } from "./math";
 import type { PerfCounterSink } from "./perf-counters";
-import { appendPoly, pointInPolygon, polygonBounds } from "./topology";
+import { pointInPolygon } from "./topology";
 
 /** Coarse enough to resolve the chainsaw's 4–7px kerf, compact enough for tall pages. */
 const TOPOLOGY_CELL = 3;
@@ -161,13 +162,13 @@ export class OpacityMap {
   private baseAlpha: Uint8Array | null = null;
   private operations: (OpacityOperation | undefined)[] = [];
   private cells = new Map<number, number[]>();
-  private tileBytes = 0;
   /** Resolved old wounds at map resolution: 255 where material was removed. */
   private removed: Uint8Array | null = null;
   private removedCanvas: HTMLCanvasElement | null = null;
   private removedCtx: CanvasRenderingContext2D | null = null;
   private scaleX = 1;
   private scaleY = 1;
+  private tileBytes = 0;
   private mapWidth = 0;
   private mapHeight = 0;
   private cols = 1;
@@ -201,7 +202,9 @@ export class OpacityMap {
     this.scaleX = mapWidth / width;
     this.scaleY = mapHeight / height;
     this.cols = Math.max(1, Math.ceil(width / 128));
-    this.clearOperations();
+    this.operations.length = 0;
+    this.cells.clear();
+    this.dropRemovedPlane();
 
     // Preserve transparent areas in unusual captures instead of assuming that
     // every pristine page is opaque. This one downscaled read happens during
@@ -233,13 +236,10 @@ export class OpacityMap {
   }
 
   remove(path: Path2D, bounds: OpacityBounds, topologyPolygons?: number[][]) {
-    const operation = { restores: false, bounds, fill: path } satisfies OpacityOperation;
     if (topologyPolygons) {
       for (const polygon of topologyPolygons) this.rasterizeTopologyPolygon(polygon);
-      this.add(operation, true);
-      return;
     }
-    this.add(operation);
+    this.add({ restores: false, bounds, fill: path }, !!topologyPolygons);
   }
 
   /** Only for a detached outline we trace ourselves. A public carveShape
@@ -248,6 +248,7 @@ export class OpacityMap {
     const fill = new Path2D();
     appendPoly(fill, points);
     const tiles = islandTiles(points, bounds, 32768 - this.tileBytes);
+    if (tiles) this.tileBytes += tiles.grid.length;
     this.rasterizeTopologyPolygon(points);
     this.add({ restores: false, bounds, fill, tiles }, true);
     // Don't hand a mutable reference to the cached path to the drawing context.
@@ -337,7 +338,9 @@ export class OpacityMap {
   }
 
   restoreAll() {
-    this.clearOperations();
+    this.operations.length = 0;
+    this.cells.clear();
+    this.dropRemovedPlane();
     if (this.maskCells.length === this.pristineMask.length) {
       this.maskCells.set(this.pristineMask);
     }
@@ -348,7 +351,9 @@ export class OpacityMap {
   restoreState(source: HTMLCanvasElement) {
     const base = this.baseAlpha;
     if (!base || this.mapWidth <= 0 || this.mapHeight <= 0) return;
-    this.clearOperations();
+    this.operations.length = 0;
+    this.cells.clear();
+    this.dropRemovedPlane();
 
     this.raster.width = this.mapWidth;
     this.raster.height = this.mapHeight;
@@ -386,17 +391,7 @@ export class OpacityMap {
     }
     if (this.maskCells.length === this.pristineMask.length) {
       this.maskCells.set(this.pristineMask);
-      const removed = this.removed;
-      if (removed) {
-        for (let my = 0; my < this.mapHeight; my++) {
-          const tileRow = Math.min(this.maskRows - 1, Math.floor(my / this.scaleY / 128));
-          for (let mx = 0, src = my * this.mapWidth; mx < this.mapWidth; mx++, src++) {
-            if (removed[src] === 0) continue;
-            const tileCol = Math.min(this.cols - 1, Math.floor(mx / this.scaleX / 128));
-            this.maskCells[tileRow * this.cols + tileCol] = 1;
-          }
-        }
-      }
+      if (this.removed) this.seedMaskFromAlpha(this.maskCells, this.removed);
     }
     this.rebuildTopology();
     if (this.removed) {
@@ -491,11 +486,13 @@ export class OpacityMap {
     return true;
   }
 
-  private seedMaskFromAlpha(target: Uint8Array, alpha: Uint8Array, minOpaque: number) {
+  // With no pristine threshold the input is the removed plane instead:
+  // every nonzero value marks a possible hole.
+  private seedMaskFromAlpha(target: Uint8Array, alpha: Uint8Array, minOpaque?: number) {
     for (let my = 0; my < this.mapHeight; my++) {
       const tileRow = Math.min(this.maskRows - 1, Math.floor(my / this.scaleY / 128));
       for (let mx = 0, src = my * this.mapWidth; mx < this.mapWidth; mx++, src++) {
-        if (alpha[src] >= minOpaque) continue;
+        if (minOpaque === undefined ? !alpha[src] : alpha[src] >= minOpaque) continue;
         const tileCol = Math.min(this.cols - 1, Math.floor(mx / this.scaleX / 128));
         target[tileRow * this.cols + tileCol] = 1;
       }
@@ -513,7 +510,9 @@ export class OpacityMap {
 
   dispose() {
     this.baseAlpha = null;
-    this.clearOperations();
+    this.operations.length = 0;
+    this.cells.clear();
+    this.dropRemovedPlane();
     this.topology = new Uint8Array(0);
     this.topologyCols = this.topologyRows = 0;
     this.maskCells = new Uint8Array(0);
@@ -542,7 +541,6 @@ export class OpacityMap {
       this.operations[index] = undefined;
       return;
     }
-    if (operation.tiles) this.tileBytes += operation.tiles.grid.length;
     // The refcount must be final before any flatten below can decrement it.
     operation.cells = (x1 - x0 + 1) * (y1 - y0 + 1);
     for (let ty = y0; ty <= y1; ty++) {
@@ -594,6 +592,12 @@ export class OpacityMap {
         // Removes accumulate opacity; restores erase it, exactly mirroring the
         // "latest op wins" walk this plane replaces for flattened history.
         ctx.globalCompositeOperation = op.restores ? "destination-out" : "source-over";
+        // Retire the cache as soon as any part of this island flattens.
+        // Cells still referencing the path simply resume native tests.
+        if (op.tiles) {
+          this.tileBytes -= op.tiles.grid.length;
+          op.tiles = undefined;
+        }
         ctx.fill(op.fill);
         if (op.stroke) {
           ctx.lineWidth = op.lineWidth ?? 1;
@@ -620,17 +624,12 @@ export class OpacityMap {
     for (const index of list) {
       const op = this.operations[index]!;
       op.cells = (op.cells ?? 1) - 1;
-      if (op.cells === 0) {
-        if (op.tiles) this.tileBytes -= op.tiles.grid.length;
-        this.operations[index] = undefined;
-      }
+      if (op.cells === 0) this.operations[index] = undefined;
     }
     list.length = 0;
   }
 
-  private clearOperations() {
-    this.operations.length = 0;
-    this.cells.clear();
+  private dropRemovedPlane() {
     this.tileBytes = 0;
     this.removed = null;
     if (this.removedCanvas) {

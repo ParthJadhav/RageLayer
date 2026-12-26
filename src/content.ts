@@ -25,6 +25,7 @@
 
 import { type PageBackdrop, pickPixelRatio, pinFixedDescendants } from "./capture";
 import { teeContexts } from "./ctx-proxy";
+import { carveIsland } from "./cutout";
 import { rand, TAU } from "./math";
 import { type OpacityBounds, OpacityMap } from "./opacity-map";
 import type { PerfCounterSink } from "./perf-counters";
@@ -78,9 +79,6 @@ export interface CaptureOptions {
   /** The backdrop the browser paints behind the root (see `resolvePageBackdrop`). */
   backdrop?: PageBackdrop;
 }
-
-// Engine-only entry point. Public carveShape accepts arbitrary mutable paths.
-export const carveIsland = Symbol("carveIsland");
 
 export class ContentLayer {
   /**

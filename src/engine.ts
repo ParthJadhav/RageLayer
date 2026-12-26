@@ -3,8 +3,9 @@ import { BugSwarm } from "./bugs-sim";
 import { defaultCaptureFilter, MAX_CAPTURE_HEIGHT } from "./capture";
 import { CaptureController, type CaptureHost } from "./capture-controller";
 import { type ComboEvent, ComboTracker, type InteractionKind } from "./combos";
-import { type ContentCheckpoint, type ContentLayer, carveIsland } from "./content";
+import type { ContentCheckpoint, ContentLayer } from "./content";
 import { atopAsOver } from "./ctx-proxy";
+import { appendPoly, carveIsland, polygonBounds } from "./cutout";
 import { drawPaintStreak } from "./decals";
 import { elementAt, type PageElement } from "./elements";
 import { type ResolvedEngineOptions, resolveEngineOptions } from "./engine-options";
@@ -42,7 +43,7 @@ import { createPointerInput } from "./pointer-input";
 import type { PointerInputController } from "./pointer-input-host";
 import { PostFX } from "./postfx";
 import { blit, clearSpriteCache, sprites } from "./sprites";
-import { appendPoly, polygonArea2, polygonBounds } from "./topology";
+import { polygonArea2 } from "./topology";
 import type {
   CaptureMode,
   CaptureStatus,
@@ -1381,7 +1382,13 @@ export class RageLayerEngine implements RageLayerEngineApi {
     });
     let released = 0;
     for (const polygon of polygons) {
-      if (this.releaseCutout(polygon, true)) released++;
+      // An override may reject or replace the outline. Only the built-in
+      // implementation can carry our geometry guarantee into hit testing.
+      const cutout = this.cutout;
+      if (
+        cutout === originalCutout ? this.releaseCutout(polygon, true) : cutout.call(this, polygon)
+      )
+        released++;
     }
     return released;
   }
@@ -2478,3 +2485,6 @@ export class RageLayerEngine implements RageLayerEngineApi {
     this.sound.loop("fire", Math.min(1, this.fire.totalIntensity / 4) * 0.5);
   }
 }
+
+// Keep the original identity even if a host patches the prototype.
+const originalCutout = RageLayerEngine.prototype.cutout;
