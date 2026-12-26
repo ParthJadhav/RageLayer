@@ -1223,6 +1223,160 @@ const checks = [
     },
   },
   {
+    name: "the demo links to the package from outside the destructible page",
+    async run(run) {
+      const result = await run(`(() => {
+        const link = document.querySelector('#rl-get a');
+        const box = link.getBoundingClientRect();
+        return {
+          href: link.href,
+          target: link.target,
+          rel: link.rel,
+          text: link.textContent,
+          ignored: Boolean(link.closest('#rl-host[data-ragelayer-ignore]')),
+          insideBar: Boolean(link.closest('#rl-bar')),
+          reachable: document.elementFromPoint(
+            box.left + box.width / 2,
+            box.top + box.height / 2,
+          ) === link,
+          fontSizes: ['#rl-name', '#rl-get a', '#rl-command'].map(
+            (selector) => getComputedStyle(document.querySelector(selector)).fontSize,
+          ),
+        };
+      })()`);
+
+      assert(
+        result.href === "https://github.com/ParthJadhav/RageLayer",
+        `the package link goes to ${result.href}`,
+      );
+      assert(result.text === "Get RageLayer", `the package link says "${result.text}"`);
+      // Leaving in the same tab would throw the visitor's wreckage away.
+      assert(result.target === "_blank", "the package link replaces the demo");
+      assert(result.rel.includes("noopener"), "the package link hands over the demo window");
+      assert(result.ignored, "the package link is part of the destructible page");
+      assert(!result.insideBar, "the package link is mixed in with the tools");
+      assert(result.reachable, "something covers the package link");
+      assert(
+        new Set(result.fontSizes).size === 1,
+        `the pills beside each other use ${result.fontSizes.join(", ")} text`,
+      );
+    },
+  },
+  {
+    name: "the install command copies, and says so only when it did",
+    async run(run) {
+      const copyWith = (clipboard) =>
+        run(`(async () => {
+          const copied = [];
+          const uncaught = [];
+          const onUncaught = (event) => uncaught.push(String(event.reason ?? event.message));
+          addEventListener('unhandledrejection', onUncaught);
+          addEventListener('error', onUncaught);
+          getSelection().removeAllRanges();
+          Object.defineProperty(navigator, 'clipboard', { configurable: true, value: ${clipboard} });
+          try {
+            document.querySelector('#rl-get button').click();
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            return {
+              copied,
+              uncaught,
+              guide: document.querySelector('#rl-guide').textContent,
+              announced: document.querySelector('#rl-get [role="status"]').textContent,
+              selected: getSelection().toString(),
+            };
+          } finally {
+            delete navigator.clipboard;
+            getSelection().removeAllRanges();
+            removeEventListener('unhandledrejection', onUncaught);
+            removeEventListener('error', onUncaught);
+          }
+        })()`);
+
+      const success = await copyWith("{ writeText: async (text) => { copied.push(text); } }");
+      assert(
+        success.copied.join() === "npm install ragelayer",
+        `the button copied "${success.copied.join()}"`,
+      );
+      assert(success.guide.startsWith("Copied"), `a copy showed "${success.guide}"`);
+      assert(success.announced.startsWith("Copied"), `a copy announced "${success.announced}"`);
+
+      const blocked = {
+        refused: "{ writeText: () => Promise.reject(new Error('denied')) }",
+        missing: "undefined",
+      };
+      for (const [state, clipboard] of Object.entries(blocked)) {
+        const failure = await copyWith(clipboard);
+        for (const message of [failure.guide, failure.announced]) {
+          assert(!message.includes("Copied"), `a ${state} clipboard still claimed "${message}"`);
+          assert(message.includes("selected"), `a ${state} clipboard only said "${message}"`);
+        }
+        assert(
+          failure.selected === "npm install ragelayer",
+          `a ${state} clipboard left "${failure.selected}" selected`,
+        );
+        assert(
+          failure.uncaught.length === 0,
+          `a ${state} clipboard threw ${failure.uncaught.join()}`,
+        );
+      }
+    },
+  },
+  {
+    name: "the package link and install command fit on phones",
+    async run(run, { resize }) {
+      const original = await run("({ width: innerWidth, height: innerHeight })");
+      try {
+        for (const [width, height] of [
+          [375, 667],
+          [320, 568],
+        ]) {
+          await resize(width, height);
+          const result = await run(`(async () => {
+            const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+            // The invitation shown before a tool is picked is the tallest guide.
+            __dd.engine.setTool(null);
+            document.querySelector('#rl-bar button').dispatchEvent(new PointerEvent('pointerleave'));
+            await frame();
+            await frame();
+            scrollTo(0, document.documentElement.scrollHeight);
+            await frame();
+            const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+            const pill = box('#rl-get');
+            const targets = [...document.querySelectorAll('#rl-get a, #rl-get button')];
+            return {
+              overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+              left: pill.left,
+              right: pill.right,
+              clipped: targets.some((target) => target.scrollWidth > target.clientWidth + 1),
+              minHeight: Math.min(...targets.map((target) => target.getBoundingClientRect().height)),
+              overlaps: pill.top < box('#rl-meta').bottom || pill.bottom > box('#rl-bar').top,
+              footnoteGap: box('#rl-host').top - box('.footnote').bottom,
+            };
+          })()`);
+
+          assert(!result.overflow, `the page scrolls sideways at ${width}px`);
+          assert(
+            result.left >= 0 && result.right <= width,
+            `the pill spans ${result.left} to ${result.right} at ${width}px`,
+          );
+          assert(!result.clipped, `the pill cuts its text off at ${width}px`);
+          assert(result.minHeight >= 44, `a target is ${result.minHeight}px tall at ${width}px`);
+          assert(!result.overlaps, `the pill overlaps the toolbar at ${width}px`);
+          assert(
+            result.footnoteGap >= 0,
+            `the toolbar covers ${-result.footnoteGap}px of the footnote at ${width}px`,
+          );
+        }
+      } finally {
+        await run("scrollTo(0, 0)");
+        await resize(original.width, original.height);
+        // As above: let the recapture settle before the next destructive check.
+        await run("new Promise((resolve) => setTimeout(resolve, 600))");
+        await run("__dd.frames(3)");
+      }
+    },
+  },
+  {
     name: "the runtime exposes one fixed wood surface and no removed tools",
     async run(run) {
       const result = await run(`(() => {
