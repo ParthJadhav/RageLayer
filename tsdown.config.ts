@@ -1,3 +1,4 @@
+import { minify } from "terser";
 import { defineConfig } from "tsdown";
 
 export default defineConfig({
@@ -20,6 +21,8 @@ export default defineConfig({
   target: "es2020",
   dts: true,
   sourcemap: true,
+  // The default "dce-only" pass would reformat the compact chunks after renderChunk.
+  minify: false,
   clean: true,
   deps: {
     neverBundle: ["react", "react-dom", "vue"],
@@ -30,6 +33,27 @@ export default defineConfig({
     alwaysBundle: ["html-to-image"],
   },
   banner: ({ fileName }) => (fileName.startsWith("react/") ? { js: '"use client";' } : undefined),
+  plugins: [
+    {
+      // Rolldown's whitespace minifier also strips the PURE hints consumers need.
+      name: "compact-runtime",
+      async renderChunk(code, chunk) {
+        if (!chunk.fileName.endsWith(".js")) return;
+        const result = await minify(code, {
+          module: true,
+          ecma: 2020,
+          compress: false,
+          mangle: false,
+          format: { comments: "all", preserve_annotations: true },
+          sourceMap: true,
+        });
+        if (result.code == null || typeof result.map !== "string") {
+          throw new Error(`Missing code or source map for ${chunk.fileName}`);
+        }
+        return { code: result.code, map: result.map };
+      },
+    },
+  ],
   outputOptions: {
     // This codebase explains itself at length, and none of that prose is for
     // the consumer: it was ~28% of the shipped gzip. JSDoc is dropped from the
