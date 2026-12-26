@@ -16,7 +16,7 @@
 
 import { TAU } from "./math";
 import type { PerfCounterSink } from "./perf-counters";
-import { pointInPolygon } from "./topology";
+import { appendPoly, pointInPolygon, polygonBounds } from "./topology";
 
 /** Coarse enough to resolve the chainsaw's 4–7px kerf, compact enough for tall pages. */
 const TOPOLOGY_CELL = 3;
@@ -75,10 +75,58 @@ function scaledCutDistance(cut: CutBand, x: number, y: number) {
   return Math.abs((x - cut.x1) * cut.dy - (y - cut.y1) * cut.dx);
 }
 
+// Detached outlines follow horizontal and vertical topology grid lines. In
+// the identity hit-test context (CSS pixels, independent of capture DPR), a
+// tile clear of every edge has constant winding. Remember the native answer
+// only there. Keep a pixel of slack for native rounding, as for cuts above.
+function tile(offset: number) {
+  // Reserve space for the one-pixel guard even at the minimum coordinate.
+  return Math.floor((offset + 1) / 32);
+}
+
+function islandTiles(p: number[], b: OpacityBounds, budget: number) {
+  const { x0, y0, x1, y1 } = b;
+  if (
+    p.length < 512 ||
+    p.length > 4096 ||
+    p.length % 2 ||
+    !(x0 >= 0 && y0 >= 0 && x1 <= CUT_LIMIT && y1 <= CUT_LIMIT)
+  )
+    return;
+  const cols = tile(x1 - x0 + 1) + 1;
+  const rows = tile(y1 - y0 + 1) + 1;
+  if (cols < 3 || rows < 3 || cols * rows > Math.min(budget, 4096)) return;
+
+  // -1: edge, 0: unknown, 1: inside, 2: outside. Bound work to at most
+  // 2048 edges, each spanning at most eighteen tiles on its long axis.
+  const grid = new Int8Array(cols * rows);
+  for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) {
+    const x = p[i];
+    const y = p[i + 1];
+    const u = p[j];
+    const v = p[j + 1];
+    const length = Math.abs(x - u) + Math.abs(y - v);
+    if (
+      !(x >= x0 && x <= x1 && y >= y0 && y <= y1) ||
+      (x !== u && y !== v) ||
+      length < 1 ||
+      length > 512
+    )
+      return;
+    const left = tile(Math.min(x, u) - x0 - 1);
+    const right = tile(Math.max(x, u) - x0 + 1) + 1;
+    const last = tile(Math.max(y, v) - y0 + 1);
+    for (let r = tile(Math.min(y, v) - y0 - 1); r <= last; r++)
+      grid.fill(-1, r * cols + left, r * cols + right);
+  }
+  return { grid, cols };
+}
+
 interface OpacityOperation {
   restores: boolean;
   bounds: OpacityBounds;
   band?: CutBand;
+  tiles?: ReturnType<typeof islandTiles>;
   fill: Path2D;
   stroke?: Path2D;
   lineWidth?: number;
@@ -113,6 +161,7 @@ export class OpacityMap {
   private baseAlpha: Uint8Array | null = null;
   private operations: (OpacityOperation | undefined)[] = [];
   private cells = new Map<number, number[]>();
+  private tileBytes = 0;
   /** Resolved old wounds at map resolution: 255 where material was removed. */
   private removed: Uint8Array | null = null;
   private removedCanvas: HTMLCanvasElement | null = null;
@@ -152,9 +201,7 @@ export class OpacityMap {
     this.scaleX = mapWidth / width;
     this.scaleY = mapHeight / height;
     this.cols = Math.max(1, Math.ceil(width / 128));
-    this.operations.length = 0;
-    this.cells.clear();
-    this.dropRemovedPlane();
+    this.clearOperations();
 
     // Preserve transparent areas in unusual captures instead of assuming that
     // every pristine page is opaque. This one downscaled read happens during
@@ -193,6 +240,18 @@ export class OpacityMap {
       return;
     }
     this.add(operation);
+  }
+
+  /** Only for a detached outline we trace ourselves. A public carveShape
+   * path can be mutated or disagree with its optional topology polygons. */
+  removeCutout(points: number[], bounds: OpacityBounds) {
+    const fill = new Path2D();
+    appendPoly(fill, points);
+    const tiles = islandTiles(points, bounds, 32768 - this.tileBytes);
+    this.rasterizeTopologyPolygon(points);
+    this.add({ restores: false, bounds, fill, tiles }, true);
+    // Don't hand a mutable reference to the cached path to the drawing context.
+    return tiles ? new Path2D(fill) : fill;
   }
 
   removeDisc(path: Path2D, bounds: OpacityBounds, x: number, y: number, radius: number) {
@@ -278,9 +337,7 @@ export class OpacityMap {
   }
 
   restoreAll() {
-    this.operations.length = 0;
-    this.cells.clear();
-    this.dropRemovedPlane();
+    this.clearOperations();
     if (this.maskCells.length === this.pristineMask.length) {
       this.maskCells.set(this.pristineMask);
     }
@@ -291,9 +348,7 @@ export class OpacityMap {
   restoreState(source: HTMLCanvasElement) {
     const base = this.baseAlpha;
     if (!base || this.mapWidth <= 0 || this.mapHeight <= 0) return;
-    this.operations.length = 0;
-    this.cells.clear();
-    this.dropRemovedPlane();
+    this.clearOperations();
 
     this.raster.width = this.mapWidth;
     this.raster.height = this.mapHeight;
@@ -377,8 +432,15 @@ export class OpacityMap {
         if (x < b.x0 || y < b.y0 || x > b.x1 || y > b.y1) continue;
         const cut = operation.band;
         if (cut && scaledCutDistance(cut, x, y) > (cut.radius + CUT_SLACK) * cut.length) continue;
-        tests++;
-        let hit = this.testCtx.isPointInPath(operation.fill, x, y);
+        const tiles = operation.tiles;
+        const key = tiles ? tile(y - b.y0) * tiles.cols + tile(x - b.x0) : 0;
+        const state = tiles?.grid[key] ?? -1;
+        let hit = state === 1;
+        if (state <= 0) {
+          tests++;
+          hit = this.testCtx.isPointInPath(operation.fill, x, y);
+          if (tiles && state === 0) tiles.grid[key] = hit ? 1 : 2;
+        }
         if (!hit && operation.stroke) {
           tests++;
           this.testCtx.lineCap = "round";
@@ -451,9 +513,7 @@ export class OpacityMap {
 
   dispose() {
     this.baseAlpha = null;
-    this.operations.length = 0;
-    this.cells.clear();
-    this.dropRemovedPlane();
+    this.clearOperations();
     this.topology = new Uint8Array(0);
     this.topologyCols = this.topologyRows = 0;
     this.maskCells = new Uint8Array(0);
@@ -482,6 +542,7 @@ export class OpacityMap {
       this.operations[index] = undefined;
       return;
     }
+    if (operation.tiles) this.tileBytes += operation.tiles.grid.length;
     // The refcount must be final before any flatten below can decrement it.
     operation.cells = (x1 - x0 + 1) * (y1 - y0 + 1);
     for (let ty = y0; ty <= y1; ty++) {
@@ -559,12 +620,18 @@ export class OpacityMap {
     for (const index of list) {
       const op = this.operations[index]!;
       op.cells = (op.cells ?? 1) - 1;
-      if (op.cells === 0) this.operations[index] = undefined;
+      if (op.cells === 0) {
+        if (op.tiles) this.tileBytes -= op.tiles.grid.length;
+        this.operations[index] = undefined;
+      }
     }
     list.length = 0;
   }
 
-  private dropRemovedPlane() {
+  private clearOperations() {
+    this.operations.length = 0;
+    this.cells.clear();
+    this.tileBytes = 0;
     this.removed = null;
     if (this.removedCanvas) {
       this.removedCanvas.width = 0;
@@ -648,16 +715,7 @@ export class OpacityMap {
   /** Fast path for engine-generated polygons whose vertices are already known. */
   private rasterizeTopologyPolygon(points: number[]) {
     if (this.topology.length === 0 || points.length < 6) return;
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (let i = 0; i < points.length; i += 2) {
-      minX = Math.min(minX, points[i]);
-      minY = Math.min(minY, points[i + 1]);
-      maxX = Math.max(maxX, points[i]);
-      maxY = Math.max(maxY, points[i + 1]);
-    }
+    const { minX, minY, maxX, maxY } = polygonBounds(points);
     const c0 = Math.max(0, Math.floor(minX / TOPOLOGY_CELL));
     const r0 = Math.max(0, Math.floor(minY / TOPOLOGY_CELL));
     const c1 = Math.min(this.topologyCols - 1, Math.floor(maxX / TOPOLOGY_CELL));

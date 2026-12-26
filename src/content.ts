@@ -79,6 +79,9 @@ export interface CaptureOptions {
   backdrop?: PageBackdrop;
 }
 
+// Engine-only entry point. Public carveShape accepts arbitrary mutable paths.
+export const carveIsland = Symbol("carveIsland");
+
 export class ContentLayer {
   /**
    * The 2D page raster every tool draws into. Offscreen whenever the shader
@@ -925,12 +928,26 @@ export class ContentLayer {
     }
   }
 
+  [carveIsland](points: number[], bounds: OpacityBounds) {
+    if (!this.ready) return;
+    const path = this.opacity.removeCutout(points, bounds);
+    this.eraseShape(path);
+    this.recordWound(path, bounds);
+    this.touch(bounds.x0, bounds.y0, bounds.x1, bounds.y1);
+  }
+
   /**
    * The randomised geometry is built into a `Path2D` once and replayed against
    * both targets, so the visible canvas (immediate feedback) and the wound mask
    * (which survives a live refresh) can never drift apart.
    */
   private carve(path: Path2D, bounds: OpacityBounds, topologyPolygons?: number[][]) {
+    this.eraseShape(path);
+    this.opacity.remove(path, bounds, topologyPolygons);
+    this.recordWound(path, bounds);
+  }
+
+  private eraseShape(path: Path2D) {
     const ctx = this.ctx;
     // Composite mode is set and reset by hand rather than via save/restore:
     // these run against a document-sized canvas many times a second while fire
@@ -938,7 +955,9 @@ export class ContentLayer {
     ctx.globalCompositeOperation = "destination-out";
     ctx.fill(path);
     ctx.globalCompositeOperation = "source-over";
-    this.opacity.remove(path, bounds, topologyPolygons);
+  }
+
+  private recordWound(path: Path2D, bounds: OpacityBounds) {
     if (!this.live) return;
     this.ensureLayers(bounds);
     const wctx = this.woundsCtx;
@@ -960,19 +979,9 @@ export class ContentLayer {
       path.arc(x + Math.cos(a) * d, y + Math.sin(a) * d, br, 0, TAU);
     }
     const bounds = { x0: x - r * 1.7, y0: y - r * 1.7, x1: x + r * 1.7, y1: y + r * 1.7 };
-    const ctx = this.ctx;
-    ctx.globalCompositeOperation = "destination-out";
-    ctx.fill(path);
-    ctx.globalCompositeOperation = "source-over";
+    this.eraseShape(path);
     this.opacity.removeDisc(path, bounds, x, y, r);
-    if (this.live) {
-      this.ensureLayers(bounds);
-      const wctx = this.woundsCtx;
-      if (wctx) {
-        wctx.fillStyle = "#000";
-        wctx.fill(path);
-      }
-    }
+    this.recordWound(path, bounds);
     // Rim bites reach ~1.65r; the char below reaches 1.9r and marks its own.
     this.touchDisc(x, y, r * 1.7);
     this.char(x, y, r * 1.9, 0.45);

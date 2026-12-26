@@ -49,6 +49,26 @@ const MIN_DETACHED_AREA = 320;
 const TARGET_CELL = 3;
 const MAX_SCAN_CELLS = 72_000;
 
+export function polygonBounds(points: number[]) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < points.length; i += 2) {
+    minX = Math.min(minX, points[i]);
+    minY = Math.min(minY, points[i + 1]);
+    maxX = Math.max(maxX, points[i]);
+    maxY = Math.max(maxY, points[i + 1]);
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+export function appendPoly(path: Path2D, cell: number[]) {
+  path.moveTo(cell[0], cell[1]);
+  for (let i = 2; i < cell.length; i += 2) path.lineTo(cell[i], cell[i + 1]);
+  path.closePath();
+}
+
 /** Signed twice-area. Magnitude works for either screen-space winding. */
 export function polygonArea2(points: number[]): number {
   let area2 = 0;
@@ -86,16 +106,7 @@ export function polygonMaterialArea(
   opacityAt: (x: number, y: number) => number,
 ): number {
   if (points.length < 6) return 0;
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (let i = 0; i < points.length; i += 2) {
-    minX = Math.min(minX, points[i]);
-    minY = Math.min(minY, points[i + 1]);
-    maxX = Math.max(maxX, points[i]);
-    maxY = Math.max(maxY, points[i + 1]);
-  }
+  const { minX, minY, maxX, maxY } = polygonBounds(points);
   const geometricArea = Math.abs(polygonArea2(points)) * 0.5;
   if (geometricArea <= 0) return 0;
   // Roughly 144 samples for an ordinary shard, bounded for a very large loop.
