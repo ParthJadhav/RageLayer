@@ -1242,7 +1242,8 @@ const checks = [
         // Use a fresh module because html-to-image enumerates :root's properties once.
         const frame = document.createElement('iframe');
         frame.srcdoc = '<!doctype html><style>:root{--ink:red;--a:0;--b:0;--c:0;--d:0}main{display:flex}.local{--ink:blue!important}</style>' +
-          '<main><div></div><div class="local"></div><div style="--ink:var(--absent,red)!important"></div></main>' +
+          '<main style="position:relative"><div style="color:var(--ink)!important"></div>' +
+          '<div class="local"></div><div style="--ink:var(--absent,red)!important"></div></main>' +
           '<script type="module">import * as api from "/dist/index.js";window.api=api;</script>';
         const loaded = new Promise(resolve => frame.onload = resolve);
         document.documentElement.append(frame);
@@ -1255,11 +1256,12 @@ const checks = [
           }
           const layer = new api.ContentLayer();
           const serialize = XMLSerializer.prototype.serializeToString;
-          let copied, lengths;
+          let copied, lengths, priority;
           const names = ['--a', '--b', '--c', '--d'];
           XMLSerializer.prototype.serializeToString = function(svg) {
             const nodes = [...svg.querySelectorAll('main,main>div')];
             copied = nodes.map(n => !!n.style.getPropertyValue('--ink'));
+            priority = nodes.at(-1).style.getPropertyPriority('--extra');
             lengths = nodes.flatMap(n => names.map(name => n.style.getPropertyValue(name).length));
             return serialize.call(this, svg);
           };
@@ -1272,6 +1274,17 @@ const checks = [
           try {
             const first = await capture();
             const custom = await capture(node => api.defaultCaptureFilter(node));
+            // Even an empty inline variable outside the enumerated root set
+            // keeps explicit values. The raw attribute contains no literal "--".
+            const last = root.lastElementChild;
+            const original = last.getAttribute('style');
+            last.setAttribute('style', 'position:relative;\\\\-\\\\-extra:!important');
+            const escaped = [await capture(), priority];
+            last.setAttribute('style', 'position:relative;--:blue');
+            // Some browsers discard the reserved name "--" at parse time.
+            const bareDeclared = [...last.style].includes('--');
+            const bare = (await capture())[0][3] === bareDeclared;
+            last.setAttribute('style', original);
             // The first child's value has already been read when its sibling changes the parent.
             const sibling = root.children[1];
             sibling.cloneNode = function(deep) {
@@ -1302,7 +1315,7 @@ const checks = [
             root.innerHTML = '<div class="small"></div><div>Large values</div>';
             for (const name of names) doc.documentElement.style.setProperty(name, 'x'.repeat(510000));
             await capture();
-            return [first, custom, changed, inserted, styled, reset, lengths];
+            return [first, custom, escaped, bare, changed, inserted, styled, reset, lengths];
           } finally {
             layer.dispose();
           }
@@ -1313,9 +1326,12 @@ const checks = [
       const red = "255,0,0,255";
       const blue = "0,0,255,255";
       const all = [true, true, true, true];
+      const inherited = [[true, false, true, true], red, blue, red];
       const expected = [
-        [[true, false, true, true], red, blue, red],
+        inherited,
         [all, red, blue, red],
+        [inherited, "important"],
+        true,
         [all, red, blue, red],
         [all, blue, blue, blue],
         [all, blue, blue, blue],

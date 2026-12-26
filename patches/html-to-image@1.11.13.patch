@@ -60,13 +60,12 @@ diff --git a/es/clone-node.js b/es/clone-node.js
      }
      if (isInstanceOfElement(node, HTMLVideoElement)) {
          return cloneVideoElement(node, options);
-@@ -48,36 +52,26 @@
+@@ -48,36 +52,25 @@
      }
      return node.cloneNode(isSVGElement(node));
  }
 -const isSlotElement = (node) => node.tagName != null && node.tagName.toUpperCase() === 'SLOT';
 -const isSVGElement = (node) => node.tagName != null && node.tagName.toUpperCase() === 'SVG';
-+const isSlotElement = (node) => node.tagName?.toUpperCase() === 'SLOT';
 +const isSVGElement = (node) => node.tagName?.toUpperCase() === 'SVG';
  async function cloneChildren(nativeNode, clonedNode, options) {
 -    var _a, _b;
@@ -76,7 +75,8 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 -    let children = [];
 +    if (isSVGElement(clonedNode)) return;
 +    let children;
-     if (isSlotElement(nativeNode) && nativeNode.assignedNodes) {
+-    if (isSlotElement(nativeNode) && nativeNode.assignedNodes) {
++    if (nativeNode.tagName?.toUpperCase() === 'SLOT' && nativeNode.assignedNodes) {
          children = toArray(nativeNode.assignedNodes());
      }
      else if (isInstanceOfElement(nativeNode, HTMLIFrameElement) &&
@@ -109,16 +109,17 @@ diff --git a/es/clone-node.js b/es/clone-node.js
  }
  function cloneCSSStyle(nativeNode, clonedNode, options) {
      const targetStyle = clonedNode.style;
-@@ -90,22 +84,45 @@
+@@ -90,22 +83,46 @@
          targetStyle.transformOrigin = sourceStyle.transformOrigin;
      }
      else {
 -        getStyleProperties(options).forEach((name) => {
-+        // Keep all inline declarations, including empty and important ones.
++        // Parsed names catch escaped, empty and important declarations but ignore var() references.
 +        const vars = options.vars;
 +        const props = getStyleProperties(options);
 +        // Index by the fixed property list. Reserve slots before recording values.
-+        let values = vars && !targetStyle.length && (vars.left -= props.length) > 0 && (vars.last || []);
++        let values = vars && !Array.prototype.some.call(targetStyle, name => name.startsWith('--')) &&
++            (vars.left -= props.length) > 0 && (vars.last || []);
 +        props.forEach((name, i) => {
              let value = sourceStyle.getPropertyValue(name);
              if (name === 'font-size' && value.endsWith('px')) {
