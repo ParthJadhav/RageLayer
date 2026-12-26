@@ -1,7 +1,19 @@
 diff --git a/es/clone-node.js b/es/clone-node.js
 --- a/es/clone-node.js
 +++ b/es/clone-node.js
-@@ -25,9 +25,8 @@
+@@ -3,11 +3,4 @@
+ import { getMimeType } from './mimes';
+ import { resourceToDataURL } from './dataurl';
+-async function cloneCanvasElement(canvas) {
+-    const dataURL = canvas.toDataURL();
+-    if (dataURL === 'data:,') {
+-        return canvas.cloneNode(false);
+-    }
+-    return createImage(dataURL);
+-}
+ async function cloneVideoElement(video, options) {
+     if (video.currentSrc) {
+@@ -25,9 +18,8 @@
      return createImage(dataURL);
  }
  async function cloneIFrameElement(iframe, options) {
@@ -12,7 +24,17 @@ diff --git a/es/clone-node.js b/es/clone-node.js
              return (await cloneNode(iframe.contentDocument.body, options, true));
          }
      }
-@@ -48,10 +47,9 @@
+@@ -39,5 +31,8 @@
+ async function cloneSingleNode(node, options) {
+     if (isInstanceOfElement(node, HTMLCanvasElement)) {
+-        return cloneCanvasElement(node);
++        const url = node.toDataURL();
++        // Only the URL is serialized. The SVG that gets drawn still waits a frame.
++        if (url === 'data:,') return node.cloneNode(false);
++        return createImage(url, true);
+     }
+     if (isInstanceOfElement(node, HTMLVideoElement)) {
+@@ -48,10 +43,9 @@
      }
      return node.cloneNode(isSVGElement(node));
  }
@@ -25,7 +47,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
      if (isSVGElement(clonedNode)) {
          return clonedNode;
      }
-@@ -60,11 +58,11 @@
+@@ -60,11 +54,11 @@
          children = toArray(nativeNode.assignedNodes());
      }
      else if (isInstanceOfElement(nativeNode, HTMLIFrameElement) &&
@@ -39,7 +61,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
      }
      if (children.length === 0 ||
          isInstanceOfElement(nativeNode, HTMLVideoElement)) {
-@@ -90,22 +88,45 @@
+@@ -90,22 +84,45 @@
          targetStyle.transformOrigin = sourceStyle.transformOrigin;
      }
      else {
@@ -91,7 +113,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
      }
  }
  function cloneInputValue(nativeNode, clonedNode) {
-@@ -147,8 +168,9 @@
+@@ -147,8 +164,9 @@
              const exist = clone.querySelector(id);
              const definition = document.querySelector(id);
              if (!exist && definition && !processedDefs[id]) {
@@ -102,7 +124,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
              }
          }
      }
-@@ -175,9 +197,36 @@
+@@ -175,9 +193,36 @@
      if (!isRoot && options.filter && !options.filter(node)) {
          return null;
      }
@@ -276,3 +298,80 @@ diff --git a/es/embed-resources.js b/es/embed-resources.js
 +        if (options.fetchRequestInit?.signal?.aborted) throw error;
      }
      return cssText;
+diff --git a/es/util.js b/es/util.js
+--- a/es/util.js
++++ b/es/util.js
+@@ -146,12 +146,9 @@
+     });
+ }
+-export function createImage(url) {
++export function createImage(url, canvasClone) {
+     return new Promise((resolve, reject) => {
+         const img = new Image();
+-        img.onload = () => {
+-            img.decode().then(() => {
+-                requestAnimationFrame(() => resolve(img));
+-            });
+-        };
++        img.onload = () => img.decode().then(() =>
++            canvasClone ? resolve(img) : requestAnimationFrame(() => resolve(img)));
+         img.onerror = reject;
+         img.crossOrigin = 'anonymous';
+diff --git a/src/clone-node.ts b/src/clone-node.ts
+--- a/src/clone-node.ts
++++ b/src/clone-node.ts
+@@ -10,12 +10,4 @@
+ import { resourceToDataURL } from './dataurl'
+-
+-async function cloneCanvasElement(canvas: HTMLCanvasElement) {
+-  const dataURL = canvas.toDataURL()
+-  if (dataURL === 'data:,') {
+-    return canvas.cloneNode(false) as HTMLCanvasElement
+-  }
+-  return createImage(dataURL)
+-}
+-
++
+ async function cloneVideoElement(video: HTMLVideoElement, options: Options) {
+   if (video.currentSrc) {
+@@ -56,4 +48,7 @@
+ ): Promise<HTMLElement> {
+   if (isInstanceOfElement(node, HTMLCanvasElement)) {
+-    return cloneCanvasElement(node)
++    const url = node.toDataURL()
++    // Only the URL is serialized. The SVG that gets drawn still waits a frame.
++    if (url === 'data:,') return node.cloneNode(false) as HTMLCanvasElement
++    return createImage(url, true)
+   }
+diff --git a/src/util.ts b/src/util.ts
+--- a/src/util.ts
++++ b/src/util.ts
+@@ -197,12 +197,11 @@
+ }
+-
+-export function createImage(url: string): Promise<HTMLImageElement> {
++
++export function createImage(url: string, canvasClone?: boolean): Promise<HTMLImageElement> {
+   return new Promise((resolve, reject) => {
+     const img = new Image()
+-    img.onload = () => {
+-      img.decode().then(() => {
+-        requestAnimationFrame(() => resolve(img))
+-      })
+-    }
++    img.onload = () =>
++      img.decode().then(() =>
++        canvasClone ? resolve(img) : requestAnimationFrame(() => resolve(img)),
++      )
+     img.onerror = reject
+     img.crossOrigin = 'anonymous'
+diff --git a/es/util.d.ts b/es/util.d.ts
+--- a/es/util.d.ts
++++ b/es/util.d.ts
+@@ -12,5 +12,5 @@
+ export declare function checkCanvasDimensions(canvas: HTMLCanvasElement): void;
+ export declare function canvasToBlob(canvas: HTMLCanvasElement, options?: Options): Promise<Blob | null>;
+-export declare function createImage(url: string): Promise<HTMLImageElement>;
++export declare function createImage(url: string, canvasClone?: boolean): Promise<HTMLImageElement>;
+ export declare function svgToDataURL(svg: SVGElement): Promise<string>;
+ export declare function nodeToDataURL(node: HTMLElement, width: number, height: number): Promise<string>;

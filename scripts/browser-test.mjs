@@ -1274,6 +1274,79 @@ const checks = [
     },
   },
   {
+    name: "snapshot canvas clones decode in order and only the video and final SVG wait for frames",
+    async run(run) {
+      const result = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.position = 'fixed';
+        frame.srcdoc = '<!doctype html><style>body{margin:0;display:flex}body>*{width:20px;height:20px}</style>' +
+          '<canvas width="20" height="20"></canvas><img><canvas width="0" style="background:yellow"></canvas>' +
+          '<video></video><canvas width="20" height="20"></canvas>' +
+          '<script type="module">import { ContentLayer } from "/dist/index.js";window.layer=new ContentLayer()</script>';
+        const loaded = new Promise(resolve => frame.onload = resolve);
+        document.documentElement.append(frame);
+        try {
+          await loaded;
+          const win = frame.contentWindow;
+          const { layer, document: doc } = win;
+          const [left, , right] = doc.querySelectorAll('canvas');
+          function fill(canvas, color) {
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = color;
+            ctx.fillRect(0, 0, 20, 20);
+          }
+          fill(left, 'lime');
+          doc.querySelector('video').poster = left.toDataURL();
+          fill(left, 'red');
+          fill(right, 'blue');
+          doc.images[0].src = right.toDataURL();
+          await doc.images[0].decode();
+          const events = [];
+          const decode = win.HTMLImageElement.prototype.decode;
+          win.HTMLImageElement.prototype.decode = async function() {
+            await decode.call(this);
+            events.push(this.src.startsWith('data:image/svg') ? 'svg' : 'png');
+          };
+          // Count actual waits, independent of refresh rate and test machine load.
+          const raf = win.requestAnimationFrame.bind(win);
+          win.requestAnimationFrame = callback => raf(time => {
+            events.push('frame');
+            callback(time);
+          });
+          const capture = () => layer.capture(doc.body, 100, 20, () => true);
+          await capture();
+          const pixels = layer.ctx.getImageData(0, 0, layer.surface.width, layer.surface.height);
+          const expected = doc.createElement('canvas');
+          expected.width = pixels.width;
+          expected.height = pixels.height;
+          const ctx = expected.getContext('2d');
+          ['red', 'blue', 'yellow', 'lime', 'blue'].forEach((color, index) => {
+            ctx.fillStyle = color;
+            ctx.fillRect(index * 20 * layer.dpr, 0, 20 * layer.dpr, pixels.height);
+          });
+          const reference = ctx.getImageData(0, 0, pixels.width, pixels.height);
+          const same = pixels.data.every((byte, i) => byte === reference.data[i]);
+          // A tainted canvas must still fail capture before any image is created.
+          const taint = new DOMException('tainted', 'SecurityError');
+          left.toDataURL = () => { throw taint };
+          const rejected = await capture().then(() => false, error => error === taint);
+          left.toDataURL = () => 'data:image/png;base64,AAAA';
+          const broken = await capture().then(() => false, error => error.type === 'error');
+          return { same, events, rejected, broken };
+        } finally {
+          frame.contentWindow.layer?.dispose();
+          frame.remove();
+        }
+      })()`);
+      assert(result.same, "mixed canvas, image, empty canvas and video pixels changed");
+      assert(result.rejected && result.broken, "canvas export or image load errors were swallowed");
+      assert(
+        result.events.join() === "png,png,frame,png,svg,frame",
+        `unexpected decode and frame order: ${result.events}`,
+      );
+    },
+  },
+  {
     name: "snapshot capture keeps inline frame sizes with bounded iframe checks",
     async run(run) {
       const result = await run(`(async () => {
