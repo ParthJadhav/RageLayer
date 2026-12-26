@@ -21,22 +21,6 @@ function range(value: string) {
   return value.replace(/\s/g, "").toUpperCase();
 }
 
-function unusedSubsets(fonts: FontFaceSet) {
-  const loaded = new Set<string>();
-  const unused = new Map<string, boolean>();
-  for (const face of fonts ?? []) {
-    if (!face.unicodeRange) continue;
-    const id = variant(face.family, face.weight, face.style, face.stretch);
-    if (face.status === "loaded") loaded.add(id);
-    const key = id + range(face.unicodeRange);
-    unused.set(key, unused.get(key) !== false && face.status === "unloaded");
-  }
-  return (style: CSSStyleDeclaration) => {
-    const id = variant(style.fontFamily, style.fontWeight, style.fontStyle, style.fontStretch);
-    return loaded.has(id) && unused.get(id + range(style.getPropertyValue("unicode-range")));
-  };
-}
-
 function inactive(media?: MediaList) {
   return media?.mediaText && !matchMedia(media.mediaText).matches;
 }
@@ -70,13 +54,13 @@ async function embed(rule: CSSFontFaceRule, base: string) {
  * the host document. Supply the CSS directly so the host sheets stay untouched. */
 export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean) {
   const doc = root.ownerDocument;
-  const families = new Set<string>();
+  const used = new Set<string>();
   function visit(el: Element) {
     // A quoted family name can itself contain a comma.
     for (const name of getComputedStyle(el).fontFamily.match(
       /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,'"]+/g,
     ) ?? []) {
-      families.add(family(name));
+      used.add(family(name));
     }
     for (const child of el instanceof HTMLSlotElement
       ? el.assignedElements()
@@ -87,7 +71,24 @@ export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean
 
   visit(root);
   const ready = doc.fonts?.ready;
-  const unused = unusedSubsets(doc.fonts);
+  let skipped = false;
+  const loaded = new Set<string>();
+  const unloaded = new Map<string, boolean>();
+  for (const face of doc.fonts ?? []) {
+    if (!face.unicodeRange) continue;
+    const id = variant(face.family, face.weight, face.style, face.stretch);
+    if (face.status === "loaded") loaded.add(id);
+    const key = id + range(face.unicodeRange);
+    unloaded.set(key, unloaded.get(key) !== false && face.status === "unloaded");
+  }
+  function unused(style: CSSStyleDeclaration) {
+    if (!used.has(family(style.fontFamily))) {
+      skipped = true;
+      return true;
+    }
+    const id = variant(style.fontFamily, style.fontWeight, style.fontStyle, style.fontStretch);
+    return loaded.has(id) && unloaded.get(id + range(style.getPropertyValue("unicode-range")));
+  }
 
   async function sheetCSS(
     sheet: CSSStyleSheet | null,
@@ -101,20 +102,13 @@ export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean
       // The CSSOM may deny access while a CORS fetch is allowed.
       if (!sheet?.href) return "";
     }
-    let res: Response;
-    let text: string;
-    try {
-      res = await fetch(base);
-      if (!res.ok) return "";
-      text = await res.text();
-    } catch {
-      return "";
-    }
+    const res = await fetch(base).catch(() => null);
+    if (!res?.ok) return "";
     // An inert document retains imports without applying styles to the host.
     // If detached CSSOM access fails, let capture fall back to the rasterizer.
     const copy = document.implementation.createHTMLDocument();
     const style = copy.createElement("style");
-    style.textContent = text;
+    style.textContent = await res.text().catch(() => "");
     copy.head.append(style);
     return rulesCSS(style.sheet!.cssRules, res.url || base, [...path, base]);
   }
@@ -123,9 +117,8 @@ export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean
     const parts: Promise<string>[] = [];
     for (const rule of rules) {
       if (rule.type === CSSRule.FONT_FACE_RULE) {
-        const face = rule as CSSFontFaceRule;
-        if (families.has(family(face.style.fontFamily)) && !unused(face.style))
-          parts.push(embed(face, base));
+        if (!unused((rule as CSSFontFaceRule).style))
+          parts.push(embed(rule as CSSFontFaceRule, base));
       } else if (rule.type === CSSRule.IMPORT_RULE) {
         const item = rule as CSSImportRule;
         // Firefox gives detached imports an empty sheet. Only the live
@@ -148,7 +141,10 @@ export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean
       inactive(sheet.media) ? "" : sheetCSS(sheet, sheet.href ?? doc.baseURI, []),
     ),
   );
-  // A new font load replaces FontFaceSet.ready, even if it finishes during
-  // our fetches. Let the rasterizer discover fonts on its clone in that case.
-  if (ready === doc.fonts?.ready) return css.join("\n");
+  // A new load replaces FontFaceSet.ready. Switching to an already loaded
+  // family does not, so recheck only when we omitted a whole family. The
+  // set only grows. Any new family defers font selection to the clone.
+  const count = used.size;
+  if (skipped) visit(root);
+  if (count === used.size && ready === doc.fonts?.ready) return css.join("\n");
 }

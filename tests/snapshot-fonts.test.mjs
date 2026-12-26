@@ -185,7 +185,8 @@ test("excluded subtrees do not trigger font downloads", async () => {
       return node !== root.firstChild;
     }),
   ).toBe("");
-  expect(seen).toEqual([root.firstChild]);
+  // Both visits must prune the same subtree, even when the widget's font is loaded.
+  expect(seen).toEqual([root.firstChild, root.firstChild]);
   expect(requests).toEqual([]);
   expect(await fontCSS(root, () => true)).toContain("data:font/woff2");
 });
@@ -237,6 +238,26 @@ test("a new font loading cycle during discovery defers selection to the clone", 
   fonts.ready = Promise.resolve(fonts);
   expect(await pending).toBeUndefined();
   expect(await fontCSS(root, () => true)).toContain("data:font/woff2");
+});
+
+test("switching to an already loaded family during a fetch defers discovery to the clone", async () => {
+  serve();
+  const root = fixture([face({ status: "loaded" }), face({ family: "Other", status: "loaded" })], {
+    cssRules: [rule('url("first")'), rule('url("second")', { "font-family": "Other" })],
+  });
+  const fonts = root.ownerDocument.fonts;
+  fonts.ready = Promise.resolve(fonts);
+  const ready = fonts.ready;
+  const pending = fontCSS(root, () => true);
+  expect(requests).toHaveLength(1);
+  root.style.fontFamily = "Other";
+  expect(await pending).toBeUndefined();
+  expect(fonts.ready).toBe(ready);
+  expect(await fontCSS(root, () => true)).toContain("font-family: Other");
+  expect(requests.map(([url]) => url)).toEqual([
+    "https://host.test/first",
+    "https://host.test/second",
+  ]);
 });
 
 // Model browser-specific CSSOM behavior absent from happy-dom.
