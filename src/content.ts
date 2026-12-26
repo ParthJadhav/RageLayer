@@ -398,7 +398,9 @@ export class ContentLayer {
     if (this.disposed) return;
     const source = options.source ?? { x: 0, y: 0, width, height };
     const backdrop = options.backdrop ?? {};
-    filter = filterSnapshotJson(root, filter, options.hostFilter);
+    // Only controller snapshots carry the original host filter. Leave direct
+    // captures alone so other clone optimizations can recognize their filter.
+    if (options.hostFilter) filter = filterSnapshotJson(root, filter, options.hostFilter);
     // Tall documents get a lower pixel ratio to bound canvas memory. Must
     // match the overlay's own ratio so the layers stay pixel-aligned.
     this.dpr = pickPixelRatio(width, height);
