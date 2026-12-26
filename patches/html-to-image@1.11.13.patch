@@ -321,7 +321,7 @@ diff --git a/es/embed-images.js b/es/embed-images.js
 +    const propValue = node.style?.getPropertyValue(propName);
      if (propValue) {
          const cssString = await embedResources(propValue, null, options);
-@@ -22,13 +21,37 @@
+@@ -22,13 +21,42 @@
          (await embedProp('-webkit-mask-image', clonedNode, options));
  }
 +// A URL alone cannot identify the displayed image after a same-page account switch.
@@ -329,13 +329,18 @@ diff --git a/es/embed-images.js b/es/embed-images.js
 +const loads = new WeakMap();
 +function forgetLoad() {
 +    this.removeEventListener('load', forgetLoad, true);
++    loads.get(this)?.disconnect();
 +    loads.delete(this);
 +}
 +function imageLoad(source, url) {
 +    if (!source?.complete || !source.naturalWidth || source.currentSrc !== url) return;
 +    const previous = loads.get(source);
-+    if (previous) return previous;
-+    const token = {};
++    if (previous && !previous.takeRecords().length) return previous;
++    previous?.disconnect();
++    // An ancestor can intercept load before it reaches the target, even
++    // when the page reassigns the same URL after an account switch.
++    const token = new MutationObserver(() => forgetLoad.call(source));
++    token.observe(source, { attributeFilter: ['src', 'srcset', 'sizes'] });
 +    loads.set(source, token);
 +    source.addEventListener('load', forgetLoad, true);
 +    return token;
@@ -365,7 +370,7 @@ diff --git a/es/embed-images.js b/es/embed-images.js
 -    const dataURL = await resourceToDataURL(url, getMimeType(url), options);
      await new Promise((resolve, reject) => {
          clonedNode.onload = resolve;
-@@ -59,14 +82,9 @@
+@@ -59,14 +87,9 @@
      });
  }
 -async function embedChildren(clonedNode, options) {

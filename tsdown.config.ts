@@ -46,7 +46,11 @@ export default defineConfig({
           ecma: 2020,
           // Join adjacent declarations without enabling general compression.
           compress: { defaults: false, join_vars: true, keep_infinity: true },
-          mangle: false,
+          // Shorten local variables only in the private, lazy snapshot chunk.
+          // Preserve function and class names for diagnostics.
+          mangle: chunk.facadeModuleId?.endsWith("/src/snapshot.ts")
+            ? { keep_classnames: true, keep_fnames: true }
+            : false,
           format: { comments: "all", preserve_annotations: true },
           sourceMap: true,
         });

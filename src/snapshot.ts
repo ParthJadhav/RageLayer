@@ -89,12 +89,22 @@ export async function fontCSS(
 ) {
   const doc = root.ownerDocument;
   const used = new Set<string>();
-  function visit(el: Element) {
+  function collectFamilies(style: CSSStyleDeclaration) {
     // A quoted family name can itself contain a comma.
-    for (const name of getComputedStyle(el).fontFamily.match(
-      /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,'"]+/g,
-    ) ?? []) {
+    for (const name of style.fontFamily.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,'"]+/g) ??
+      []) {
       used.add(family(name));
+    }
+  }
+  function visit(el: Element) {
+    collectFamilies(getComputedStyle(el));
+    // Generated icons can be the only users of a web font.
+    if (doc.fonts?.size) {
+      for (const pseudo of [":before", ":after"]) {
+        const style = getComputedStyle(el, pseudo);
+        if (style.content && style.content !== "none" && style.content !== "normal")
+          collectFamilies(style);
+      }
     }
     for (const child of el instanceof HTMLSlotElement
       ? el.assignedElements()
@@ -122,6 +132,10 @@ export async function fontCSS(
   // match, a later import can run after a response changed an HttpOnly cookie.
   const files = new Map<string, { attempts: Promise<FontFile>[]; users: number }>();
   async function file(url: string) {
+    // A response can set an HttpOnly cookie before we learn it is no-store.
+    // Start credentialed requests together, as independent faces would.
+    if (new URL(url).origin === window.location.origin)
+      return (await requestFont(url, signal)).source;
     if (!files.size) queueMicrotask(() => files.clear());
     let entry = files.get(url);
     if (!entry) {

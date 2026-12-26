@@ -136,6 +136,23 @@ test("ambiguous faces retain source order, local, data and format fallbacks afte
   expect(sheet.cssRules[0].style.getPropertyValue("src")).toBe(src);
 });
 
+test("same-origin font requests start before an earlier response can change cookies", async () => {
+  const url = new URL("/alias.woff2", window.location.href).href;
+  const root = fixture([], { cssRules: [rule(`url("${url}")`), rule(`url("${url}")`)] });
+  let calls = 0;
+  let cookie = "original";
+  globalThis.fetch = async () => {
+    calls++;
+    const body = cookie;
+    await Promise.resolve();
+    cookie = "changed";
+    return new window.Response(body, { headers: { "Cache-Control": "no-store" } });
+  };
+  const css = await fontCSS(root, () => true);
+  expect(calls).toBe(2);
+  expect(css.split(btoa("original"))).toHaveLength(3);
+});
+
 test("only identical resolved font URLs share bytes, including across sheets", async () => {
   const first = "https://host.test/fonts/a.woff2?v=1";
   const second = "https://host.test/fonts/a.woff2?v=2";

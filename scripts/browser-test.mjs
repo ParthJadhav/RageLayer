@@ -315,10 +315,13 @@ const checks = [
               if (image !== original) original.replaceWith(image);
               // Host handlers can hide same-URL reloads from later load listeners.
               const loaded = new Promise((resolve, reject) => {
-                image.onload = event => {
+                const intercept = event => {
+                  if (event.target !== image) return;
+                  frame.contentDocument.removeEventListener('load', intercept, true);
                   event.stopImmediatePropagation();
                   resolve();
                 };
+                frame.contentDocument.addEventListener('load', intercept, true);
                 image.onerror = reject;
               });
               image.src = original.src;
@@ -2252,9 +2255,9 @@ const checks = [
       // origin makes the sheet unreadable via cssRules but fetchable via CORS.
       const requests = [];
       const files = {
-        "/main.css": '@import "sub/fonts.css";',
+        "/main.css": '@import "sub/fonts.css"; div::before { content: ""; font-family: Icon }',
         "/sub/fonts.css":
-          '@import "../main.css"; @font-face { font-family: Probe; src: url(../used.woff2) } @font-face { font-family: Widget; src: url(../ignored.woff2) }',
+          '@import "../main.css"; @font-face { font-family: Probe; src: url(../used.woff2) } @font-face { font-family: Widget; src: url(../ignored.woff2) } @font-face { font-family: Icon; src: url(../icon.woff2) }',
       };
       const cdn = await startStaticServer("/", {
         onRequest(request, response) {
@@ -2292,7 +2295,7 @@ const checks = [
         })()`);
         assert(result.mode === "snapshot" && result.rules === 1, JSON.stringify(result));
         assert(
-          requests.join() === "/main.css,/sub/fonts.css,/used.woff2",
+          requests.sort().join() === "/icon.woff2,/main.css,/sub/fonts.css,/used.woff2",
           JSON.stringify(requests),
         );
       } finally {
