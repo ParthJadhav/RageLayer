@@ -872,6 +872,70 @@ const checks = [
     },
   },
   {
+    name: "snapshot shares a simple SVG symbol only within one default-filter capture",
+    async run(run) {
+      const results = await run(`(async () => {
+        const { ContentLayer, defaultCaptureFilter } = await import('/dist/index.js');
+        const root = document.createElement('div');
+        root.style.cssText = 'position:absolute;left:0;top:0;width:60px;height:20px;display:flex';
+        const icons = '<span><svg width="20" height="20"><use xlink:href="#rl-icon"/></svg></span>'.repeat(3);
+        const sprite = '<svg width="0" height="0"><symbol id="rl-icon">' +
+          '<rect width="20" height="20" fill="red"/></symbol></svg>';
+        root.innerHTML = icons + sprite;
+        document.documentElement.append(root);
+        const layer = new ContentLayer();
+        const clone = SVGSymbolElement.prototype.cloneNode;
+        let copies = 0;
+        root.querySelector('symbol').cloneNode = function(deep) {
+          copies++;
+          return clone.call(this, deep);
+        };
+        async function capture(filter = defaultCaptureFilter) {
+          copies = 0;
+          await layer.capture(root, 60, 20, filter);
+          return [copies, ...[10, 30, 50].map(x =>
+            layer.ctx.getImageData(x * layer.dpr, 10 * layer.dpr, 1, 1).data.join()
+          )];
+        }
+        try {
+          const first = await capture();
+          root.querySelector('rect').setAttribute('fill', 'blue');
+          const reopened = await capture();
+          const custom = await capture(node => defaultCaptureFilter(node));
+          root.insertAdjacentHTML('beforeend', '<style>use:last-child{display:none}</style>');
+          const styled = await capture();
+          const outside = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          outside.innerHTML = '<symbol id="rl-external"><style>use:last-child{display:none}</style></symbol>';
+          root.lastElementChild.remove();
+          root.insertAdjacentHTML('beforeend', '<svg width="0"><use xlink:href="#rl-external"/></svg>');
+          root.after(outside);
+          const external = await capture().finally(() => outside.remove());
+          root.lastElementChild.remove();
+          root.insertAdjacentHTML('beforeend', sprite);
+          const conflict = await capture();
+          return [first, reopened, custom, styled, external, conflict];
+        } finally {
+          layer.dispose();
+          root.remove();
+        }
+      })()`);
+      const red = Array(3).fill("255,0,0,255");
+      const blue = Array(3).fill("0,0,255,255");
+      const expected = [
+        [1, ...red],
+        [1, ...blue],
+        [3, ...blue],
+        [3, ...blue],
+        [3, ...blue],
+        [3, ...blue],
+      ];
+      assert(
+        JSON.stringify(results) === JSON.stringify(expected),
+        `unexpected SVG copies or pixels ${JSON.stringify(results)}`,
+      );
+    },
+  },
+  {
     name: "snapshot capture keeps inline frame sizes with bounded iframe checks",
     async run(run) {
       const result = await run(`(async () => {

@@ -23,7 +23,13 @@
  * layer behaves exactly as it did before the renderer existed.
  */
 
-import { type PageBackdrop, pickPixelRatio, pinFixedDescendants } from "./capture";
+import {
+  defaultCaptureFilter,
+  type PageBackdrop,
+  pickPixelRatio,
+  pinFixedDescendants,
+  RAGELAYER_IGNORE_ATTR,
+} from "./capture";
 import { teeContexts } from "./ctx-proxy";
 import { rand, TAU } from "./math";
 import { type OpacityBounds, OpacityMap } from "./opacity-map";
@@ -77,6 +83,65 @@ export interface CaptureOptions {
   rootSize?: { width: string; height: string };
   /** The backdrop the browser paints behind the root (see `resolvePageBackdrop`). */
   backdrop?: PageBackdrop;
+}
+
+const LOCAL_FRAGMENT = /^#[a-z_][\w-]*$/i;
+
+// Embedded CSS can observe the extra sibling (e.g. use:last-child). Frames,
+// flattened shadow trees and references outside the root can import more CSS.
+function canShareSymbols(root: HTMLElement) {
+  if (root.shadowRoot || root.querySelector("style, link, iframe")) return false;
+  for (const el of root.querySelectorAll("*")) {
+    if (el.shadowRoot) return false;
+    if (el.localName !== "use") continue;
+    const id = el.getAttribute("xlink:href");
+    if (id && (!LOCAL_FRAGMENT.test(id) || !root.contains(document.querySelector(id))))
+      return false;
+  }
+  return true;
+}
+
+// html-to-image appends a hidden definition to each icon. Local fragments in
+// the serialized document all resolve to the first one, even for wrapped icons.
+function snapshotSymbolOptions(root: HTMLElement) {
+  const seen = new Set<Element>();
+  let plainTree: boolean | undefined;
+  return {
+    skipRepeatedSymbol(use: Element, symbol: Element, id: string) {
+      const icon = use.parentElement;
+      if (
+        !(use instanceof SVGUseElement) ||
+        use.ownerDocument !== symbol.ownerDocument ||
+        !(icon instanceof SVGSVGElement) ||
+        icon.ownerSVGElement ||
+        icon.childElementCount !== 1 ||
+        use.childElementCount ||
+        use.hasAttribute("href") ||
+        use.hasAttribute(RAGELAYER_IGNORE_ATTR) ||
+        !(symbol instanceof SVGSymbolElement) ||
+        !(symbol.parentElement instanceof SVGSVGElement) ||
+        symbol.parentElement.ownerSVGElement ||
+        !LOCAL_FRAGMENT.test(id) ||
+        id !== `#${symbol.id}` ||
+        !root.contains(symbol)
+      )
+        return false;
+      if (!seen.has(symbol)) {
+        seen.add(symbol);
+        return false;
+      }
+
+      // Scan the tree only on the first repeat.
+      plainTree ??= canShareSymbols(root);
+      if (!plainTree || document.querySelectorAll(id).length !== 1) return false;
+      for (let el: Element | null = symbol; el && el !== root; el = el.parentElement) {
+        if (!defaultCaptureFilter(el)) return false;
+      }
+      return !symbol.querySelector(
+        `[id], [${RAGELAYER_IGNORE_ATTR}], :not(g, path, rect, circle, ellipse, line, polyline, polygon)`,
+      );
+    },
+  };
 }
 
 export class ContentLayer {
@@ -410,6 +475,7 @@ export class ContentLayer {
         height: source.height,
         pixelRatio: this.dpr,
         filter,
+        ...(filter === defaultCaptureFilter && snapshotSymbolOptions(root)),
         // Paints the page's real backdrop under the root, recovering a
         // background that CSS propagated to the viewport canvas (and which the
         // root therefore no longer paints inside its own box).

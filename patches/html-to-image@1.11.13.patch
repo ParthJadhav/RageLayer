@@ -93,3 +93,11 @@ diff --git a/es/clone-node.js b/es/clone-node.js
                  value = 'block';
              }
              if (name === 'd' && clonedNode.getAttribute('d')) {
+@@ -147,6 +148,7 @@
+             const exist = clone.querySelector(id);
+             const definition = document.querySelector(id);
+             if (!exist && definition && !processedDefs[id]) {
++                if (options.skipRepeatedSymbol?.(use, definition, id)) continue;
+                 // eslint-disable-next-line no-await-in-loop
+                 processedDefs[id] = (await cloneNode(definition, options, true));
+             }
