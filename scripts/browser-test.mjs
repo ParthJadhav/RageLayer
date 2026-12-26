@@ -888,6 +888,54 @@ const checks = [
     },
   },
   {
+    name: "snapshots skip plain hidden rows and preserve visible dialogs and form controls",
+    async run(run) {
+      const result = await run(`(async () => {
+        const { RageLayerEngine, defaultCaptureFilter } = await import('/dist/index.js');
+        const root = document.createElement('div');
+        root.style.cssText = 'position:absolute;top:0;left:0;width:700px;background:white';
+        root.innerHTML =
+          '<dialog><span>Closed</span></dialog>' +
+          '<table hidden><tr><td><span>Cell</span></td></tr></table>' +
+          '<form hidden><span>Hidden</span></form>' +
+          '<dialog style="display:block;position:static"><span>Shown</span></dialog>' +
+          '<dialog open><span>Open</span></dialog>' +
+          '<form hidden><input type="hidden" name="closest"><span>Error</span></form>' +
+          '<input type="range" list="ticks"><datalist id="ticks"><option value="20"></option></datalist>';
+        document.documentElement.append(root);
+        const cloned = [];
+        for (const node of root.querySelectorAll('span, option')) {
+          node.cloneNode = function(deep) {
+            cloned.push(this.textContent || this.value);
+            return Node.prototype.cloneNode.call(this, deep);
+          };
+        }
+        async function capture(captureFilter) {
+          const engine = new RageLayerEngine({
+            contentRoot: root, captureMode: 'snapshot', captureFilter, surface: false
+          });
+          try {
+            if (await engine.whenReady() !== 'snapshot') throw Error('capture failed');
+            return engine.content.ctx.canvas.toDataURL();
+          } finally {
+            engine.dispose();
+          }
+        }
+        try {
+          const image = await capture();
+          const kept = cloned.splice(0);
+          const full = await capture(node => defaultCaptureFilter(node));
+          return { kept, cloned, equal: image === full };
+        } finally {
+          root.remove();
+        }
+      })()`);
+      assert(result.equal, `hidden rows changed pixels: ${JSON.stringify(result)}`);
+      assert(result.kept.join() === "Shown,Open,Error,20", `kept: ${result.kept}`);
+      assert(result.cloned.length === 7, `full: ${result.cloned}`);
+    },
+  },
+  {
     name: "snapshots skip only hidden details content and keep the summary",
     async run(run) {
       const result = await run(`(async () => {

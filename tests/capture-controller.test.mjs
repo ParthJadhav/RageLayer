@@ -132,6 +132,46 @@ describe("CaptureController", () => {
     }
   });
 
+  test("hidden tables, dialogs and forms keep their containers and recheck display", async () => {
+    const root = document.createElement("main");
+    document.body.append(root);
+    for (const markup of [
+      "<table><caption>Sales</caption><colgroup><col></colgroup>" +
+        "<thead><tr><th>Price</th></tr></thead><tbody><tr><td>10</td></tr></tbody>" +
+        "<tfoot><tr><td>Total</td></tr></tfoot></table>",
+      "<dialog><div><b>Pending</b></div></dialog>",
+      "<form><span>Pending</span></form>",
+    ]) {
+      root.innerHTML = markup;
+      const box = root.firstElementChild;
+      const row = box.firstElementChild;
+      box.style.display = "none";
+      expect(await snapshot(root)).toEqual([box]);
+      expect(await snapshot(root, (node) => defaultCaptureFilter(node))).toContain(row);
+      if (box.localName === "dialog") {
+        box.setAttribute("open", "");
+        expect(await snapshot(root)).toContain(row);
+        box.removeAttribute("open");
+      }
+      box.style.display = "block";
+      expect(await snapshot(root)).toContain(row);
+    }
+  });
+
+  test("hidden forms retain controls, reference targets and copied styles", async () => {
+    const root = document.createElement("main");
+    document.body.append(root);
+    for (const content of [
+      '<input type="hidden">',
+      '<span id="error">Required</span>',
+      '<a name="target">Link</a>',
+      "<style>form:empty { color: red }</style>",
+    ]) {
+      root.innerHTML = `<form style="display:none"><b>Row</b>${content}</form>`;
+      expect(await snapshot(root)).toContain(root.querySelector("b"));
+    }
+  });
+
   test("unverified closed details and datalists keep their children", async () => {
     const root = document.createElement("main");
     root.innerHTML = `<details><summary>More</summary><div>Expandable</div></details>
@@ -181,6 +221,7 @@ describe("CaptureController", () => {
         [label, label],
         [label, "<details>Nested</details>"],
         [label, "<input>"],
+        [label, "<table><tr><td>Row</td></tr></table>"],
         [label, "<style></style>"],
         [label, '<span style="counter-increment:chapter"></span>'],
       ]) {
