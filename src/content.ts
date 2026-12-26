@@ -996,14 +996,7 @@ export class ContentLayer {
    */
   detachedPolygons(bounds: TopologyBounds): number[][] {
     if (!this.ready) return [];
-    return findDetachedPolygons(
-      {
-        width: this.width,
-        height: this.height,
-        stateAt: (x, y) => this.opacity.stateAt(x, y),
-      },
-      bounds,
-    );
+    return findDetachedPolygons(this.opacity.topologyGrid(), bounds);
   }
 
   /** Darken surviving pixels around a wound (charred/bruised rim). */

@@ -45,6 +45,14 @@ export interface MaterialTopology {
   stateAt(x: number, y: number): 0 | 1 | 2;
 }
 
+interface MaterialGrid {
+  width: number;
+  height: number;
+  states: Readonly<Uint8Array>;
+  stride: number;
+  step: number;
+}
+
 const MIN_DETACHED_AREA = 320;
 const TARGET_CELL = 3;
 const MAX_SCAN_CELLS = 72_000;
@@ -255,6 +263,23 @@ function traceOuterBoundary(
   return compact;
 }
 
+// Precompute the centre and both staggered probes along each axis. Clamp
+// the centre first: an offset can reach back into the preceding grid cell
+// at a partial page edge. Grid sources can resolve these to offsets once.
+function scanAxis(origin: number, size: number, count: number, cell: number, step = 0, stride = 1) {
+  const probes = step ? new Uint32Array(count * 3) : new Float64Array(count * 3);
+  const project = (p: number) => (step ? Math.floor(p / step) * stride : p);
+  const limit = size - 0.01;
+  const offset = cell * 0.28;
+  for (let i = 0; i < count; i++) {
+    const p = Math.min(limit, origin + (i + 0.5) * cell);
+    probes[3 * i] = project(p);
+    probes[3 * i + 1] = project(Math.max(0, p - offset));
+    probes[3 * i + 2] = project(Math.min(limit, p + offset));
+  }
+  return probes;
+}
+
 /**
  * Find surviving material islands inside `bounds` that no longer connect to
  * the surrounding page. Local scan borders count as anchors; actual document
@@ -262,7 +287,10 @@ function traceOuterBoundary(
  * Existing holes naturally participate because connectivity comes from the
  * current opacity map, not from the shape of the pointer trail.
  */
-export function findDetachedPolygons(source: MaterialTopology, bounds: TopologyBounds): number[][] {
+export function findDetachedPolygons(
+  source: MaterialTopology | MaterialGrid,
+  bounds: TopologyBounds,
+): number[][] {
   const padded = 24;
   let x0 = Math.max(0, bounds.x0 - padded);
   let y0 = Math.max(0, bounds.y0 - padded);
@@ -283,26 +311,34 @@ export function findDetachedPolygons(source: MaterialTopology, bounds: TopologyB
   const cols = Math.max(1, Math.ceil((x1 - x0) / cell));
   const rows = Math.max(1, Math.ceil((y1 - y0) / cell));
   const total = cols * rows;
-  const solid = new Uint8Array(total);
-  const damaged = new Uint8Array(total);
+  // Reuse the sampled states for the flood fill. Labels start above the
+  // three material states, so an unvisited solid is always exactly 1.
   const labels = new Int32Array(total);
-  labels.fill(-1);
+  const custom = "stateAt" in source;
+  const grid = custom ? null : source;
+  const xs = scanAxis(x0, source.width, cols, cell, grid?.step);
+  const ys = scanAxis(y0, source.height, rows, cell, grid?.step, grid?.stride);
+  // On complete, aligned cells both probes always land in the same
+  // topology cell. Partial document edges still need the staggered lookup.
+  const aligned = grid && cell === grid.step && x1 % cell === 0 && y1 % cell === 0;
   for (let r = 0; r < rows; r++) {
-    const y = Math.min(source.height - 0.01, y0 + (r + 0.5) * cell);
+    const y = ys[3 * r];
+    if (aligned) {
+      const start = y + xs[0];
+      labels.set(grid.states.subarray(start, start + cols), r * cols);
+      continue;
+    }
     for (let c = 0; c < cols; c++) {
-      const x = Math.min(source.width - 0.01, x0 + (c + 0.5) * cell);
-      // Two staggered probes make a 4–7px kerf reliably topological on a 3px
-      // grid without paying five Path2D hit-tests per cell. Treating either
-      // probe as void expands a cut by less than one cell—the physical blade's
-      // own tolerance—while closing alias-sized sampling gaps.
-      const offset = cell * 0.28;
-      const sx = Math.max(0, Math.min(source.width - 0.01, x + ((c + r) & 1 ? offset : -offset)));
-      const sy = Math.max(0, Math.min(source.height - 0.01, y + ((c - r) & 1 ? offset : -offset)));
-      const index = r * cols + c;
-      const centre = source.stateAt(x, y);
-      const staggered = source.stateAt(sx, sy);
-      if (centre === 1 && staggered === 1) solid[index] = 1;
-      if (centre === 2 || staggered === 2) damaged[index] = 1;
+      const x = xs[3 * c];
+      // Stagger the second probe to close sampling gaps in a narrow kerf.
+      // Both axes use the same sign (c+r and c-r have equal parity).
+      const side = 1 + ((c + r) & 1);
+      const sx = xs[3 * c + side];
+      const sy = ys[3 * r + side];
+      const centre = custom ? source.stateAt(x, y) : source.states[y + x];
+      const staggered = custom ? source.stateAt(sx, sy) : source.states[sy + sx];
+      if (centre === 1 && staggered === 1) labels[r * cols + c] = 1;
+      else if (centre === 2 || staggered === 2) labels[r * cols + c] = 2;
     }
   }
 
@@ -310,42 +346,53 @@ export function findDetachedPolygons(source: MaterialTopology, bounds: TopologyB
   const topAnchors = y0 > 0.01;
   const rightAnchors = x1 < source.width - 0.01;
   const bottomAnchors = y1 < source.height - 0.01;
-  const queue = new Int32Array(total);
+  const queue: number[] = [];
   const components: { label: number; cells: number; touchesDamage: boolean; anchored: boolean }[] =
     [];
-  let nextLabel = 0;
+  let nextLabel = 3;
 
-  for (let seed = 0; seed < total; seed++) {
-    if (!solid[seed] || labels[seed] >= 0) continue;
+  // Flood whole horizontal runs. Each queued [start, end) is already marked,
+  // so only overlapping solids in the rows above and below can extend it.
+  for (let seed = labels.indexOf(1); seed >= 0; seed = labels.indexOf(1, seed + 1)) {
     const label = nextLabel++;
-    let head = 0;
-    let tail = 0;
     let count = 0;
     let anchored = false;
     let touchesDamage = false;
-    queue[tail++] = seed;
-    labels[seed] = label;
-    while (head < tail) {
-      const index = queue[head++];
-      count++;
-      const c = index % cols;
-      const r = Math.floor(index / cols);
-      if ((c === 0 && leftAnchors) || (c === cols - 1 && rightAnchors)) anchored = true;
-      if ((r === 0 && topAnchors) || (r === rows - 1 && bottomAnchors)) anchored = true;
-      const neighbors = [index - cols, index + 1, index + cols, index - 1];
-      const valid = [r > 0, c + 1 < cols, r + 1 < rows, c > 0];
-      for (let k = 0; k < 4; k++) {
-        if (!valid[k]) continue;
-        const neighbor = neighbors[k];
-        if (solid[neighbor]) {
-          if (labels[neighbor] < 0) {
-            labels[neighbor] = label;
-            queue[tail++] = neighbor;
-          }
-          continue;
-        }
-        if (!touchesDamage && damaged[neighbor]) touchesDamage = true;
+    queue.length = 0;
+    function enqueue(index: number) {
+      const row = index - (index % cols);
+      let start = index;
+      let end = index + 1;
+      while (start > row && labels[start - 1] === 1) start--;
+      while (end < row + cols && labels[end] === 1) end++;
+      if ((start === row && leftAnchors) || (end === row + cols && rightAnchors)) anchored = true;
+      if ((row === 0 && topAnchors) || (row + cols === total && bottomAnchors)) anchored = true;
+      if ((start > row && labels[start - 1] === 2) || (end < row + cols && labels[end] === 2)) {
+        touchesDamage = true;
       }
+      labels.fill(label, start, end);
+      count += end - start;
+      queue.push(start, end);
+      return end;
+    }
+
+    function visitRow(start: number, end: number) {
+      let i = start;
+      while (i < end) {
+        if (labels[i] === 1) i = enqueue(i);
+        else {
+          if (labels[i] === 2) touchesDamage = true;
+          i++;
+        }
+      }
+    }
+
+    enqueue(seed);
+    for (let head = 0; head < queue.length; head += 2) {
+      const start = queue[head];
+      const end = queue[head + 1];
+      if (start >= cols) visitRow(start - cols, end - cols);
+      if (end <= total - cols) visitRow(start + cols, end + cols);
     }
     components.push({ label, cells: count, touchesDamage, anchored });
   }
@@ -362,7 +409,7 @@ export function findDetachedPolygons(source: MaterialTopology, bounds: TopologyB
     const cornerIndices = [0, cols - 1, (rows - 1) * cols, rows * cols - 1];
     for (const index of cornerIndices) {
       const label = labels[index];
-      if (label >= 0) cornerCounts[label]++;
+      if (label >= 3) cornerCounts[label]++;
     }
     let rootCorners = -1;
     let rootCells = -1;
