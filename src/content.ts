@@ -162,9 +162,9 @@ export class ContentLayer {
   width = 0;
   height = 0;
   ready = false;
-  private disposed = false;
   // Overlapping captures can all finish until the layer itself is disposed.
   private readonly fontRequests = new AbortController();
+  private disposed = false;
 
   constructor() {
     this.surface = document.createElement("canvas");
@@ -1298,9 +1298,9 @@ export class ContentLayer {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
-    this.fontRequests.abort();
     this.ready = false;
     this.releaseLayers();
+    this.fontRequests.abort();
     releaseCanvas(this.base);
     this.base?.remove();
     this.base = null;
