@@ -27,6 +27,7 @@ import {
   SPAGHETTI_WARM,
 } from "./fx-render";
 import { uploadsProbedFast } from "./gl";
+import { staticHolds } from "./held-art";
 import { DestructionHistory, type DestructionHistoryEntry, type HistoryState } from "./history";
 import { isParked, PARKED_POINTER, REST_AIM_X, REST_AIM_Y, TAU } from "./math";
 import { Overlay, paintVoid } from "./overlay";
@@ -208,6 +209,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
   private nextImpactDust = 0;
   /** Whether the last frame put anything on the fx canvas (drives clear skips). */
   private fxPainted = false;
+  private fxContextExposed = false;
   /**
    * Cached scroll offset. Reading `window.scrollY` inside the render loop
    * forces a style/layout flush, because the previous frame's shake transform
@@ -343,7 +345,12 @@ export class RageLayerEngine implements RageLayerEngineApi {
         originX: this.overlay.originX,
         originY: this.overlay.originY,
       }),
-      nowSeconds: () => this.lastTime / 1000,
+      nowSeconds: () => {
+        // A gesture can now sleep between press and release. Wake its clock
+        // before stamping the art, even for cancellation or a scripted strike.
+        if (this.frameClockSleeping && this.staticHold()) this.wakeFrameClock();
+        return this.lastTime / 1000;
+      },
       checkpoint: (label) => {
         this.checkpoint(label);
       },
@@ -400,6 +407,10 @@ export class RageLayerEngine implements RageLayerEngineApi {
     return (this._damageToolCtx ??= atopAsOver(this.overlay.damageCtx));
   }
   get fxCtx() {
+    // Hosts can retain this context and draw between frames. Preserve the
+    // per-frame clear and redraw throughout their held gestures.
+    this.fxContextExposed = true;
+    if (this.pointerDown && this.frameClockSleeping) this.requestFrame();
     return this.overlay.fxCtx;
   }
   get flames(): Flame[] {
@@ -1644,6 +1655,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
     this.postfx?.dispose();
     this.postfx = null;
     this.postfxTried = false;
+    if (this.pointerDown) this.requestFrame();
   }
 
   /** Match the post-FX chain and its heat field to the fx canvas geometry. */
@@ -1838,6 +1850,8 @@ export class RageLayerEngine implements RageLayerEngineApi {
     const surfaceMs = renderStartedAt - surfaceStartedAt;
     this.render();
     const renderTotalMs = performance.now() - renderStartedAt;
+    // A final shake transform or heat stamp needs one more frame to clear.
+    const drainEffects = this.pointerDown && (this.overlay.isShaking || this.heatLevel > 0);
     this.overlay.stepShake(dt, this.scrollY);
     this.overlay.setVignetteLevel(this.destruction);
     this.updateLoops();
@@ -1870,12 +1884,25 @@ export class RageLayerEngine implements RageLayerEngineApi {
     });
     if (recommendation) this.applyQuality(recommendation);
 
-    if (this.hasActiveWork(toolWorkPending)) this.requestFrame();
-    else this.frameClockSleeping = true;
+    // A quality change can switch presentation after this frame was drawn.
+    if (
+      this.hasActiveWork(toolWorkPending) ||
+      drainEffects ||
+      (this.pointerDown && recommendation)
+    ) {
+      this.requestFrame();
+    } else if (!this.raf) {
+      this.frameClockSleeping = true;
+    }
   };
 
   private requestFrame() {
     if (this.disposed || this.paused || this.raf) return;
+    this.wakeFrameClock();
+    this.raf = requestAnimationFrame(this.frame);
+  }
+
+  private wakeFrameClock() {
     // No simulation time passes while the event-driven loop is asleep. Without
     // rebasing here, the first pointer press after a quiet period receives the
     // 50ms catch-up clamp and telemetry reports the intentional sleep as jank.
@@ -1883,10 +1910,20 @@ export class RageLayerEngine implements RageLayerEngineApi {
       this.lastTime = performance.now();
       this.frameClockSleeping = false;
     }
-    this.raf = requestAnimationFrame(this.frame);
+  }
+
+  private staticHold() {
+    const tool = this.activeTool;
+    if (!tool || this.opts.toolStyle !== "3d" || this.fxContextExposed) return;
+    const hold = staticHolds.get(tool);
+    if (hold && tool.art === hold.art && !tool.tick) return hold;
   }
 
   private hasActiveWork(toolWorkPending = this.toolsHavePendingWork()) {
+    if (this.pointerDown) {
+      const hold = this.staticHold();
+      if (!hold || this.lastTime / 1000 - this.pointerInput.artDownAt < hold.after) return true;
+    }
     const active = this.activeTool;
     // Tools published before `hasPendingWork` existed were documented as
     // receiving continuous selected ticks. Preserve that contract; built-ins
@@ -1898,7 +1935,6 @@ export class RageLayerEngine implements RageLayerEngineApi {
       this.physics.active ||
       this.bugs.count > 0 ||
       !!this._singularity ||
-      this.pointerDown ||
       legacySelectedTick ||
       toolWorkPending ||
       this.overlay.isShaking
@@ -2190,7 +2226,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
 
     // Pointer events request their own frame, so a visible but motionless tool
     // can stay as the last retained canvas image without keeping rAF alive.
-    // Held gestures and live effects still animate through `hasActiveWork`.
+    // Moving tools and live effects still animate through `hasActiveWork`.
     const artVisible =
       this.opts.toolStyle === "3d" && !!this.activeTool?.art && !isParked(this.pointer);
     const idle =

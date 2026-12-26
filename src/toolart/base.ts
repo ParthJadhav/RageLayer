@@ -30,6 +30,8 @@ import {
 
 // ── Hammer ───────────────────────────────────────────────────────────────────
 
+export const HAMMER_SWING_SECONDS = 0.06;
+
 /**
  * Claw hammer, held from the lower right, striking face at the origin.
  * The whole tool pivots around the grip: raised at rest, snapping down on
@@ -38,7 +40,7 @@ import {
 export const hammerArt: ToolArtFn = (ctx, s) => {
   // 1 = raised (rest), 0 = face on the page.
   let lift: number;
-  if (s.held) lift = Math.max(0, 1 - s.sinceDown / 0.06);
+  if (s.held) lift = Math.max(0, 1 - s.sinceDown / HAMMER_SWING_SECONDS);
   else lift = easeOut(s.sinceUp / 0.28);
   if (!Number.isFinite(s.sinceUp) && !s.held) lift = 1;
   const idle = Math.sin(s.time * 1.7) * 0.035;

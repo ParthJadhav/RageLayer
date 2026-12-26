@@ -329,6 +329,52 @@ const checks = [
     },
   },
   {
+    name: "a settled held Hammer sleeps and wakes on movement and release",
+    async run(run) {
+      const result = await run(`(async () => {
+        const { RageLayerEngine } = await import('/dist/engine/index.js');
+        const { hammer } = await import('/dist/tools/index.js');
+        const engine = new RageLayerEngine({
+          captureContent: false, physics: false, history: true, quality: 'high'
+        });
+        const send = (type, x) => engine.container.dispatchEvent(
+          __dd.event(type, x, 320, type === 'pointerup' ? 0 : 1)
+        );
+        const settle = async () => {
+          const deadline = performance.now() + 10000;
+          while (engine.raf || !engine.frameClockSleeping) {
+            if (performance.now() > deadline) throw Error('Hammer never slept');
+            await __dd.frame();
+          }
+        };
+        try {
+          engine.registerTool(hammer);
+          engine.setTool(hammer.id);
+          send('pointerdown', 320);
+          await settle();
+          const heldAt = engine.lastTime;
+          await __dd.frames(6);
+          const slept = engine.pointerDown && engine.lastTime === heldAt;
+          send('pointermove', 460);
+          await settle();
+          const moved = engine.lastTime > heldAt && engine.pointer.x === 460;
+          await __dd.frames(6);
+          const beforeUp = engine.lastTime;
+          send('pointerup', 460);
+          const released = !engine.pointerDown && engine.pointerInput.artUpAt * 1000 > beforeUp;
+          await settle();
+          return { slept, moved, released, history: engine.undo() && engine.redo() };
+        } finally {
+          engine.dispose();
+        }
+      })()`);
+      assert(result.slept, "a held Hammer kept rendering after it settled");
+      assert(result.moved, "the sleeping Hammer did not follow a held move");
+      assert(result.released, "release used the old sleeping clock");
+      assert(result.history, "the settled strike did not survive undo and redo");
+    },
+  },
+  {
     name: "the post-processing chain compiles and runs",
     async run(run) {
       await run("__dd.use('flamethrower', [500, 500], 12)");
