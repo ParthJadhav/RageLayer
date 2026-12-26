@@ -147,7 +147,11 @@ function snapshotImage(request, response) {
       return true;
     }
   }
-  const fill = color === "red" && imageFetches.red >= 3 ? "lime" : color;
+  let fill = color;
+  if (color === "red" && imageFetches.red >= 3) fill = "lime";
+  if (color === "blue" && imageFetches.blue >= 3) {
+    fill = imageFetches.blue === 3 ? "yellow" : "magenta";
+  }
   response.writeHead(200, { "Content-Type": "image/svg+xml" });
   response.end(
     `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="${fill}"/></svg>`,
@@ -171,7 +175,19 @@ const checks = [
         try {
           await loaded;
           const captures = [];
-          for (let i = 0; i < 3; i++) {
+          for (let i = 0; i < 5; i++) {
+            // A host can replace an avatar or reload the same element at the same URL.
+            if (i >= 3) {
+              const original = frame.contentDocument.images[2];
+              const image = i === 3 ? new frame.contentWindow.Image() : original;
+              if (image !== original) original.replaceWith(image);
+              const loaded = new Promise((resolve, reject) => {
+                image.onload = resolve;
+                image.onerror = reject;
+              });
+              image.src = original.src;
+              await loaded;
+            }
             const engine = new frame.contentWindow.Engine({ captureMode: 'snapshot', surface: false });
             try {
               const status = await engine.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS}));
@@ -188,15 +204,21 @@ const checks = [
           frame.remove();
         }
       })()`);
-      const pixels = (color) => [color, color, "0,0,255,255", "0,255,255,255"];
+      const pixels = (color, avatar) => [color, color, avatar, "0,255,255,255"];
+      const expected = [
+        "idle",
+        pixels("255,0,0,255", "0,0,255,255"),
+        pixels("0,255,0,255", "0,0,255,255"),
+        pixels("0,255,0,255", "255,255,0,255"),
+        pixels("0,255,0,255", "255,0,255,255"),
+      ];
       assert(
-        JSON.stringify(captures) ===
-          JSON.stringify(["idle", pixels("255,0,0,255"), pixels("0,255,0,255")]),
+        JSON.stringify(captures) === JSON.stringify(expected),
         `unexpected snapshot results ${JSON.stringify(captures)}`,
       );
       assert(
-        imageFetches.red === 3 && imageFetches.blue === 2 && imageFetches.cyan === 3,
-        `only blue should be reused after a successful capture, got ${JSON.stringify(imageFetches)}`,
+        imageFetches.red === 5 && imageFetches.blue === 4 && imageFetches.cyan === 5,
+        `only the unchanged blue image should be reused, got ${JSON.stringify(imageFetches)}`,
       );
     },
   },
