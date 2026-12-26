@@ -41,8 +41,6 @@ interface OpacityOperation {
   fill: Path2D;
   stroke?: Path2D;
   lineWidth?: number;
-  /** Index cells still referencing this op; freed when it reaches zero. */
-  cells?: number;
 }
 
 /**
@@ -70,8 +68,9 @@ export class OpacityMap {
   private readonly rasterCtx = this.raster.getContext("2d", { willReadFrequently: true })!;
   private readonly testCtx = document.createElement("canvas").getContext("2d")!;
   private baseAlpha: Uint8Array | null = null;
-  private operations: (OpacityOperation | undefined)[] = [];
-  private cells = new Map<number, number[]>();
+  // Store operations directly. A cell releases its references when flattened,
+  // so the last cell to drop a wound frees it without a session-long index.
+  private cells = new Map<number, OpacityOperation[]>();
   /** Resolved old wounds at map resolution: 255 where material was removed. */
   private removed: Uint8Array | null = null;
   private removedCanvas: HTMLCanvasElement | null = null;
@@ -111,7 +110,6 @@ export class OpacityMap {
     this.scaleX = mapWidth / width;
     this.scaleY = mapHeight / height;
     this.cols = Math.max(1, Math.ceil(width / 128));
-    this.operations.length = 0;
     this.cells.clear();
     this.dropRemovedPlane();
 
@@ -178,7 +176,6 @@ export class OpacityMap {
   }
 
   restoreAll() {
-    this.operations.length = 0;
     this.cells.clear();
     this.dropRemovedPlane();
     if (this.maskCells.length === this.pristineMask.length) {
@@ -191,7 +188,6 @@ export class OpacityMap {
   restoreState(source: HTMLCanvasElement) {
     const base = this.baseAlpha;
     if (!base || this.mapWidth <= 0 || this.mapHeight <= 0) return;
-    this.operations.length = 0;
     this.cells.clear();
     this.dropRemovedPlane();
 
@@ -272,7 +268,7 @@ export class OpacityMap {
     if (cell) {
       let tests = 0;
       for (let i = cell.length - 1; i >= 0; i--) {
-        const operation = this.operations[cell[i]]!;
+        const operation = cell[i];
         const b = operation.bounds;
         if (x < b.x0 || y < b.y0 || x > b.x1 || y > b.y1) continue;
         tests++;
@@ -349,7 +345,6 @@ export class OpacityMap {
 
   dispose() {
     this.baseAlpha = null;
-    this.operations.length = 0;
     this.cells.clear();
     this.dropRemovedPlane();
     this.topology = new Uint8Array(0);
@@ -369,19 +364,12 @@ export class OpacityMap {
   private add(operation: OpacityOperation, topologyHandled = false) {
     if (!this.baseAlpha) return;
     if (!topologyHandled) this.rasterizeTopology(operation);
-    const index = this.operations.push(operation) - 1;
     const b = operation.bounds;
     const x0 = Math.max(0, Math.floor(b.x0 / 128));
     const y0 = Math.max(0, Math.floor(b.y0 / 128));
     const x1 = Math.min(this.cols - 1, Math.floor(b.x1 / 128));
     const y1 = Math.min(Math.ceil(this.height / 128) - 1, Math.floor(b.y1 / 128));
-    if (x1 < x0 || y1 < y0) {
-      // Entirely off the page: no cell will ever query it, drop it now.
-      this.operations[index] = undefined;
-      return;
-    }
-    // The refcount must be final before any flatten below can decrement it.
-    operation.cells = (x1 - x0 + 1) * (y1 - y0 + 1);
+    if (x1 < x0 || y1 < y0) return;
     for (let ty = y0; ty <= y1; ty++) {
       for (let tx = x0; tx <= x1; tx++) {
         const key = ty * this.cols + tx;
@@ -391,7 +379,7 @@ export class OpacityMap {
           list = [];
           this.cells.set(key, list);
         }
-        list.push(index);
+        list.push(operation);
         if (list.length > FLATTEN_THRESHOLD) this.flattenCell(key, list);
       }
     }
@@ -403,7 +391,7 @@ export class OpacityMap {
    * referenced by any cell are freed. Runs off the per-query path, at most
    * once per `FLATTEN_THRESHOLD` wounds landing in one 128px cell.
    */
-  private flattenCell(key: number, list: number[]) {
+  private flattenCell(key: number, list: OpacityOperation[]) {
     this.counters?.count("opacityFlattens");
     if (!this.removedCanvas) {
       this.removedCanvas = document.createElement("canvas");
@@ -426,8 +414,7 @@ export class OpacityMap {
       ctx.fillStyle = "#000";
       ctx.strokeStyle = "#000";
       ctx.lineCap = "round";
-      for (const index of list) {
-        const op = this.operations[index]!;
+      for (const op of list) {
         // Removes accumulate opacity; restores erase it, exactly mirroring the
         // "latest op wins" walk this plane replaces for flattened history.
         ctx.globalCompositeOperation = op.restores ? "destination-out" : "source-over";
@@ -453,11 +440,6 @@ export class OpacityMap {
           }
         }
       }
-    }
-    for (const index of list) {
-      const op = this.operations[index]!;
-      op.cells = (op.cells ?? 1) - 1;
-      if (op.cells === 0) this.operations[index] = undefined;
     }
     list.length = 0;
   }
