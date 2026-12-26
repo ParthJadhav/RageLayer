@@ -1,22 +1,57 @@
 diff --git a/es/clone-node.js b/es/clone-node.js
 --- a/es/clone-node.js
 +++ b/es/clone-node.js
-@@ -28,7 +28,7 @@
-     var _a;
+@@ -25,10 +25,9 @@
+     return createImage(dataURL);
+ }
+ async function cloneIFrameElement(iframe, options) {
+-    var _a;
      try {
-         if ((_a = iframe === null || iframe === void 0 ? void 0 : iframe.contentDocument) === null || _a === void 0 ? void 0 : _a.body) {
+-        if ((_a = iframe === null || iframe === void 0 ? void 0 : iframe.contentDocument) === null || _a === void 0 ? void 0 : _a.body) {
 -            return (await cloneNode(iframe.contentDocument.body, options, true));
++        if (iframe?.contentDocument?.body) {
 +            return (await cloneNode(iframe.contentDocument.body, { ...options, vars: null }, true));
          }
      }
      catch (_b) {
-@@ -90,22 +90,31 @@
+@@ -48,10 +47,9 @@
+     }
+     return node.cloneNode(isSVGElement(node));
+ }
+-const isSlotElement = (node) => node.tagName != null && node.tagName.toUpperCase() === 'SLOT';
+-const isSVGElement = (node) => node.tagName != null && node.tagName.toUpperCase() === 'SVG';
++const isSlotElement = (node) => node.tagName?.toUpperCase() === 'SLOT';
++const isSVGElement = (node) => node.tagName?.toUpperCase() === 'SVG';
+ async function cloneChildren(nativeNode, clonedNode, options) {
+-    var _a, _b;
+     if (isSVGElement(clonedNode)) {
+         return clonedNode;
+     }
+@@ -60,11 +58,11 @@
+         children = toArray(nativeNode.assignedNodes());
+     }
+     else if (isInstanceOfElement(nativeNode, HTMLIFrameElement) &&
+-        ((_a = nativeNode.contentDocument) === null || _a === void 0 ? void 0 : _a.body)) {
++        nativeNode.contentDocument?.body) {
+         children = toArray(nativeNode.contentDocument.body.childNodes);
+     }
+     else {
+-        children = toArray(((_b = nativeNode.shadowRoot) !== null && _b !== void 0 ? _b : nativeNode).childNodes);
++        children = toArray((nativeNode.shadowRoot ?? nativeNode).childNodes);
+     }
+     if (children.length === 0 ||
+         isInstanceOfElement(nativeNode, HTMLVideoElement)) {
+@@ -90,22 +88,42 @@
          targetStyle.transformOrigin = sourceStyle.transformOrigin;
      }
      else {
+-        getStyleProperties(options).forEach((name) => {
 +        // Keep all inline declarations, including empty and important ones.
-+        const values = options.vars && !targetStyle.length && new Map();
-         getStyleProperties(options).forEach((name) => {
++        const vars = options.vars;
++        const props = getStyleProperties(options);
++        // Index by the fixed property list. Reserve slots before recording values.
++        let values = vars && !targetStyle.length && (vars.left -= props.length) > 0 && [];
++        props.forEach((name, i) => {
              let value = sourceStyle.getPropertyValue(name);
              if (name === 'font-size' && value.endsWith('px')) {
                  const reducedFont = Math.floor(parseFloat(value.substring(0, value.length - 2))) - 0.1;
@@ -37,16 +72,24 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 -            targetStyle.setProperty(name, value, sourceStyle.getPropertyPriority(name));
 +            const priority = sourceStyle.getPropertyPriority(name);
 +            if (values && name.startsWith('--') && value && !priority) {
-+                // Read at the original point in time, before cloning siblings.
-+                values.set(name, value);
++                // Reuse equal strings across consecutive elements. Charge new
++                // strings by length, plus a fixed cost even for tiny values.
++                const old = vars.last?.[i];
++                if (value === old || (vars.left -= value.length + 8) > 0) {
++                    values[i] = value === old ? old : value;
++                    return;
++                }
++                // Preserve declaration order if the budget runs out mid-node.
++                values.forEach((value, i) => targetStyle.setProperty(props[i], value));
++                values = null;
 +            }
-+            else targetStyle.setProperty(name, value, priority);
++            targetStyle.setProperty(name, value, priority);
          });
-+        if (values?.size) options.vars.set(clonedNode, values);
++        if (values?.length) vars.nodes.set(clonedNode, vars.last = values);
      }
  }
  function cloneInputValue(nativeNode, clonedNode) {
-@@ -147,8 +156,9 @@
+@@ -147,8 +165,9 @@
              const exist = clone.querySelector(id);
              const definition = document.querySelector(id);
              if (!exist && definition && !processedDefs[id]) {
@@ -57,7 +100,7 @@ diff --git a/es/clone-node.js b/es/clone-node.js
              }
          }
      }
-@@ -175,9 +185,33 @@
+@@ -175,9 +194,35 @@
      if (!isRoot && options.filter && !options.filter(node)) {
          return null;
      }
@@ -80,19 +123,21 @@ diff --git a/es/clone-node.js b/es/clone-node.js
 +            return decorate(node, copy, options);
 +        })
 +        .then((copy) => ensureSVGSymbols(copy, options));
-+    const vars = isRoot && options.vars;
++    const vars = isRoot && options.vars?.nodes;
 +    if (vars?.size) {
 +        // The SVG has its own document. Only styles copied into it can
 +        // register non-inheriting properties or select on style attributes.
 +        const plain = !clone.querySelector('style,link');
++        const props = getStyleProperties(options);
 +        for (const [el, values] of vars) {
 +            // Compare the actual clone parents, including flattened slots.
 +            const parent = plain ? vars.get(el.parentElement) : null;
-+            for (const [name, value] of values) {
-+                if (value !== parent?.get(name)) el.style.setProperty(name, value);
-+            }
++            values.forEach((value, i) => {
++                if (value !== parent?.[i]) el.style.setProperty(props[i], value);
++            });
 +        }
 +        vars.clear();
++        options.vars.last = null;
 +    }
 +    return clone;
  }

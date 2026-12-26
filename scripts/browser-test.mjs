@@ -1009,7 +1009,7 @@ const checks = [
       const results = await run(`(async () => {
         // Use a fresh module because html-to-image enumerates :root's properties once.
         const frame = document.createElement('iframe');
-        frame.srcdoc = '<!doctype html><style>:root{--ink:red}main{display:flex}.local{--ink:blue!important}</style>' +
+        frame.srcdoc = '<!doctype html><style>:root{--ink:red;--a:0;--b:0;--c:0;--d:0}main{display:flex}.local{--ink:blue!important}</style>' +
           '<main><div></div><div class="local"></div><div style="--ink:var(--absent,red)!important"></div></main>' +
           '<script type="module">import * as api from "/dist/index.js";window.api=api;</script>';
         const loaded = new Promise(resolve => frame.onload = resolve);
@@ -1023,9 +1023,12 @@ const checks = [
           }
           const layer = new api.ContentLayer();
           const serialize = XMLSerializer.prototype.serializeToString;
-          let copied;
+          let copied, lengths;
+          const names = ['--a', '--b', '--c', '--d'];
           XMLSerializer.prototype.serializeToString = function(svg) {
-            copied = [...svg.querySelectorAll('main,main>div')].map(n => !!n.style.getPropertyValue('--ink'));
+            const nodes = [...svg.querySelectorAll('main,main>div')];
+            copied = nodes.map(n => !!n.style.getPropertyValue('--ink'));
+            lengths = nodes.flatMap(n => names.map(name => n.style.getPropertyValue(name).length));
             return serialize.call(this, svg);
           };
           async function capture(filter = api.defaultCaptureFilter) {
@@ -1044,10 +1047,22 @@ const checks = [
               return Node.prototype.cloneNode.call(this, deep);
             };
             const changed = await capture();
-            delete sibling.cloneNode;
+            // This stylesheet only appears after the initial scan. The copied
+            // selector should still see the first child's explicit declaration.
             root.insertAdjacentHTML('beforeend', '<form hidden><input name="localName"><input name="parentElement"></form>');
-            root.insertAdjacentHTML('beforeend', '<style>div[style*="--ink"] rect{fill:blue!important}</style>');
-            return [first, custom, changed, await capture()];
+            sibling.cloneNode = function(deep) {
+              root.lastElementChild.insertAdjacentHTML('beforeend', '<style>div[style*="--ink"] rect{fill:blue!important}</style>');
+              return Node.prototype.cloneNode.call(this, deep);
+            };
+            const inserted = await capture();
+            delete sibling.cloneNode;
+            const styled = await capture();
+            // Exceed the table's limit within one node. Already deferred
+            // values and the remaining values must all survive the fallback.
+            root.innerHTML = '<div>Large values</div>';
+            for (const name of names) doc.documentElement.style.setProperty(name, 'x'.repeat(510000));
+            await capture();
+            return [first, custom, changed, inserted, styled, lengths];
           } finally {
             layer.dispose();
           }
@@ -1063,6 +1078,8 @@ const checks = [
         [all, red, blue, red],
         [all, red, blue, red],
         [all, blue, blue, blue],
+        [all, blue, blue, blue],
+        Array(8).fill(510000),
       ];
       assert(
         JSON.stringify(results) === JSON.stringify(expected),

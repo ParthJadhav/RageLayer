@@ -91,9 +91,13 @@ function snapshotCloneOptions(root: HTMLElement) {
   const seen = new Set<Element>();
   let plainTree: boolean | undefined;
   return {
-    // The patched cloner compares computed variables after it knows the actual
-    // clone parents. Iframe documents and imported symbols never share this map.
-    vars: new Map<Element, Map<string, string>>(),
+    // Skip known stylesheets up front. The cloner checks again after copying
+    // slots, symbols and pseudos. Limit each capture to 2M property slots and
+    // new string code units combined, then continue with explicit declarations.
+    vars: !root.querySelectorAll("style,link").length && {
+      nodes: new Map<Element, string[]>(),
+      left: 2e6,
+    },
     skipRepeatedSymbol(use: Element, symbol: Element, id: string) {
       const icon = use.parentElement;
       if (
