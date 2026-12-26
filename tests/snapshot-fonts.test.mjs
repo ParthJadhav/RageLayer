@@ -4,11 +4,13 @@ import { ContentLayer } from "../src/content.ts";
 import { fontCSS } from "../src/snapshot.ts";
 
 const originalFetch = globalThis.fetch;
+const createHTMLDocument = document.implementation.createHTMLDocument;
 const requests = [];
 const roots = [];
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  document.implementation.createHTMLDocument = createHTMLDocument;
   requests.length = 0;
   for (const root of roots.splice(0)) root.remove();
 });
@@ -221,4 +223,50 @@ test("a caller's filter is not invoked by font discovery before cloning", async 
   } finally {
     layer.dispose();
   }
+});
+
+test("a new font loading cycle during discovery defers selection to the clone", async () => {
+  const root = fixture([face({ status: "loaded" })], {
+    cssRules: [rule('url("first")')],
+  });
+  const fonts = root.ownerDocument.fonts;
+  fonts.ready = Promise.resolve(fonts);
+  serve();
+  const pending = fontCSS(root, () => true);
+  expect(requests).toHaveLength(1);
+  fonts.ready = Promise.resolve(fonts);
+  expect(await pending).toBeUndefined();
+  expect(await fontCSS(root, () => true)).toContain("data:font/woff2");
+});
+
+// Model browser-specific CSSOM behavior absent from happy-dom.
+function detachedSheets(...sheets) {
+  document.implementation.createHTMLDocument = () => ({
+    createElement: () => ({ sheet: sheets.shift() }),
+    head: { append() {} },
+  });
+}
+
+test("a missing detached CSS parser triggers the rasterizer fallback", async () => {
+  const href = "https://cdn.test/style.css";
+  serve({ [href]: '@font-face {font-family: "Test Face"; src: url(font.woff2)}' });
+  detachedSheets(null);
+  await expect(fontCSS(fixture([], blockedSheet(href)), () => true)).rejects.toThrow();
+});
+
+test("an empty import sheet in a detached document still fetches the relative URL", async () => {
+  const href = "https://cdn.test/styles/main.css";
+  const child = "https://cdn.test/styles/sub/fonts.css";
+  serve({ [href]: '@import "sub/fonts.css";', [child]: "@font-face {}" });
+  detachedSheets(
+    {
+      cssRules: [
+        { type: CSSRule.IMPORT_RULE, href: "sub/fonts.css", styleSheet: { cssRules: [] } },
+      ],
+    },
+    { cssRules: [rule("url(../used.ttf)")] },
+  );
+  const css = await fontCSS(fixture([], blockedSheet(href)), () => true);
+  expect(css).toContain("data:font/woff2");
+  expect(requests.map(([url]) => url)).toEqual([href, child, "https://cdn.test/styles/used.ttf"]);
 });

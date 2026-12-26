@@ -45,11 +45,10 @@ async function embed(rule: CSSFontFaceRule, base: string) {
   // Rewrite only URLs in the CSSOM-serialized src. Keep format(), tech(),
   // local(), data URLs and the original fallback order intact.
   const src = rule.style.getPropertyValue("src");
-  const urls = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|url\((?:"([^"]*)"|'([^']*)'|([^)]*))\)/g;
+  const urls = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|url\((["']?)(.*?)\1\)/g;
   // Quoted strings outside url() are opaque, even in local("url(...)").
   const sources = await Promise.all(
-    Array.from(src.matchAll(urls), async ([token, double, single, bare]) => {
-      const url = double ?? single ?? bare;
+    Array.from(src.matchAll(urls), async ([token, , url]) => {
       if (!url || /^data:/i.test(url)) return token;
       // Reuse the rasterizer's encoder without its filename-only font cache.
       // Leave a failed source syntactically valid so the next one can load.
@@ -74,16 +73,20 @@ export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean
   const families = new Set<string>();
   function visit(el: Element) {
     // A quoted family name can itself contain a comma.
-    const stack = getComputedStyle(el).fontFamily;
-    for (const name of stack.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,'"]+/g) ?? []) {
+    for (const name of getComputedStyle(el).fontFamily.match(
+      /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^,'"]+/g,
+    ) ?? []) {
       families.add(family(name));
     }
-    const children =
-      el instanceof HTMLSlotElement ? el.assignedElements() : (el.shadowRoot ?? el).children;
-    for (const child of children) if (filter(child)) visit(child);
+    for (const child of el instanceof HTMLSlotElement
+      ? el.assignedElements()
+      : (el.shadowRoot ?? el).children) {
+      if (filter(child)) visit(child);
+    }
   }
 
   visit(root);
+  const ready = doc.fonts?.ready;
   const unused = unusedSubsets(doc.fonts);
 
   async function sheetCSS(
@@ -98,19 +101,22 @@ export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean
       // The CSSOM may deny access while a CORS fetch is allowed.
       if (!sheet?.href) return "";
     }
+    let res: Response;
+    let text: string;
     try {
-      const res = await fetch(base);
+      res = await fetch(base);
       if (!res.ok) return "";
-      // Constructed sheets drop @import. An inert document retains import
-      // rules without applying styles to the host or loading subresources.
-      const copy = document.implementation.createHTMLDocument();
-      const style = copy.createElement("style");
-      style.textContent = await res.text();
-      copy.head.append(style);
-      return rulesCSS(style.sheet!.cssRules, res.url || base, [...path, base]);
+      text = await res.text();
     } catch {
       return "";
     }
+    // An inert document retains imports without applying styles to the host.
+    // If detached CSSOM access fails, let capture fall back to the rasterizer.
+    const copy = document.implementation.createHTMLDocument();
+    const style = copy.createElement("style");
+    style.textContent = text;
+    copy.head.append(style);
+    return rulesCSS(style.sheet!.cssRules, res.url || base, [...path, base]);
   }
 
   async function rulesCSS(rules: CSSRuleList, base: string, path: string[]): Promise<string> {
@@ -122,8 +128,12 @@ export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean
           parts.push(embed(face, base));
       } else if (rule.type === CSSRule.IMPORT_RULE) {
         const item = rule as CSSImportRule;
+        // Firefox gives detached imports an empty sheet. Only the live
+        // document can have loaded an import through the CSSOM.
         if (!inactive(item.media))
-          parts.push(sheetCSS(item.styleSheet, new URL(item.href, base).href, path));
+          parts.push(
+            sheetCSS(path.length ? null : item.styleSheet, new URL(item.href, base).href, path),
+          );
       } else if (rule.type !== CSSRule.STYLE_RULE && "cssRules" in rule) {
         if (rule instanceof CSSMediaRule && inactive(rule.media)) continue;
         if (rule instanceof CSSSupportsRule && !CSS.supports(rule.conditionText)) continue;
@@ -133,11 +143,12 @@ export async function fontCSS(root: HTMLElement, filter: (node: Node) => boolean
     return (await Promise.all(parts)).join("\n");
   }
 
-  return (
-    await Promise.all(
-      Array.from(doc.styleSheets, (sheet) =>
-        inactive(sheet.media) ? "" : sheetCSS(sheet, sheet.href ?? doc.baseURI, []),
-      ),
-    )
-  ).join("\n");
+  const css = await Promise.all(
+    Array.from(doc.styleSheets, (sheet) =>
+      inactive(sheet.media) ? "" : sheetCSS(sheet, sheet.href ?? doc.baseURI, []),
+    ),
+  );
+  // A new font load replaces FontFaceSet.ready, even if it finishes during
+  // our fetches. Let the rasterizer discover fonts on its clone in that case.
+  if (ready === doc.fonts?.ready) return css.join("\n");
 }
