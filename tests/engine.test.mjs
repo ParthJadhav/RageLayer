@@ -715,6 +715,27 @@ describe("layout tracking", () => {
     expect(engine.container.style.height).toBe("1200px");
   });
 
+  test("a page that reflows shorter than the capture cap is covered whole again", async () => {
+    const engine = makeEngine();
+    const footer = document.createElement("footer");
+    document.body.append(footer);
+    stubRect(footer, { y: 12_500, width: 400, height: 100 });
+    resizeTo(engine, { width: 400, height: 768, page: 13_000 });
+    const { captures } = stubCapture(engine, { live: false });
+    engine.capture.enterContentMode();
+    expect(engine.container.style.height).toBe("12000px");
+    expect(getComputedStyle(footer).visibility).toBe("visible");
+
+    stubRect(footer, { y: 8_500, width: 1024, height: 100 });
+    resizeTo(engine, { width: 1024, height: 768, page: 9000 });
+    await settle();
+
+    expect(captures).toEqual([9000]);
+    expect(engine.container.style.height).toBe("9000px");
+    expect(footer.style.visibility).toBe("");
+    expect(getComputedStyle(footer).visibility).toBe("hidden");
+  });
+
   // Something positioned out of the flow, such as an open menu or a decoration
   // that moves, can change the document's height without resizing the window or
   // an observed box. Nothing is captured again for that: it would cost every

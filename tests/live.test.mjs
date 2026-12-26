@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { LiveContentSource, mutationTouchesCapture } from "../src/live.ts";
+import { LiveContentSource, mutationTouchesCapture, twinOf } from "../src/live.ts";
 import "./support/dom.mjs";
 
 /**
@@ -56,6 +56,31 @@ describe("mutationTouchesCapture", () => {
     const { root } = makePage();
     const orphan = document.createElement("div");
     expect(mutationTouchesCapture(root, rejectIgnored, { target: orphan })).toBe(false);
+  });
+});
+
+describe("twinOf", () => {
+  test("finds an element's counterpart in a clone of the page", () => {
+    const root = document.createElement("div");
+    // The text and the comment count as well, or the second <p> would be missed.
+    root.innerHTML = "text<!-- note --><p>one</p> <section>more<p>two</p></section>";
+    const clone = root.cloneNode(true);
+    const [one, two] = root.querySelectorAll("p");
+
+    expect(twinOf(root, clone, root)).toBe(clone);
+    expect(twinOf(root, clone, one)).toBe(clone.querySelectorAll("p")[0]);
+    expect(twinOf(root, clone, two)).toBe(clone.querySelectorAll("p")[1]);
+  });
+
+  test("finds nothing for what is not in the clone", () => {
+    const root = document.createElement("div");
+    root.innerHTML = "<section></section>";
+    const clone = root.cloneNode(true);
+    const added = document.createElement("p");
+
+    expect(twinOf(root, clone, added)).toBeNull();
+    root.firstChild.append(added);
+    expect(twinOf(root, clone, added)).toBeNull();
   });
 });
 

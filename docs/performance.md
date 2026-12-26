@@ -191,7 +191,10 @@ Both run in CI on every PR (short benchmark smoke + leak gate) — see
 
 - Canvas backing stores are capped at ~20M device pixels each (DPR steps down on tall pages);
   live mode keeps up to four document-sized canvases.
-- Capture height is bounded at 12,000 px; taller documents are truncated.
+- Capture height is bounded at 12,000 px; taller documents are truncated. Elements that start below
+  the limit stay visible and usable; one that crosses it is cut off there. Fixed and sticky elements
+  that can cover the captured part are hidden, unless they are in the top layer or set `visibility`
+  to `visible`.
 - `MAX_BODIES = 190` rigid chunks; bodies sleep when they settle, which is what keeps a
   hundred-piece heap free.
 - Particle budget 1400, flame budget 32, both scaled by the active quality profile.

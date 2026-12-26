@@ -125,9 +125,13 @@ for (const file of typeChunks) {
 // Last refreshed after the performance-telemetry pass (per-subsystem frame
 // breakdown, surface upload counters, GPU timer queries) grew the engine core
 // by ~6 KiB.
+// The engine's raw limit then went from 327 to 331 KiB for keeping the content
+// below the capture cap visible, which adds 3.7 KiB raw (1.3 KiB gzip) to
+// src/capture-controller.ts and src/live.ts. main was already within 3.4 KiB of
+// the old limit, so this leaves other work the room it had. The gzip limit stays.
 const budgets = {
   "dist/index.js": { raw: 434 * 1024, gzip: 119 * 1024 },
-  "dist/engine/index.js": { raw: 327 * 1024, gzip: 86 * 1024 },
+  "dist/engine/index.js": { raw: 331 * 1024, gzip: 86 * 1024 },
   "dist/tools/index.js": { raw: 84 * 1024, gzip: 25 * 1024 },
   "dist/tools/heavy.js": { raw: 49 * 1024, gzip: 17 * 1024 },
   "dist/tools/advanced.js": { raw: 33 * 1024, gzip: 11 * 1024 },
