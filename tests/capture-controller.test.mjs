@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { CaptureController } from "../src/capture-controller.ts";
 import { ContentLayer } from "../src/content.ts";
 import { Overlay } from "../src/overlay.ts";
-import { makeCanvas, setViewport } from "./support/dom.mjs";
+import { makeCanvas, setViewport, stubRect } from "./support/dom.mjs";
 
 /**
  * The controller's job is to be the thing that never breaks the toy: whichever
@@ -134,6 +134,38 @@ describe("CaptureController", () => {
     const { controller, events } = makeController();
     await Promise.all([controller.capture(), controller.capture()]);
     expect(events.settled).toHaveLength(1);
+  });
+
+  test("dispose releases snapshot pins immediately and a late failure leaves host edits alone", async () => {
+    const root = document.createElement("main");
+    const header = stubRect(document.createElement("header"), { width: WIDTH, height: 40 });
+    const button = stubRect(document.createElement("button"), { width: 50, height: 50 });
+    header.style.position = "sticky";
+    button.style.position = "fixed";
+    root.append(header, button);
+    document.body.append(root);
+    const positions = () => [header.style.position, button.style.position];
+    let during;
+    let after;
+    const { controller } = makeController({
+      root,
+      // The rasterizer calls the filter while cloning, before its promise settles.
+      filter() {
+        during = positions();
+        button.remove();
+        controller.dispose();
+        after = positions();
+        header.style.top = "9px";
+        button.style.bottom = "17px";
+        throw new Error("snapshot failed after disposal");
+      },
+    });
+
+    await controller.capture();
+    expect(during).toEqual(["relative", "absolute"]);
+    expect(after).toEqual(["sticky", "fixed"]);
+    expect(header.style.top).toBe("9px");
+    expect(button.style.bottom).toBe("17px");
   });
 
   test("harvesting is skipped when physics is off", async () => {
