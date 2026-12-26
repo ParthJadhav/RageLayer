@@ -1,5 +1,6 @@
 import { emojiCursor } from "./cursors";
 import { drawBulletHole, drawCrack, drawGash, drawSplat, randomPaint } from "./decals";
+import { staticHolds } from "./held-art";
 import { emit, isParked, TAU } from "./math";
 import { scratchParticle } from "./particles";
 import { createEngineState, debris, dustPuff } from "./tool-kit";
@@ -8,6 +9,7 @@ import {
   chainsawArt,
   flamethrowerArt,
   gunArt,
+  HAMMER_SWING_SECONDS,
   hammerArt,
   paintballArt,
   waterHoseArt,
@@ -156,6 +158,8 @@ export const hammer: Tool = {
     engine.sound.crack();
   },
 };
+
+staticHolds.set(hammer, { art: hammerArt, after: HAMMER_SWING_SECONDS });
 
 /** The bright filament down the barrel line. Every shot leaves one, hit or miss. */
 function tracer(engine: RageLayerEngineApi, x: number, y: number, angle: number) {

@@ -32,6 +32,10 @@ interface BugState {
   seed: number;
 }
 
+function inBand(b: BugState, top: number, bottom: number) {
+  return b.y >= top - 20 && b.y <= bottom + 20;
+}
+
 /** The slice of the engine an infestation touches. */
 export interface BugHost {
   readonly width: number;
@@ -268,10 +272,17 @@ export class BugSwarm {
     return chewed;
   }
 
+  hasVisible(top: number, bottom: number): boolean {
+    for (const b of this.bugs) {
+      if (inBand(b, top, bottom)) return true;
+    }
+    return false;
+  }
+
   /** Draw the bugs into the fx layer: dark segmented body, animated legs. */
   render(ctx: CanvasRenderingContext2D, top: number, bottom: number, time: number) {
     for (const b of this.bugs) {
-      if (b.y < top - 20 || b.y > bottom + 20) continue;
+      if (!inBand(b, top, bottom)) continue;
       const wiggle = Math.sin(time * 22 + b.seed) * 0.35;
       ctx.save();
       ctx.translate(b.x, b.y);

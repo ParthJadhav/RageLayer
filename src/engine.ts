@@ -27,9 +27,10 @@ import {
   SPAGHETTI_WARM,
 } from "./fx-render";
 import { uploadsProbedFast } from "./gl";
+import { staticHolds } from "./held-art";
 import { DestructionHistory, type DestructionHistoryEntry, type HistoryState } from "./history";
 import { isParked, PARKED_POINTER, REST_AIM_X, REST_AIM_Y, TAU } from "./math";
-import { Overlay, paintVoid } from "./overlay";
+import { type FxView, Overlay, paintVoid } from "./overlay";
 import { ParticleSystem, type ParticleWorld, scratchParticle } from "./particles";
 import {
   detectInitialQuality,
@@ -40,7 +41,7 @@ import {
 import { MAX_BODIES, PhysicsWorld } from "./physics";
 import { createPointerInput } from "./pointer-input";
 import type { PointerInputController } from "./pointer-input-host";
-import { PostFX } from "./postfx";
+import { type ArtBounds, PostFX } from "./postfx";
 import { blit, clearSpriteCache, sprites } from "./sprites";
 import { polygonArea2 } from "./topology";
 import type {
@@ -86,6 +87,15 @@ interface EngineHistoryEntry extends DestructionHistoryEntry {
   fuel: FieldSnapshot | null;
   destruction: number;
   takenElements: boolean[];
+}
+
+function flameInView(f: Flame, view: FxView) {
+  return (
+    f.y >= view.top - 300 &&
+    f.y <= view.bottom + 300 &&
+    f.x >= view.left - 300 &&
+    f.x <= view.right + 300
+  );
 }
 
 /**
@@ -185,6 +195,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
   private artVY = 0;
   private readonly artAimX = REST_AIM_X;
   private readonly artAimY = REST_AIM_Y;
+  private artStationary = false;
   private artPrev: Vec2 = { x: PARKED_POINTER, y: PARKED_POINTER };
   private raf = 0;
   /** True after the loop deliberately stopped, so its next wake starts from a fresh clock. */
@@ -207,6 +218,10 @@ export class RageLayerEngine implements RageLayerEngineApi {
   private nextImpactDust = 0;
   /** Whether the last frame put anything on the fx canvas (drives clear skips). */
   private fxPainted = false;
+  /** A tool can retain the public context and paint between any two frames. */
+  private fxContextExposed = false;
+  /** An unknown art callback can also retain the context without using fxCtx. */
+  private fxArtExposed = false;
   /**
    * Cached scroll offset. Reading `window.scrollY` inside the render loop
    * forces a style/layout flush, because the previous frame's shake transform
@@ -342,7 +357,12 @@ export class RageLayerEngine implements RageLayerEngineApi {
         originX: this.overlay.originX,
         originY: this.overlay.originY,
       }),
-      nowSeconds: () => this.lastTime / 1000,
+      nowSeconds: () => {
+        // A gesture can now sleep between press and release. Wake its clock
+        // before stamping the art, even for cancellation or a scripted strike.
+        if (this.frameClockSleeping && this.staticHold()) this.wakeFrameClock();
+        return this.lastTime / 1000;
+      },
       checkpoint: (label) => {
         this.checkpoint(label);
       },
@@ -399,6 +419,10 @@ export class RageLayerEngine implements RageLayerEngineApi {
     return (this._damageToolCtx ??= atopAsOver(this.overlay.damageCtx));
   }
   get fxCtx() {
+    // Hosts can retain this context and draw between frames. Preserve the
+    // per-frame clear and redraw throughout their held gestures.
+    this.fxContextExposed = true;
+    if (this.pointerDown && this.frameClockSleeping) this.requestFrame();
     return this.overlay.fxCtx;
   }
   get flames(): Flame[] {
@@ -1667,6 +1691,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
     this.postfx?.dispose();
     this.postfx = null;
     this.postfxTried = false;
+    if (this.pointerDown) this.requestFrame();
   }
 
   /** Match the post-FX chain and its heat field to the fx canvas geometry. */
@@ -1862,6 +1887,8 @@ export class RageLayerEngine implements RageLayerEngineApi {
     const surfaceMs = renderStartedAt - surfaceStartedAt;
     this.render();
     const renderTotalMs = performance.now() - renderStartedAt;
+    // A final shake transform or heat stamp needs one more frame to clear.
+    const drainEffects = this.pointerDown && (this.overlay.isShaking || this.heatLevel > 0);
     this.overlay.stepShake(dt, this.scrollY);
     this.overlay.setVignetteLevel(this.destruction);
     this.updateLoops();
@@ -1894,12 +1921,25 @@ export class RageLayerEngine implements RageLayerEngineApi {
     });
     if (recommendation) this.applyQuality(recommendation);
 
-    if (this.hasActiveWork(toolWorkPending)) this.requestFrame();
-    else this.frameClockSleeping = true;
+    // A quality change can switch presentation after this frame was drawn.
+    if (
+      this.hasActiveWork(toolWorkPending) ||
+      drainEffects ||
+      (this.pointerDown && recommendation)
+    ) {
+      this.requestFrame();
+    } else if (!this.raf) {
+      this.frameClockSleeping = true;
+    }
   };
 
   private requestFrame() {
     if (this.disposed || this.paused || this.raf) return;
+    this.wakeFrameClock();
+    this.raf = requestAnimationFrame(this.frame);
+  }
+
+  private wakeFrameClock() {
     // No simulation time passes while the event-driven loop is asleep. Without
     // rebasing here, the first pointer press after a quiet period receives the
     // 50ms catch-up clamp and telemetry reports the intentional sleep as jank.
@@ -1907,10 +1947,20 @@ export class RageLayerEngine implements RageLayerEngineApi {
       this.lastTime = performance.now();
       this.frameClockSleeping = false;
     }
-    this.raf = requestAnimationFrame(this.frame);
+  }
+
+  private staticHold() {
+    const tool = this.activeTool;
+    if (!tool || this.opts.toolStyle !== "3d" || this.fxContextExposed) return;
+    const hold = staticHolds.get(tool);
+    if (hold && "after" in hold && tool.art === hold.art && !tool.tick) return hold;
   }
 
   private hasActiveWork(toolWorkPending = this.toolsHavePendingWork()) {
+    if (this.pointerDown) {
+      const hold = this.staticHold();
+      if (!hold || this.lastTime / 1000 - this.pointerInput.artDownAt < hold.after) return true;
+    }
     const active = this.activeTool;
     // Tools published before `hasPendingWork` existed were documented as
     // receiving continuous selected ticks. Preserve that contract; built-ins
@@ -1922,7 +1972,6 @@ export class RageLayerEngine implements RageLayerEngineApi {
       this.physics.active ||
       this.bugs.count > 0 ||
       !!this._singularity ||
-      this.pointerDown ||
       legacySelectedTick ||
       toolWorkPending ||
       this.overlay.isShaking
@@ -1993,6 +2042,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
    */
   private stepToolArt(dt: number) {
     const p = this.pointer;
+    this.artStationary = p.x === this.artPrev.x && p.y === this.artPrev.y;
     if (isParked(p)) {
       this.artVX = this.artVY = 0;
       this.artPrev.x = this.artPrev.y = PARKED_POINTER;
@@ -2014,7 +2064,12 @@ export class RageLayerEngine implements RageLayerEngineApi {
    * post-processing chain (heat haze, bloom) treats it as part of the scene.
    */
   private renderToolArt(ctx: CanvasRenderingContext2D, time: number) {
-    const art = this.activeTool!.art!;
+    const tool = this.activeTool!;
+    const art = tool.art!;
+    const hold = staticHolds.get(tool);
+    if (hold?.art !== art) this.fxArtExposed = true;
+    // The laser inherits the outline width from the preceding canvas draws.
+    const fixed = hold && "radius" in hold && ctx.lineWidth === 1 ? hold : undefined;
     ctx.save();
     ctx.translate(this.pointer.x, this.pointer.y);
     ctx.scale(this.opts.toolScale, this.opts.toolScale);
@@ -2040,6 +2095,41 @@ export class RageLayerEngine implements RageLayerEngineApi {
     ctx.strokeStyle = "rgba(0,0,0,0.6)";
     ctx.lineWidth = 1;
     ctx.stroke();
+
+    if (
+      fixed &&
+      this.artStationary &&
+      this.pointerDown &&
+      !this.fxContextExposed &&
+      !this.fxArtExposed &&
+      !this._singularity &&
+      !this.fire.count &&
+      !this.bugs.count &&
+      !this.physics.count &&
+      !this.particles.count &&
+      ctx.lineCap === "butt" &&
+      ctx.filter === "none" &&
+      !ctx.shadowBlur &&
+      !ctx.shadowOffsetX &&
+      !ctx.shadowOffsetY &&
+      !ctx.isContextLost?.()
+    ) {
+      const { fxOffsetX: left, fxOffsetY: top, fxDpr: dpr } = this.overlay;
+      const { x, y } = this.pointer;
+      const scale = this.opts.toolScale;
+      if (
+        x >= left &&
+        x <= left + this.overlay.fxWidth &&
+        y >= top &&
+        y <= top + this.overlay.fxHeight &&
+        scale >= 0.5 &&
+        scale <= 2 &&
+        dpr > 0 &&
+        dpr <= 2
+      ) {
+        return { x: (x - left) * dpr, y: (y - top) * dpr, radius: fixed.radius * scale * dpr };
+      }
+    }
   }
 
   private stepPhysics(dt: number) {
@@ -2205,6 +2295,13 @@ export class RageLayerEngine implements RageLayerEngineApi {
     return this.bugs.flush(this, x, y, radius);
   }
 
+  private hasVisibleFlame(view: FxView) {
+    for (const f of this.fire.list) {
+      if (flameInView(f, view)) return true;
+    }
+    return false;
+  }
+
   private render() {
     this.postFXFrameMs = 0;
     const time = this.lastTime / 1000;
@@ -2214,26 +2311,33 @@ export class RageLayerEngine implements RageLayerEngineApi {
 
     // Pointer events request their own frame, so a visible but motionless tool
     // can stay as the last retained canvas image without keeping rAF alive.
-    // Held gestures and live effects still animate through `hasActiveWork`.
+    // Moving tools and live effects still animate through `hasActiveWork`.
     const artVisible =
       this.opts.toolStyle === "3d" && !!this.activeTool?.art && !isParked(this.pointer);
-    const idle =
-      this.particles.count === 0 &&
-      this.fire.count === 0 &&
-      this.physics.count === 0 &&
-      this.bugs.count === 0 &&
-      !this._singularity &&
-      !artVisible;
+    // Classify once. Only look for a flame or bug if nothing else needs the
+    // canvas. Offscreen effects still simulate and affect bloom on drawn frames.
+    this.fx.classify(this.particles.particles, view);
     const drew = this.frameRender;
-    if (idle) {
-      drew.wet = drew.puffs = drew.solids = drew.hot = drew.flames = drew.bodies = 0;
-      // Nothing to draw: clear once after the last active frame, then leave the
-      // canvas (and the compositor) completely alone while idle.
-      if (this.fxPainted) {
-        this.overlay.clearFx();
-        if (this.postfxActive) this.postfx?.clear();
-        this.fxPainted = false;
-      }
+    drew.wet = this.fx.wetCount;
+    drew.puffs = this.fx.puffCount;
+    drew.solids = this.fx.solidCount;
+    drew.hot = this.fx.hotCount;
+    // Submitted bodies; the debris renderer culls to the view internally.
+    drew.bodies = this.physics.count;
+    if (
+      !artVisible &&
+      !this._singularity &&
+      drew.bodies === 0 &&
+      drew.wet + drew.puffs + drew.solids + drew.hot === 0 &&
+      !this.hasVisibleFlame(view) &&
+      !this.bugs.hasVisible(view.top, view.bottom)
+    ) {
+      drew.flames = 0;
+      // Clear the last frame once. Only a retained context can dirty the
+      // source again without the engine drawing anything.
+      if (this.fxPainted || this.fxContextExposed) this.overlay.clearFx();
+      if (this.fxPainted && this.postfxActive) this.postfx?.clear();
+      this.fxPainted = false;
       return;
     }
     this.overlay.clearFx();
@@ -2242,12 +2346,6 @@ export class RageLayerEngine implements RageLayerEngineApi {
     // Bugs crawl *on* the page, under every particle and piece of debris.
     if (this.bugs.count > 0) this.bugs.render(ctx, view.top, view.bottom, time);
 
-    // One classification pass up front; the four passes below draw from it.
-    this.fx.classify(this.particles.particles, view);
-    drew.wet = this.fx.wetCount;
-    drew.puffs = this.fx.puffCount;
-    drew.solids = this.fx.solidCount;
-    drew.hot = this.fx.hotCount;
     this.fx.drawWet(ctx);
 
     // Flames render here — with the other *surface-bound* effects, before the
@@ -2255,8 +2353,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
     let flamesDrawn = 0;
     ctx.globalCompositeOperation = "lighter";
     for (const f of this.fire.list) {
-      if (f.y < view.top - 300 || f.y > view.bottom + 300) continue;
-      if (f.x < view.left - 300 || f.x > view.right + 300) continue;
+      if (!flameInView(f, view)) continue;
       flamesDrawn++;
       drawFlame(ctx, f, time, this.qualityProfile.flameLayers);
       // Air above a fire is what the shimmer shader distorts.
@@ -2264,8 +2361,6 @@ export class RageLayerEngine implements RageLayerEngineApi {
     }
     ctx.globalCompositeOperation = "source-over";
     drew.flames = flamesDrawn;
-    // Submitted bodies; the debris renderer culls to the view internally.
-    drew.bodies = this.physics.count;
 
     // ── The void line ──────────────────────────────────────────────────────
     // Everything drawn so far lives ON the page: crawling bugs, water sheeting
@@ -2305,9 +2400,8 @@ export class RageLayerEngine implements RageLayerEngineApi {
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
 
-    if (artVisible) this.renderToolArt(ctx, time);
-
-    this.postFXFrameMs = this.present(time);
+    const artBounds = artVisible ? this.renderToolArt(ctx, time) : undefined;
+    this.postFXFrameMs = this.present(time, artBounds);
   }
 
   /** Scratch for `maskFxToPage`'s per-frame hole-run query; reused, never grows hot. */
@@ -2471,7 +2565,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
    * the shader honest about cost as well as taste — the stage skips the whole
    * chain when the numbers say it would change nothing.
    */
-  private present(time: number): number {
+  private present(time: number, artBounds?: ArtBounds): number {
     const startedAt = performance.now();
     const postfx = this.postfx;
     if (!this.postfxEnabled || !postfx?.available || !this.heatCanvas) {
@@ -2503,6 +2597,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
       aberration,
       time,
       heatDrawn: this.heatDirty,
+      artBounds,
     });
     return performance.now() - startedAt;
   }

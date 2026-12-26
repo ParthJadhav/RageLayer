@@ -753,6 +753,52 @@ const checks = [
     },
   },
   {
+    name: "a settled held Hammer sleeps and wakes on movement and release",
+    async run(run) {
+      const result = await run(`(async () => {
+        const { RageLayerEngine } = await import('/dist/engine/index.js');
+        const { hammer } = await import('/dist/tools/index.js');
+        const engine = new RageLayerEngine({
+          captureContent: false, physics: false, history: true, quality: 'high'
+        });
+        const send = (type, x) => engine.container.dispatchEvent(
+          __dd.event(type, x, 320, type === 'pointerup' ? 0 : 1)
+        );
+        const settle = async () => {
+          const deadline = performance.now() + 10000;
+          while (engine.raf || !engine.frameClockSleeping) {
+            if (performance.now() > deadline) throw Error('Hammer never slept');
+            await __dd.frame();
+          }
+        };
+        try {
+          engine.registerTool(hammer);
+          engine.setTool(hammer.id);
+          send('pointerdown', 320);
+          await settle();
+          const heldAt = engine.lastTime;
+          await __dd.frames(6);
+          const slept = engine.pointerDown && engine.lastTime === heldAt;
+          send('pointermove', 460);
+          await settle();
+          const moved = engine.lastTime > heldAt && engine.pointer.x === 460;
+          await __dd.frames(6);
+          const beforeUp = engine.lastTime;
+          send('pointerup', 460);
+          const released = !engine.pointerDown && engine.pointerInput.artUpAt * 1000 > beforeUp;
+          await settle();
+          return { slept, moved, released, history: engine.undo() && engine.redo() };
+        } finally {
+          engine.dispose();
+        }
+      })()`);
+      assert(result.slept, "a held Hammer kept rendering after it settled");
+      assert(result.moved, "the sleeping Hammer did not follow a held move");
+      assert(result.released, "release used the old sleeping clock");
+      assert(result.history, "the settled strike did not survive undo and redo");
+    },
+  },
+  {
     name: "the post-processing chain compiles and runs",
     async run(run) {
       await run("__dd.use('flamethrower', [500, 500], 12)");
@@ -832,6 +878,68 @@ const checks = [
       assert(back.shown && !back.fallback, "the restored shader canvas was not remounted");
       // A hole may show the slab's cut side (alpha 0.94), never intact page.
       assert(back.hole < 250 && back.page === 255, `restored shader ${JSON.stringify(back)}`);
+    },
+  },
+  {
+    name: "a stationary laser keeps the moving heat pass pixel-identical to a full draw",
+    async run(run) {
+      const result = await run(`(async () => {
+        const { RageLayerEngine, laserCutter } = await import('/dist/index.js');
+        const engine = new RageLayerEngine({
+          target: document.documentElement, quality: 'high', captureContent: false,
+          soundEnabled: false, toolScale: 1.375, effectsPixelRatio: 1.25,
+        });
+        try {
+          engine.registerTool(laserCutter);
+          engine.setTool(laserCutter.id);
+          engine.container.dispatchEvent(__dd.event('pointerdown', 6.25, 40.5, 1));
+          await __dd.frames(5);
+          const post = engine.postfx;
+          const gl = post.gl;
+          function pixels() {
+            const bytes = new Uint8Array(post.w * post.h * 4);
+            gl.readPixels(0, 0, post.w, post.h, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+            return new Uint32Array(bytes.buffer);
+          }
+          let source = 0, heat = 0, clips = 0;
+          const upload = gl.texSubImage2D;
+          gl.texSubImage2D = function(...args) {
+            if (args.at(-1) === engine.overlay.fxCanvas) source++;
+            if (args.at(-1) === engine.heatCanvas) heat++;
+            return upload.apply(this, args);
+          };
+          const clip = gl.scissor;
+          gl.scissor = function(...args) {
+            clips++;
+            return clip.apply(this, args);
+          };
+          engine.render();
+          const fast = pixels();
+          const counts = { source, heat, clips };
+          const leaked = gl.isEnabled(gl.SCISSOR_TEST);
+          // Present the same canvas and timestamp with no bounds, as a snapshot does.
+          engine.present(engine.lastTime / 1000);
+          const full = pixels();
+          // A retained public context can cast shadows beyond the tool.
+          const ctx = engine.fxCtx;
+          ctx.shadowOffsetX = 350;
+          ctx.shadowColor = 'red';
+          engine.render();
+          const shadow = pixels();
+          return { counts, source, clips, leaked, painted: full.some(Boolean),
+            match: fast.every((pixel, i) => pixel === full[i]),
+            changed: shadow.some((pixel, i) => pixel !== full[i]) };
+        } finally {
+          engine.dispose();
+        }
+      })()`);
+      const { counts, source, clips, leaked, painted, match, changed } = result;
+      assert(painted && match && changed && !leaked, JSON.stringify(result));
+      assert(
+        counts.source === 1 && counts.heat === 1 && counts.clips === 1,
+        JSON.stringify(result),
+      );
+      assert(source === 3 && clips === 1, JSON.stringify(result));
     },
   },
   {
