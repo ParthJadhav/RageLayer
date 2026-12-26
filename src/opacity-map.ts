@@ -20,6 +20,20 @@ import { pointInPolygon } from "./topology";
 
 /** Coarse enough to resolve the chainsaw's 4–7px kerf, compact enough for tall pages. */
 const TOPOLOGY_CELL = 3;
+const PROBE_OFFSET = TOPOLOGY_CELL * 0.3;
+// The center and the four diagonal probes in each topology cell.
+const PROBE_OFFSETS = [
+  0,
+  0,
+  PROBE_OFFSET,
+  PROBE_OFFSET,
+  -PROBE_OFFSET,
+  PROBE_OFFSET,
+  PROBE_OFFSET,
+  -PROBE_OFFSET,
+  -PROBE_OFFSET,
+  -PROBE_OFFSET,
+];
 
 /**
  * Per-cell operation list length that triggers flattening into the resolved
@@ -49,6 +63,12 @@ interface CutBand {
 // Outside that coordinate range, keep the full native scan.
 const CUT_SLACK = 1;
 const CUT_LIMIT = 2 ** 16;
+
+// At a circle's edge the native bounds check can round differently for
+// a single arc and the compound path. Within four float32 steps at CUT_LIMIT,
+// ask the original path. Distance only selects the path, never the hit.
+const NICK_EDGE = 1 / 32;
+type CutPart = "stroke" | { x: number; y: number; r: number; full: Path2D };
 
 /** Distance to the infinite line times its length, avoiding division. */
 function scaledCutDistance(cut: CutBand, x: number, y: number) {
@@ -180,7 +200,15 @@ export class OpacityMap {
     this.add({ restores: false, bounds, fill: path }, true);
   }
 
-  removeCut(kerf: Path2D, nicks: Path2D, lineWidth: number, bounds: OpacityBounds, band?: CutBand) {
+  removeCut(
+    kerf: Path2D,
+    nicks: Path2D,
+    lineWidth: number,
+    bounds: OpacityBounds,
+    band?: CutBand,
+    // Transient x, y, radius triples in the same order as the nick path.
+    circles?: readonly number[],
+  ) {
     // Keep the hint only on the operation so it dies with the last cell's paths.
     const cut =
       band &&
@@ -199,7 +227,40 @@ export class OpacityMap {
       bounds.y1 <= CUT_LIMIT
         ? band
         : undefined;
-    this.add({ restores: false, bounds, band: cut, fill: nicks, stroke: kerf, lineWidth });
+    const operation = { restores: false, bounds, band: cut, fill: nicks, stroke: kerf, lineWidth };
+    if (!cut || !circles) {
+      this.add(operation);
+      return;
+    }
+
+    // Each nick is a separate, same-winding circle. Their nonzero fill is
+    // the union, so the grid can mark the kerf and then each local path
+    // without testing every arc at every probe along the cut.
+    this.rasterizeTopology(operation, "stroke");
+    for (let i = 0; i < circles.length; i += 3) {
+      const x = circles[i];
+      const y = circles[i + 1];
+      const r = circles[i + 2];
+      const d = r + CUT_SLACK + PROBE_OFFSET;
+      const fill = new Path2D();
+      fill.moveTo(x + r, y);
+      fill.arc(x, y, r, 0, TAU);
+      this.rasterizeTopology(
+        {
+          restores: false,
+          fill,
+          bounds: {
+            x0: Math.max(bounds.x0, x - d),
+            y0: Math.max(bounds.y0, y - d),
+            x1: Math.min(bounds.x1, x + d),
+            y1: Math.min(bounds.y1, y + d),
+          },
+        },
+        { x, y, r, full: nicks },
+      );
+    }
+    // Sampling and flattening still see one wound, with its original paths.
+    this.add(operation, true);
   }
 
   restoreDisc(x: number, y: number, r: number) {
@@ -541,7 +602,7 @@ export class OpacityMap {
     this.topology = topology;
   }
 
-  private rasterizeTopology(operation: OpacityOperation) {
+  private rasterizeTopology(operation: OpacityOperation, part?: CutPart) {
     if (this.topology.length === 0) return;
     const b = operation.bounds;
     const c0 = Math.max(0, Math.floor(b.x0 / TOPOLOGY_CELL));
@@ -553,21 +614,26 @@ export class OpacityMap {
       ctx.lineCap = "round";
       ctx.lineWidth = operation.lineWidth ?? 1;
     }
-    const offset = TOPOLOGY_CELL * 0.3;
-    const probeOffsets = [0, 0, offset, offset, -offset, offset, offset, -offset, -offset, -offset];
-    // Topology also checks four diagonal probes around each cell center.
     const cut = operation.band;
-    const reach = cut ? (cut.radius + offset * Math.SQRT2 + CUT_SLACK) * cut.length : 0;
+    const radius = part === "stroke" ? ctx.lineWidth / 2 : (cut?.radius ?? 0);
+    const reach = cut ? (radius + PROBE_OFFSET * Math.SQRT2 + CUT_SLACK) * cut.length : 0;
     for (let r = r0; r <= r1; r++) {
       const y = Math.min(this.height - 0.01, (r + 0.5) * TOPOLOGY_CELL);
       for (let c = c0; c <= c1; c++) {
         const x = Math.min(this.width - 0.01, (c + 0.5) * TOPOLOGY_CELL);
         if (cut && scaledCutDistance(cut, x, y) > reach) continue;
+        if (!operation.restores && this.topology[r * this.topologyCols + c] === 2) continue;
         let hit = false;
-        for (let p = 0; p < probeOffsets.length; p += 2) {
-          const px = x + probeOffsets[p];
-          const py = y + probeOffsets[p + 1];
-          hit = ctx.isPointInPath(operation.fill, px, py);
+        for (let p = 0; p < PROBE_OFFSETS.length; p += 2) {
+          const px = x + PROBE_OFFSETS[p];
+          const py = y + PROBE_OFFSETS[p + 1];
+          if (part !== "stroke") {
+            const path =
+              part && Math.abs(Math.hypot(px - part.x, py - part.y) - part.r) <= NICK_EDGE
+                ? part.full
+                : operation.fill;
+            hit = ctx.isPointInPath(path, px, py);
+          }
           if (!hit && operation.stroke) hit = ctx.isPointInStroke(operation.stroke, px, py);
           if (hit) break;
         }

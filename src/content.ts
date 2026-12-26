@@ -1063,6 +1063,8 @@ export class ContentLayer {
     const jitter = 3;
     const maxNickRadius = 4;
     const nicks = new Path2D();
+    // Only long torn cuts have enough arcs to justify probing them separately.
+    const circles: number[] | undefined = !clean && len > 96 ? [] : undefined;
     if (!clean) {
       const steps = Math.max(2, Math.floor(len / 6));
       for (let i = 0; i < steps; i++) {
@@ -1072,6 +1074,7 @@ export class ContentLayer {
         const nr = rand(1, maxNickRadius);
         nicks.moveTo(nx + nr, ny);
         nicks.arc(nx, ny, nr, 0, TAU);
+        circles?.push(nx, ny, nr);
       }
     }
 
@@ -1116,14 +1119,21 @@ export class ContentLayer {
     // round-capped segment has no joins and stays within half its width of
     // the line. Each filled nick can stray by the diagonal jitter plus its
     // radius. The decorative heat strokes never remove material.
-    this.opacity.removeCut(kerf, nicks, lineWidth, box, {
-      x1,
-      y1,
-      dx: x2 - x1,
-      dy: y2 - y1,
-      length: len,
-      radius: Math.max(lineWidth / 2, clean ? 0 : jitter * Math.SQRT2 + maxNickRadius),
-    });
+    this.opacity.removeCut(
+      kerf,
+      nicks,
+      lineWidth,
+      box,
+      {
+        x1,
+        y1,
+        dx: x2 - x1,
+        dy: y2 - y1,
+        length: len,
+        radius: Math.max(lineWidth / 2, clean ? 0 : jitter * Math.SQRT2 + maxNickRadius),
+      },
+      circles,
+    );
     if (this.live) {
       this.ensureLayers(box);
       const wctx = this.woundsCtx;

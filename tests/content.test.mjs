@@ -92,10 +92,10 @@ describe("cut topology and opacity", () => {
     full.reset(source, 139, 91);
     const map = layer.opacity;
     const removeCut = map.removeCut.bind(map);
-    map.removeCut = (kerf, nicks, width, bounds, band) => {
-      // Use the very same native paths, omitting only the segment hint.
+    map.removeCut = (kerf, nicks, width, bounds, ...hints) => {
+      // Use the very same native paths, omitting the segment and nick hints.
       full.removeCut(kerf, nicks, width, bounds);
-      removeCut(kerf, nicks, width, bounds, band);
+      removeCut(kerf, nicks, width, bounds, ...hints);
     };
 
     const random = Math.random;
@@ -109,6 +109,12 @@ describe("cut topology and opacity", () => {
         [141, -14, -10, 89.4, 25],
         [69.5, 0, 69.5, 91, 5],
         [0, 90.9, 139, 90.9, 3],
+        [138.99, 110, 138.98, -10, 1],
+        [139, 84.5, -11, 84.51, 1],
+        // The second nick meets a corner probe at (3.6, 21.6).
+        [0.6, 14.6, 132.6, 14.6, 1],
+        [0, 45, 96, 45, 1],
+        [0, 45, 96.01, 45, 1],
         [12, 12, 12, 12, 4],
         [71, 42, 71.01, 42.01, 1],
       ]) {
@@ -128,6 +134,78 @@ describe("cut topology and opacity", () => {
     } finally {
       Math.random = random;
     }
+  });
+
+  test("a long torn cut probes local nicks but stores one complete wound through flattening", () => {
+    const map = layer.opacity;
+    const ctx = map.testCtx;
+    const contains = ctx.isPointInPath.bind(ctx);
+    const removeCut = map.removeCut.bind(map);
+    let compound;
+    let fullTests = 0;
+    map.removeCut = (...args) => {
+      compound = args[1];
+      removeCut(...args);
+    };
+    ctx.isPointInPath = (path, ...point) => {
+      if (path === compound) fullTests++;
+      return contains(path, ...point);
+    };
+    // Radius 3, centered 3px below a 1px kerf. Adjacent circles just touch.
+    const random = Math.random;
+    let i = 0;
+    try {
+      Math.random = () => [0.5, 1 - Number.EPSILON, 2 / 3][i++ % 3];
+      layer.cut(12, 60, 372, 60, { width: 1 });
+    } finally {
+      Math.random = random;
+    }
+    expect(fullTests).toBe(0);
+    expect(map.cells.get(0)).toHaveLength(1);
+    expect(map.stateAt(60, 64)).toBe(2);
+    expect(surfaceAlpha(60, 64)).toBe(0);
+    const before = fullTests;
+    expect(map.sample(60, 64)).toBe(0);
+    expect(fullTests).toBe(before + 1);
+
+    // Only the first cell flattens. Its older cut must survive outside the repairs.
+    for (let j = 0; j < 32; j++) map.restoreDisc(60, 64, 5);
+    expect(map.cells.get(0)).toHaveLength(0);
+    expect(map.sample(60, 64)).toBe(1);
+    expect(map.sample(84, 64)).toBe(0);
+    expect(map.sample(300, 64)).toBe(0);
+  });
+
+  test("a probe just outside a single arc's bounds still asks the original path", () => {
+    const map = layer.opacity;
+    const ctx = map.testCtx;
+    const contains = ctx.isPointInPath.bind(ctx);
+    const removeCut = map.removeCut.bind(map);
+    const full = new OpacityMap();
+    full.reset(raster, WIDTH, HEIGHT);
+    let compound;
+    let checked = false;
+    map.removeCut = (stroke, nicks, width, bounds, ...hints) => {
+      compound = nicks;
+      full.removeCut(stroke, nicks, width, bounds);
+      removeCut(stroke, nicks, width, bounds, ...hints);
+    };
+    ctx.isPointInPath = (path, x, y) => {
+      if (path === compound && x === 23.4 && y === 32.4) checked = true;
+      return contains(path, x, y);
+    };
+    // Chromium can accept (23.4, 32.4) for the combined path even though
+    // the second circle's left edge is at 23.4001.
+    const random = Math.random;
+    let i = 0;
+    try {
+      Math.random = () => [0.5, 1 - Number.EPSILON, 0][i++ % 3];
+      layer.cut(18.4001, 29.4001, 198.4001, 29.4001, { width: 1 });
+    } finally {
+      Math.random = random;
+    }
+    expect(checked).toBe(true);
+    expect(map.topology).toEqual(full.topology);
   });
 
   test("a long diagonal still probes the stroke but skips distant cells", () => {
@@ -187,7 +265,9 @@ describe("cut topology and opacity", () => {
       [{ ...box, x1: 1e9 }, band],
     ]) {
       map.restoreAll();
-      map.removeCut(new Path2D(), nicks, 6, bounds, hint);
+      // Neither hint can be used if the band is unsafe.
+      map.removeCut(new Path2D(), nicks, 6, bounds, hint, [10, 10, 2]);
+      expect(map.stateAt(75, 15)).toBe(2);
       expect(map.sample(75, 15)).toBe(0);
     }
   });
