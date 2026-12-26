@@ -430,9 +430,30 @@ const checks = [
           const unhandled = [];
           w.onunhandledrejection = e => unhandled.push(String(e.reason));
           const decode = w.HTMLImageElement.prototype.decode;
+          const src = Object.getOwnPropertyDescriptor(w.HTMLImageElement.prototype, 'src');
+          const read = w.FileReader.prototype.readAsDataURL;
           async function capture(mode, stopAt) {
             let requests = 0, canceled = 0;
+            let pendingRead;
             const errors = [];
+            if (mode === 'late') {
+              // A body already handed to FileReader can finish after fetch was aborted.
+              let reads = 0, disposed = false;
+              w.FileReader.prototype.readAsDataURL = function(blob) {
+                if (++reads === stopAt) {
+                  pendingRead = new Promise(resolve => this.addEventListener('loadend', resolve, { once: true }));
+                  disposed = true;
+                  engine.dispose();
+                }
+                return read.call(this, blob);
+              };
+              Object.defineProperty(w.HTMLImageElement.prototype, 'src', {
+                ...src, set(value) {
+                  if (disposed) errors.push('poster assigned after disposal');
+                  src.set.call(this, value);
+                },
+              });
+            }
             w.HTMLImageElement.prototype.decode = mode === 'decode'
               ? () => Promise.reject(new Error('poster decode failed')) : decode;
             // Count starts before HTTP connection limits. After one success, hold
@@ -444,6 +465,7 @@ const checks = [
                 return Promise.reject(new Error('empty poster'));
               }
               if (mode === 'fail' && requests === stopAt) return Promise.reject(new Error('offline'));
+              if (mode === 'sync' && requests === stopAt) engine.dispose();
               if (mode === 'dispose' && requests === stopAt) setTimeout(() => engine.dispose());
               if ((mode === 'dispose' && requests >= stopAt) || (mode === 'fail' && requests > 1)) {
                 return new Promise((_, reject) => signal.addEventListener('abort', () => {
@@ -458,6 +480,7 @@ const checks = [
             });
             try {
               const status = await engine.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS})).catch(e => e.name);
+              await pendingRead;
               await new Promise(resolve => setTimeout(resolve));
               const layer = engine.content;
               const pixels = layer && [0, 1, 32, 33].map(i =>
@@ -465,11 +488,14 @@ const checks = [
               );
               return [status, requests, canceled, errors, pixels];
             } finally {
+              w.FileReader.prototype.readAsDataURL = read;
+              Object.defineProperty(w.HTMLImageElement.prototype, 'src', src);
               engine.dispose();
             }
           }
           const results = [
             await capture('dispose', 1), await capture('dispose', 2),
+            await capture('sync', 2), await capture('late', 2),
             await capture('fail', 1), await capture('fail', 2), await capture('fail', 9),
             await capture('decode'), await capture('red'), await capture('lime'),
           ];
@@ -496,6 +522,8 @@ const checks = [
       const expected = [
         ["AbortError", 1, 1, [], null],
         ["AbortError", 9, 8, [], null],
+        ["AbortError", 2, 0, [], null],
+        ["AbortError", 9, 0, [], null],
         ["idle", 1, 0, ["capture"], null],
         ["idle", 9, 7, ["capture"], null],
         ["idle", 9, 7, ["capture"], null],
