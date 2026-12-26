@@ -209,6 +209,51 @@ describe("LiveContentSource staleness", () => {
       expect(source.mounted.querySelector("main").title).toBe("new");
     });
 
+    test("a custom element may render new state when the mirror connects", async () => {
+      let value = "first";
+      customElements.define(
+        "live-counter",
+        class extends HTMLElement {
+          connectedCallback() {
+            this.textContent = value;
+          }
+        },
+      );
+      document.body.append(document.createElement("live-counter"));
+      const source = await open();
+      expect(source.mounted.querySelector("live-counter").textContent).toBe("first");
+      value = "second";
+      await engine.refreshContent();
+      expect(source.mounted.querySelector("live-counter").textContent).toBe("second");
+    });
+
+    test("the first refresh replaces a retained page canvas", async () => {
+      document.body.append(document.createElement("canvas"));
+      const source = await open();
+      const original = source.mounted.querySelector("canvas");
+      expect(original).not.toBeNull();
+      await engine.refreshContent();
+      expect(source.mounted.querySelector("canvas")).not.toBe(original);
+    });
+
+    test("a page edit while awaiting the first paint still invalidates the mirror", async () => {
+      const source = await open();
+      const refresh = engine.refreshContent();
+      document.querySelector("main").textContent = "changed during paint";
+      await refresh;
+      expect(source.mounted.querySelector("main").textContent).toBe("changed during paint");
+    });
+
+    test("failed transition inspection falls back to a fresh clone", async () => {
+      const source = await open();
+      const clone = source.mounted;
+      clone.getAnimations = () => {
+        throw new Error("animation data unavailable");
+      };
+      await engine.refreshContent();
+      expect(source.mounted).not.toBe(clone);
+    });
+
     test("a queued body style survives the visibility write", async () => {
       const source = await open({
         beforeHide: () => document.body.style.setProperty("color", "red"),

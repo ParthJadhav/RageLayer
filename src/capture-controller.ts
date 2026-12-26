@@ -25,7 +25,7 @@
 import { MAX_CAPTURE_HEIGHT, measureCapture, pickPixelRatio, resolvePageBackdrop } from "./capture";
 import { ContentLayer } from "./content";
 import { harvestElements, type PageElement } from "./elements";
-import { hideLiveRoot, LiveContentSource, supportsLiveCapture } from "./live";
+import { firstRepaint, hideLiveRoot, LiveContentSource, supportsLiveCapture } from "./live";
 import type { Overlay } from "./overlay";
 import type { PerfCounterSink } from "./perf-counters";
 import { DEFAULT_SURFACE_PARAMS, type SurfaceParams } from "./surface";
@@ -216,6 +216,15 @@ export class CaptureController {
     if (document.hidden) return;
     this.refreshing = true;
     try {
+      // Settle the initial mirror before measuring. A resize or disposal can
+      // take over while we wait for its paint record.
+      const layout = this.initialLayout;
+      let initial: HTMLCanvasElement | null = null;
+      if (layout && this.liveSource.canRepaint) {
+        // If inspecting the mirror fails, the regular capture can still work.
+        initial = await this.liveSource[firstRepaint]().catch(() => null);
+        if (this.disposed || this.capturing || !layer.ready || !layer.live) return;
+      }
       const doc = this.host.docSize();
       // A page shorter than the copy still fits on it. Waiting for the two to
       // match would freeze the picture while an animation moves the page's end.
@@ -225,19 +234,20 @@ export class CaptureController {
       if (geometry.width !== layer.width || geometry.height !== layer.height) return;
 
       // On the first refresh, check for CSS reacting to the new body style.
-      // Form values can also change without generating mutation records.
-      const reuse =
-        !this.initialLayout ||
-        (this.liveSource.canRepaint &&
-          !this.root.querySelector("input,textarea,select") &&
-          this.initialLayout === JSON.stringify([geometry, resolvePageBackdrop(this.root)]));
+      if (
+        initial &&
+        (!this.liveSource.canRepaint ||
+          layout !== JSON.stringify([geometry, resolvePageBackdrop(this.root)]))
+      ) {
+        initial = null;
+      }
 
       // Fast path: the mirror is already mounted and its animations run in step
       // with the page's, so a refresh is one draw call rather than a clone of
       // the whole DOM. Falls through to the full capture when the browser has
       // no paint events, or when the paint record went stale.
       const raster =
-        (reuse ? this.liveSource.repaint() : null) ??
+        (layout ? initial : this.liveSource.repaint()) ??
         (await this.liveSource.capture(this.root, geometry.width, geometry.height, layer.dpr, {
           source: geometry.source,
           rootSize: geometry.rootSize,

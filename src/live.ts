@@ -28,8 +28,9 @@
 
 import { defaultCaptureFilter, type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
 
-// Only the capture controller hides the page. Keep this off the public API.
+// The capture controller owns the transition to a hidden page.
 export const hideLiveRoot = Symbol();
+export const firstRepaint = Symbol();
 
 /** Shape of the experimental 2D-context method we depend on. */
 type DrawElementImageCtx = CanvasRenderingContext2D & {
@@ -403,14 +404,7 @@ export class LiveContentSource {
    * for the caller to fall back to `capture`.
    */
   repaint(): HTMLCanvasElement | null {
-    // A manual refresh may run before the observer's microtask.
-    if (
-      this.watched?.filter === defaultCaptureFilter &&
-      this.watched.root === document.body &&
-      this.observer?.takeRecords
-    ) {
-      this.checkMutations(this.observer.takeRecords());
-    }
+    this.checkPendingMutations();
     if (!this.canRepaint || this.disposed) return null;
     const host = this.host!;
     // Ask Chrome for an `onpaint` on the next rendering update, so a mirror
@@ -502,6 +496,17 @@ export class LiveContentSource {
     });
   }
 
+  private checkPendingMutations() {
+    // A manual refresh may run before the observer's microtask.
+    if (
+      this.watched?.filter === defaultCaptureFilter &&
+      this.watched.root === document.body &&
+      this.observer?.takeRecords
+    ) {
+      this.checkMutations(this.observer.takeRecords());
+    }
+  }
+
   private checkMutations(records: MutationRecord[]) {
     const watched = this.watched;
     if (this.stale || !watched) return;
@@ -548,6 +553,47 @@ export class LiveContentSource {
       this.stale = true;
       observer.disconnect();
     }
+  }
+
+  async [firstRepaint](): Promise<HTMLCanvasElement | null> {
+    this.checkPendingMutations();
+    if (!this.canRepaint) return null;
+    const clone = this.mounted!;
+    // Inspect the pruned mirror: the real body also contains our own canvases.
+    // Form state, canvas pixels and custom element callbacks can all change the
+    // result of cloning without producing a mutation on the watched subtree.
+    if (!customElements.getName || clone.querySelector("input,textarea,select,canvas")) return null;
+    const elements = document.createTreeWalker(clone, NodeFilter.SHOW_ELEMENT);
+    do {
+      // A customized built-in created with { is } need not have an is attribute.
+      // Read the prototype because a form control can be named "constructor".
+      if (customElements.getName(Object.getPrototypeOf(elements.currentNode).constructor))
+        return null;
+    } while (elements.nextNode());
+
+    // A CSSOM edit or a class change on <html> can precede refresh in the
+    // same task. Drawing immediately would read the previous paint record.
+    // Bound the wait by the same two layout frames as a fresh capture.
+    const host = this.host! as PaintableCanvas;
+    await new Promise<void>((resolve) => {
+      const ready = () => {
+        host.removeEventListener("paint", ready);
+        resolve();
+      };
+      host.addEventListener("paint", ready);
+      host.requestPaint();
+      requestAnimationFrame(() => requestAnimationFrame(ready));
+    });
+    this.checkPendingMutations();
+    // A fresh clone would already show the destination of an active transition.
+    if (
+      !this.canRepaint ||
+      clone.getAnimations({ subtree: true }).some((a) => a instanceof CSSTransition)
+    ) {
+      return null;
+    }
+    // We already requested a fresh record. repaint() would request another.
+    return this.paint() ? host : null;
   }
 
   private ensureHost(width: number, height: number, dpr: number): HTMLCanvasElement {
