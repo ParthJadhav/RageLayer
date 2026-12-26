@@ -41,6 +41,13 @@ import type { ContentPatch, CutOptions } from "./types";
 
 export type { ContentPatch };
 
+/** Drop the backing store as soon as the layer no longer needs the pixels. */
+function releaseCanvas(canvas: HTMLCanvasElement | null | undefined) {
+  if (!canvas) return;
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
 export interface ContentCheckpoint {
   surface: HTMLCanvasElement;
   wounds: HTMLCanvasElement | null;
@@ -154,6 +161,8 @@ export interface CaptureOptions {
   rootSize?: { width: string; height: string };
   /** The backdrop the browser paints behind the root (see `resolvePageBackdrop`). */
   backdrop?: PageBackdrop;
+  /** Optional pure filter for font discovery. By default the rasterizer discovers fonts on its clone. */
+  fontFilter?: (node: Node) => boolean;
 }
 
 /**
@@ -241,6 +250,8 @@ export class ContentLayer {
   width = 0;
   height = 0;
   ready = false;
+  // Overlapping captures can all finish until the layer itself is disposed.
+  private readonly fontRequests = new AbortController();
   private disposed = false;
   private unpin: (() => void) | null = null;
 
@@ -506,7 +517,11 @@ export class ContentLayer {
     signal: AbortSignal,
   ) {
     if (this.disposed) return;
-    const { toCanvas } = await import("html-to-image");
+    const { toCanvas, fontCSS } = await import("./snapshot");
+    if (this.disposed) return;
+    const fonts =
+      options.fontFilter &&
+      (await fontCSS(root, options.fontFilter, this.fontRequests.signal).catch(() => undefined));
     if (this.disposed) return;
     const source = options.source ?? { x: 0, y: 0, width, height };
     const backdrop = options.backdrop ?? {};
@@ -523,6 +538,11 @@ export class ContentLayer {
       // A custom element can dispose the layer in response to a style change.
       if (this.disposed) return;
       raster = await toCanvas(root, {
+        // html-to-image reads this after cloning. If fonts changed while
+        // cloning, let the rasterizer use the styles on its filtered clone.
+        get fontEmbedCSS() {
+          return fonts?.();
+        },
         width: source.width,
         height: source.height,
         pixelRatio: this.dpr,
@@ -544,11 +564,7 @@ export class ContentLayer {
     } finally {
       this.releasePins();
     }
-    if (this.disposed) {
-      raster.width = 0;
-      raster.height = 0;
-      return;
-    }
+    if (this.disposed) return releaseCanvas(raster);
 
     this.composeSnapshot(raster, width, height, source, backdrop.color);
   }
@@ -614,8 +630,7 @@ export class ContentLayer {
     // The composed snapshot owns the pixels now. Reset the html-to-image
     // intermediate immediately instead of waiting for GC to notice an enormous
     // detached backing store during the rest of capture setup.
-    raster.width = 0;
-    raster.height = 0;
+    releaseCanvas(raster);
 
     this.install(snap, width, height, opaque);
   }
@@ -801,9 +816,7 @@ export class ContentLayer {
       const cx = c.getContext("2d")!;
       if (previous) {
         cx.drawImage(previous, rect.x - x, rect.y - y);
-        // Release the old backing store now, not at the GC's leisure.
-        previous.width = 0;
-        previous.height = 0;
+        releaseCanvas(previous);
       }
       cx.setTransform(this.dpr, 0, 0, this.dpr, -x, -y);
       return [c, cx] as const;
@@ -817,11 +830,8 @@ export class ContentLayer {
   }
 
   private releaseLayers() {
-    for (const canvas of [this.wounds, this.decals]) {
-      if (!canvas) continue;
-      canvas.width = 0;
-      canvas.height = 0;
-    }
+    releaseCanvas(this.wounds);
+    releaseCanvas(this.decals);
     this.wounds = this.decals = null;
     this.woundsCtx = this.decalsCtx = null;
     this.layersRect.x = this.layersRect.y = this.layersRect.w = this.layersRect.h = 0;
@@ -975,10 +985,7 @@ export class ContentLayer {
       layersOrigin: wounds || decals ? { x: this.layersRect.x, y: this.layersRect.y } : null,
       pixelCost: canvases.reduce((total, canvas) => total + canvas.width * canvas.height, 0),
       dispose() {
-        for (const canvas of canvases) {
-          canvas.width = 0;
-          canvas.height = 0;
-        }
+        canvases.forEach(releaseCanvas);
       },
     };
   }
@@ -1429,23 +1436,17 @@ export class ContentLayer {
     this.ready = false;
     for (const images of this.snapshots) images.abort();
     this.releaseLayers();
-    if (this.base) {
-      this.base.width = 0;
-      this.base.height = 0;
-      this.base.remove();
-      this.base = null;
-    }
+    this.fontRequests.abort();
+    releaseCanvas(this.base);
+    this.base?.remove();
+    this.base = null;
     this.teeCtx = null;
     this.decalRecorder = null;
-    if (this.stampCtx) {
-      this.stampCtx.canvas.width = 0;
-      this.stampCtx.canvas.height = 0;
-      this.stampCtx = null;
-    }
+    releaseCanvas(this.stampCtx?.canvas);
+    this.stampCtx = null;
     this.renderer.dispose();
     this.opacity.dispose();
-    this.surface.width = 0;
-    this.surface.height = 0;
+    releaseCanvas(this.surface);
     this.surface.remove();
     this.width = 0;
     this.height = 0;

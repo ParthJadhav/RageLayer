@@ -1856,6 +1856,96 @@ const checks = [
     },
   },
   {
+    name: "snapshot fonts recheck the stylesheet when cloning replaces a face",
+    async run(run) {
+      const result = await run(`(async () => {
+        const frame = document.createElement("iframe");
+        // No text, so the browser won't start a new font load. Only the
+        // rasterizer requests bytes, and the face keeps the same family.
+        frame.srcdoc = '<!doctype html><style>@font-face{font-family:Probe;src:url(/old.woff2)}</style>' +
+          '<body style="font-family:Probe;height:200px">' +
+          '<script type="module">import {RageLayerEngine} from "/dist/index.js";' +
+          'window.paths = [];' +
+          'window.fetch = async url => { paths.push(String(url)); return new Response("font"); };' +
+          'document.body.cloneNode = function(deep) {' +
+          '  const sheet = document.querySelector("style");' +
+          '  sheet.textContent = sheet.textContent.replace("old.woff2","new.woff2");' +
+          '  return Node.prototype.cloneNode.call(this,deep);' +
+          '};' +
+          'window.engine = new RageLayerEngine({captureMode:"snapshot",surface:false});</script>';
+        document.documentElement.append(frame);
+        try {
+          await new Promise(resolve => frame.onload = resolve);
+          const {engine, paths} = frame.contentWindow;
+          const mode = await engine.whenReady();
+          engine.dispose();
+          return {mode, paths};
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      assert(
+        result.mode === "snapshot" && result.paths.some((url) => url.endsWith("/new.woff2")),
+        JSON.stringify(result),
+      );
+    },
+  },
+  {
+    name: "snapshot fonts follow cross-origin imports and skip excluded subtrees",
+    async run(run) {
+      // Only a browser can parse @import in a detached document. A second
+      // origin makes the sheet unreadable via cssRules but fetchable via CORS.
+      const requests = [];
+      const files = {
+        "/main.css": '@import "sub/fonts.css";',
+        "/sub/fonts.css":
+          '@import "../main.css"; @font-face { font-family: Probe; src: url(../used.woff2) } @font-face { font-family: Widget; src: url(../ignored.woff2) }',
+      };
+      const cdn = await startStaticServer("/", {
+        onRequest(request, response) {
+          if (request.headers["sec-fetch-dest"] === "empty") requests.push(request.url);
+          response.writeHead(200, {
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "no-store",
+            "Content-Type": files[request.url] ? "text/css" : "font/woff2",
+          });
+          response.end(files[request.url]);
+          return true;
+        },
+      });
+      try {
+        // No glyphs, so only the snapshot fetches font bytes. The browser
+        // hasn't selected a subset, which must keep Probe eligible.
+        const result = await run(`(async () => {
+          const frame = document.createElement('iframe');
+          frame.srcdoc = '<!doctype html><style>body{margin:0;height:240px}</style>' +
+            '<link rel="stylesheet" href="${cdn.origin}/main.css">' +
+            '<div style="font-family:Probe"></div>' +
+            '<aside data-ragelayer-ignore style="font-family:Widget"></aside>' +
+            '<script type="module">import {RageLayerEngine} from "/dist/index.js";' +
+            'window.engine = new RageLayerEngine({captureMode:"snapshot",surface:false});</script>';
+          document.documentElement.append(frame);
+          try {
+            await new Promise(resolve => frame.onload = resolve);
+            const engine = frame.contentWindow.engine;
+            const mode = await engine.whenReady();
+            engine.dispose();
+            return {mode, rules: frame.contentDocument.styleSheets[0].cssRules.length};
+          } finally {
+            frame.remove();
+          }
+        })()`);
+        assert(result.mode === "snapshot" && result.rules === 1, JSON.stringify(result));
+        assert(
+          requests.join() === "/main.css,/sub/fonts.css,/used.woff2",
+          JSON.stringify(requests),
+        );
+      } finally {
+        await cdn.close();
+      }
+    },
+  },
+  {
     name: "a page without a background keeps the browser's own page colour",
     async run(run) {
       const pages = await run(`(async () => {
