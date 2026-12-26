@@ -9,12 +9,13 @@ const { defineRageLayerElement, TAG_NAME } = await import("../src/element.ts");
 /**
  * People paste these examples before reading anything else, and nothing else
  * in the build notices when one stops working. The plain HTML example is run
- * here exactly as written, except that its CDN import becomes the source.
+ * here exactly as written, except that its CDN import becomes the source,
+ * which is already loaded.
  */
 
 defineRageLayerElement();
 
-const CDN_IMPORT = /^\s*import "https:\/\/unpkg\.com\/ragelayer@(\d+(?:\.\d+)*)\/([^"]+)";$/m;
+const CDN_IMPORT = /\bimport\(\s*"https:\/\/unpkg\.com\/ragelayer@(\d+(?:\.\d+)*)\/([^"]+)"\s*\)/;
 
 function readText(path) {
   return readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -25,22 +26,33 @@ function codeBlocks(path, language) {
   return [...readText(path).matchAll(fence)].map((match) => match[1]);
 }
 
-/** Paste the example into an empty page and run its module script. */
+/**
+ * Paste the example into an empty page and run its module script. Returns a
+ * function that counts how often the script has asked for the CDN module.
+ */
 function paste(html) {
   document.body.innerHTML = html;
   const script = document.querySelector('script[type="module"]').textContent;
-  new Function(script.replace(CDN_IMPORT, ""))();
+  let imports = 0;
+  const load = () => {
+    imports += 1;
+    return Promise.resolve();
+  };
+  new Function("load", script.replace(CDN_IMPORT, "load()"))(load);
+  return () => imports;
 }
 
 function layer() {
   return document.querySelector(TAG_NAME);
 }
 
-function clickDestroy() {
+async function clickDestroy() {
   const button = [...document.querySelectorAll("button")].find(
     (candidate) => candidate.textContent === "Destroy this page",
   );
   button.click();
+  // Let the click handler resume after the stubbed import.
+  await Promise.resolve();
 }
 
 function clickClose() {
@@ -65,11 +77,19 @@ for (const path of ["README.md", "docs/toolbar.md"]) {
       expect(`./${example.match(CDN_IMPORT)[2]}`).toBe(entry);
     });
 
-    test("opens on the button, closes from the toolbar and opens again", () => {
+    test("loads nothing until the button is pressed", async () => {
+      const imports = paste(example);
+      expect(imports()).toBe(0);
+
+      await clickDestroy();
+      expect(imports()).toBe(1);
+    });
+
+    test("opens on the button, closes from the toolbar and opens again", async () => {
       paste(example);
       expect(layer()).toBeNull();
 
-      clickDestroy();
+      await clickDestroy();
       const engine = layer().rageLayerEngine;
       expect(engine.tool?.id).toBe("hammer");
 
@@ -77,16 +97,16 @@ for (const path of ["README.md", "docs/toolbar.md"]) {
       expect(layer()).toBeNull();
       expect(engine.disposed).toBe(true);
 
-      clickDestroy();
+      await clickDestroy();
       expect(layer().rageLayerEngine.disposed).toBe(false);
     });
 
-    test("pressing the button again while open keeps the damage", () => {
+    test("pressing the button again while open keeps the damage", async () => {
       paste(example);
-      clickDestroy();
+      await clickDestroy();
       const engine = layer().rageLayerEngine;
 
-      clickDestroy();
+      await clickDestroy();
 
       expect(layer().rageLayerEngine).toBe(engine);
       expect(engine.disposed).toBe(false);

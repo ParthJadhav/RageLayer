@@ -6,6 +6,7 @@ export default defineConfig({
   base: "/RageLayer/",
   cleanUrls: true,
   lastUpdated: true,
+  markdown: { image: { lazyLoading: true } },
   head: [
     ["meta", { name: "theme-color", content: "#171310" }],
     ["meta", { property: "og:type", content: "website" }],
@@ -52,7 +53,7 @@ export default defineConfig({
       { text: "Toolbars", link: "/toolbar" },
       { text: "API", link: "/api" },
       { text: "Compatibility", link: "/compatibility" },
-      { text: "Live demo", link: "/demo/" },
+      { text: "Live demo", link: "/demo/", target: "_self" },
     ],
     sidebar: [
       {
