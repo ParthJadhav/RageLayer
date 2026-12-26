@@ -34,6 +34,7 @@ import { teeContexts } from "./ctx-proxy";
 import { rand, TAU } from "./math";
 import { type OpacityBounds, OpacityMap } from "./opacity-map";
 import type { PerfCounterSink } from "./perf-counters";
+import { filterSnapshotJson } from "./snapshot-json";
 import { blit, sprites } from "./sprites";
 import { type SurfaceParams, SurfaceRenderer } from "./surface";
 import { findDetachedPolygons, polygonMaterialArea, type TopologyBounds } from "./topology";
@@ -525,6 +526,9 @@ export class ContentLayer {
     if (this.disposed) return;
     const source = options.source ?? { x: 0, y: 0, width, height };
     const backdrop = options.backdrop ?? {};
+    // Only controller snapshots carry the original host filter. Leave direct
+    // captures alone so other clone optimizations can recognize their filter.
+    if (options.hostFilter) filter = filterSnapshotJson(root, filter, options.hostFilter);
     // Tall documents get a lower pixel ratio to bound canvas memory. Must
     // match the overlay's own ratio so the layers stay pixel-aligned.
     this.dpr = pickPixelRatio(width, height);
