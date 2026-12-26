@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { ContentLayer } from "../src/content.ts";
+import { OpacityMap } from "../src/opacity-map.ts";
 import { alphaAt, makeCanvas, readPixels } from "./support/dom.mjs";
 
 /**
@@ -78,6 +79,64 @@ describe("adoption", () => {
 
     expect(layer.opacityAt(200, 150)).toBe(1);
     expect(surfaceAlpha(200, 150)).toBe(255);
+  });
+});
+
+describe("cut topology", () => {
+  test("matches full native probing for clipped, reversed, wide and degenerate cuts", () => {
+    const source = makeCanvas(278, 182, "#204080");
+    source.getContext("2d").clearRect(0, 0, 40, 60);
+    layer.dpr = 2;
+    layer.adopt(source, 139, 91);
+    const full = new OpacityMap();
+    full.reset(source, 139, 91);
+    const map = layer.opacity;
+    const removeCut = map.removeCut.bind(map);
+    map.removeCut = (kerf, nicks, width, bounds, band) => {
+      // Use the very same native paths, omitting only the segment hint.
+      full.removeCut(kerf, nicks, width, bounds);
+      removeCut(kerf, nicks, width, bounds, band);
+    };
+
+    const random = Math.random;
+    try {
+      // Drive nicks to opposite extremes of x/y jitter and maximum radius.
+      let i = 0;
+      Math.random = () => (i++ % 3 === 0 ? 0 : 1 - Number.EPSILON);
+      for (const [x1, y1, x2, y2, width] of [
+        [-8, -8, 110, 110, 1],
+        [139, 91, 0.6, 1.5, 3.25],
+        [141, -14, -10, 89.4, 25],
+        [69.5, 0, 69.5, 91, 5],
+        [0, 90.9, 139, 90.9, 3],
+        [12, 12, 12, 12, 4],
+        [71, 42, 71.01, 42.01, 1],
+      ]) {
+        for (const edge of ["torn", "clean"]) {
+          full.restoreAll();
+          map.restoreAll();
+          i = 0;
+          layer.cut(x1, y1, x2, y2, { edge, width });
+          expect(map.topology).toEqual(full.topology);
+        }
+      }
+    } finally {
+      Math.random = random;
+    }
+  });
+
+  test("a long diagonal still probes the stroke but skips distant cells", () => {
+    const ctx = layer.opacity.testCtx;
+    const stroke = ctx.isPointInStroke.bind(ctx);
+    let probes = 0;
+    ctx.isPointInStroke = (...args) => {
+      probes++;
+      return stroke(...args);
+    };
+    layer.cut(0, 0, WIDTH, HEIGHT, { edge: "clean" });
+    expect(probes).toBeGreaterThan(0);
+    // Even one probe per bounding-box cell would exceed this budget.
+    expect(probes).toBeLessThan(layer.opacity.topology.length);
   });
 });
 

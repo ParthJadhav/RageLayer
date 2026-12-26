@@ -35,6 +35,16 @@ export interface OpacityBounds {
   y1: number;
 }
 
+/** Conservative CSS-pixel bounds for a known straight cut, used only while rasterizing. */
+interface CutBand {
+  x1: number;
+  y1: number;
+  dx: number;
+  dy: number;
+  length: number;
+  radius: number;
+}
+
 interface OpacityOperation {
   restores: boolean;
   bounds: OpacityBounds;
@@ -159,8 +169,10 @@ export class OpacityMap {
     this.add({ restores: false, bounds, fill: path }, true);
   }
 
-  removeCut(kerf: Path2D, nicks: Path2D, lineWidth: number, bounds: OpacityBounds) {
-    this.add({ restores: false, bounds, fill: nicks, stroke: kerf, lineWidth });
+  removeCut(kerf: Path2D, nicks: Path2D, lineWidth: number, bounds: OpacityBounds, band?: CutBand) {
+    const operation = { restores: false, bounds, fill: nicks, stroke: kerf, lineWidth };
+    this.rasterizeTopology(operation, band);
+    this.add(operation, true);
   }
 
   restoreDisc(x: number, y: number, r: number) {
@@ -500,7 +512,7 @@ export class OpacityMap {
     this.topology = topology;
   }
 
-  private rasterizeTopology(operation: OpacityOperation) {
+  private rasterizeTopology(operation: OpacityOperation, band?: CutBand) {
     if (this.topology.length === 0) return;
     const b = operation.bounds;
     const c0 = Math.max(0, Math.floor(b.x0 / TOPOLOGY_CELL));
@@ -514,10 +526,21 @@ export class OpacityMap {
     }
     const offset = TOPOLOGY_CELL * 0.3;
     const probeOffsets = [0, 0, offset, offset, -offset, offset, offset, -offset, -offset, -offset];
+    // Distance to the infinite line times its length is the absolute cross
+    // product. Include the farthest diagonal probe and a pixel of slack for
+    // native path rounding (float32 spacing at 2^16 is 1/128 px). Fall back
+    // to the full box for extreme coordinates or unknown/degenerate paths.
+    const limit = 2 ** 16;
+    const cut =
+      band && band.length > 0 && b.x0 >= -limit && b.y0 >= -limit && b.x1 <= limit && b.y1 <= limit
+        ? band
+        : undefined;
+    const reach = cut ? (cut.radius + offset * Math.SQRT2 + 1) * cut.length : 0;
     for (let r = r0; r <= r1; r++) {
       const y = Math.min(this.height - 0.01, (r + 0.5) * TOPOLOGY_CELL);
       for (let c = c0; c <= c1; c++) {
         const x = Math.min(this.width - 0.01, (c + 0.5) * TOPOLOGY_CELL);
+        if (cut && Math.abs((x - cut.x1) * cut.dy - (y - cut.y1) * cut.dx) > reach) continue;
         let hit = false;
         for (let p = 0; p < probeOffsets.length; p += 2) {
           const px = x + probeOffsets[p];

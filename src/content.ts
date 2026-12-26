@@ -1060,14 +1060,16 @@ export class ContentLayer {
     // A saw tears irregular nicks out beside its blade. A laser gets no
     // randomness at all: one constant-width path is its entire physical edge.
     const len = Math.hypot(x2 - x1, y2 - y1);
+    const jitter = 3;
+    const maxNickRadius = 4;
     const nicks = new Path2D();
     if (!clean) {
       const steps = Math.max(2, Math.floor(len / 6));
       for (let i = 0; i < steps; i++) {
         const t = i / steps;
-        const nx = x1 + (x2 - x1) * t + rand(-3, 3);
-        const ny = y1 + (y2 - y1) * t + rand(-3, 3);
-        const nr = rand(1, 4);
+        const nx = x1 + (x2 - x1) * t + rand(-jitter, jitter);
+        const ny = y1 + (y2 - y1) * t + rand(-jitter, jitter);
+        const nr = rand(1, maxNickRadius);
         nicks.moveTo(nx + nr, ny);
         nicks.arc(nx, ny, nr, 0, TAU);
       }
@@ -1110,7 +1112,18 @@ export class ContentLayer {
       x1: Math.max(x1, x2) + reach,
       y1: Math.max(y1, y2) + reach,
     };
-    this.opacity.removeCut(kerf, nicks, lineWidth, box);
+    // These endpoints already include blade chatter and clipping. A single
+    // round-capped segment has no joins and stays within half its width of
+    // the line. Each filled nick can stray by the diagonal jitter plus its
+    // radius. The decorative heat strokes never remove material.
+    this.opacity.removeCut(kerf, nicks, lineWidth, box, {
+      x1,
+      y1,
+      dx: x2 - x1,
+      dy: y2 - y1,
+      length: len,
+      radius: Math.max(lineWidth / 2, clean ? 0 : jitter * Math.SQRT2 + maxNickRadius),
+    });
     if (this.live) {
       this.ensureLayers(box);
       const wctx = this.woundsCtx;
