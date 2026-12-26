@@ -22,12 +22,19 @@
  * nothing left to measure.
  */
 
-import { MAX_CAPTURE_HEIGHT, measureCapture, pickPixelRatio, resolvePageBackdrop } from "./capture";
+import {
+  defaultCaptureFilter,
+  MAX_CAPTURE_HEIGHT,
+  measureCapture,
+  pickPixelRatio,
+  resolvePageBackdrop,
+} from "./capture";
 import { ContentLayer } from "./content";
 import { harvestElements, type PageElement } from "./elements";
 import { LiveContentSource, supportsLiveCapture } from "./live";
 import type { Overlay } from "./overlay";
 import type { PerfCounterSink } from "./perf-counters";
+import { makeSelectFilter } from "./snapshot-select";
 import { DEFAULT_SURFACE_PARAMS, type SurfaceParams } from "./surface";
 import { buildTextMask } from "./textmask";
 import type { CaptureMode, CaptureStatus, EngineErrorScope } from "./types";
@@ -324,7 +331,11 @@ export class CaptureController {
     if (this.disposed) return false;
 
     layer.live = false;
-    await layer.capture(this.root!, geometry.width, geometry.height, this.settings.filter, {
+    const filter =
+      this.settings.filter === defaultCaptureFilter
+        ? makeSelectFilter(this.root!)
+        : this.settings.filter;
+    await layer.capture(this.root!, geometry.width, geometry.height, filter, {
       source: geometry.source,
       rootSize: geometry.rootSize,
       backdrop,
