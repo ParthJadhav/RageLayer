@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { ToolbarModel } from "../src/toolbar.ts";
 import { broom, hammer } from "../src/tools.ts";
 import { setViewport } from "./support/dom.mjs";
 
 // Mounted after the DOM harness for the same reason the custom element is:
 // these modules read browser globals while they evaluate.
-const { createApp, h, nextTick } = await import("vue");
+const { createApp, h, nextTick, ref } = await import("vue");
 const { RageLayer } = await import("../src/vue/RageLayer.ts");
 
 /**
@@ -22,13 +23,17 @@ let host;
  * guard), and Vue applies that state change on the next tick — so every test
  * has to await one before the toolbar exists.
  */
-async function mount(props = {}) {
+async function mountHost(render) {
   host = document.createElement("div");
   document.body.appendChild(host);
-  app = createApp({ render: () => h(RageLayer, props) });
+  app = createApp({ render });
   app.mount(host);
   await nextTick();
   return app;
+}
+
+function mount(props = {}) {
+  return mountHost(() => h(RageLayer, props));
 }
 
 function bar() {
@@ -94,6 +99,56 @@ describe("rendering", () => {
 });
 
 describe("interaction", () => {
+  test("inline host options skip unchanged buttons but focus and selection still update", async () => {
+    // Count reads of the published buttons, independent of Vue's patching strategy.
+    let reads = 0;
+    const subscribe = ToolbarModel.prototype.subscribe;
+    const observed = spyOn(ToolbarModel.prototype, "subscribe").mockImplementation(
+      function (notify) {
+        return subscribe.call(this, (state) =>
+          notify({
+            ...state,
+            get buttons() {
+              reads++;
+              return state.buttons;
+            },
+          }),
+        );
+      },
+    );
+    const tick = ref(0);
+    const tools = [hammer, broom];
+    try {
+      await mountHost(() =>
+        h("div", [
+          String(tick.value),
+          h(RageLayer, { tools, engineOptions: { captureContent: false } }),
+        ]),
+      );
+    } finally {
+      observed.mockRestore();
+    }
+    const [first, second] = buttons();
+    first.focus();
+    await nextTick();
+    expect(reads).toBeGreaterThan(0);
+    reads = 0;
+    tick.value++;
+    await nextTick();
+    expect(host.textContent).toBe("1");
+    expect(reads).toBe(0);
+    expect(document.activeElement).toBe(first);
+
+    first.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    await nextTick();
+    expect(document.activeElement).toBe(second);
+    expect(second.tabIndex).toBe(0);
+    expect(document.querySelector(".rl-guide").textContent).toContain(broom.name);
+    second.click();
+    await nextTick();
+    expect(second.getAttribute("aria-pressed")).toBe("true");
+  });
+
   test("clicking a tool selects it on the engine", async () => {
     let engine;
     await mount({
