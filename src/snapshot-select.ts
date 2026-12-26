@@ -3,28 +3,22 @@ import { defaultCaptureFilter, RAGELAYER_IGNORE_ATTR } from "./capture";
 // html-to-image copies the resolved width and height onto the clone. Only rely
 // on these for an ordinary inline control in block flow. A flex/grid item or
 // intrinsic min/max size can still depend on the widest label after cloning.
-function isFixedSizeMenu(select: HTMLSelectElement) {
+function fixedMenu(n: HTMLSelectElement) {
   if (
-    select.length < 100 ||
-    select.multiple ||
-    select.size > 1 ||
-    !select.parentElement ||
+    n.multiple ||
+    n.size > 1 ||
+    !n.parentElement ||
     !CSS.supports("selector(select:open)") ||
-    select.matches(":open") ||
-    select.hasAttribute("is") ||
-    select.options[0]?.disabled ||
-    select.querySelector(
-      `:not(option, optgroup), option *, optgroup optgroup, [is], [${RAGELAYER_IGNORE_ATTR}]`,
-    )
+    n.matches(":open")
   ) {
     return false;
   }
 
   // Keep all groups. Only handle a single level of label-only groups, with
   // no direct options or disabled groups that could change the fallback label.
-  if (select.querySelector("optgroup")) {
-    if (select.closest('bdi, [dir="auto" i]')) return false;
-    for (const group of select.children) {
+  if (n.querySelector("optgroup")) {
+    if (n.closest('bdi, [dir="auto" i]')) return false;
+    for (const group of n.children) {
       if (
         group.localName !== "optgroup" ||
         !group.childElementCount ||
@@ -36,68 +30,100 @@ function isFixedSizeMenu(select: HTMLSelectElement) {
     }
   }
 
-  const style = getComputedStyle(select);
+  const s = getComputedStyle(n);
   return (
-    style.appearance === "auto" &&
-    style.getPropertyValue("field-sizing") === "fixed" &&
-    style.display === "inline-block" &&
-    style.writingMode === "horizontal-tb" &&
-    style.width.endsWith("px") &&
-    style.height.endsWith("px") &&
-    style.minWidth === "0px" &&
-    style.minHeight === "0px" &&
-    style.maxWidth === "none" &&
-    style.maxHeight === "none" &&
-    getComputedStyle(select.parentElement).display === "block"
+    s.appearance === "auto" &&
+    s.fieldSizing === "fixed" &&
+    s.display === "inline-block" &&
+    s.writingMode === "horizontal-tb" &&
+    s.width.endsWith("px") &&
+    s.height.endsWith("px") &&
+    s.minWidth === "0px" &&
+    s.minHeight === "0px" &&
+    s.maxWidth === "none" &&
+    s.maxHeight === "none" &&
+    getComputedStyle(n.parentElement).display === "block"
   );
 }
 
 // A sheet inside the serialized subtree could restyle the clone based on
 // option count (e.g. :has) or override the copied dimensions. Shadow trees,
 // frames and SVG references can bring in sheets from outside that subtree.
-function mayCopyStyles(root: HTMLElement) {
-  if (root.shadowRoot || root.querySelector("style, link, iframe, slot, use")) return true;
-  for (const node of root.querySelectorAll("*")) {
-    if (node.shadowRoot) return true;
+export function mayCopyStyles(root: HTMLElement) {
+  if (root.shadowRoot || root.querySelector("style,link,iframe,slot,use")) return true;
+  for (const n of root.querySelectorAll("*")) {
+    if (n.shadowRoot) return true;
   }
   return false;
 }
 
 /** Filter for one snapshot using the default capture exclusions. */
 export function makeSelectFilter(root: HTMLElement) {
-  let copiesStyles: boolean | undefined;
-  const menus = new WeakMap<HTMLSelectElement, string>();
-  return (node: Node) => {
-    if (!defaultCaptureFilter(node)) return false;
-    if (node instanceof HTMLSelectElement && isFixedSizeMenu(node)) {
-      copiesStyles ??= mayCopyStyles(root);
-      if (!copiesStyles) menus.set(node, node.value);
+  let css: boolean | undefined;
+  let field: HTMLInputElement | null | undefined;
+  // The depth-first clone cannot enter another list while it visits
+  // these plain options or their groups.
+  let list: HTMLSelectElement | HTMLDataListElement | undefined;
+  let value: string | null;
+  return (n: Node) => {
+    if (!defaultCaptureFilter(n)) return false;
+    // Check the raw type, too. An unsupported type can reflect as "text".
+    // html-to-image visits the input before copying its attributes. A range
+    // already cloned can still show ticks after its live type or list changes.
+    if (n instanceof HTMLInputElement) {
+      field = field === undefined && !n.matches("[is],[type]:not([type=text])") ? n : null;
     }
-    if (node instanceof HTMLOptionElement && node.parentElement) {
-      const parent = node.parentElement;
-      const select = parent.localName === "optgroup" ? parent.parentElement : parent;
-      if (!(select instanceof HTMLSelectElement)) return true;
-      const value = menus.get(select);
-      // Serialization can restore the first option or a selected attribute.
-      // html-to-image also marks the first direct child matching the value.
-      // Keep explicit matches even when the current choice is in a group.
+    if (list && n instanceof HTMLOptionElement && n.parentElement) {
+      const parent = n.parentElement;
+      const grouped = parent.localName === "optgroup" && list instanceof HTMLSelectElement;
+      if ((grouped ? parent.parentElement : parent) !== list) return true;
+      // Keep the indicator, and the first, selected and explicit value
+      // matches that can determine a closed select's label after cloning.
+      // Any attribute besides value (including selected) keeps the option.
+      // Preserve separate font dependencies for groups and datalists.
       if (
-        value === undefined ||
-        node === select.options[0] ||
-        node.selected ||
-        node.defaultSelected ||
-        node.getAttribute("value") === value ||
-        node.attributes.length > (node.hasAttribute("value") ? 1 : 0)
+        n === (list instanceof HTMLSelectElement ? list.options[0] : list.firstElementChild) ||
+        n.selected ||
+        n.defaultSelected ||
+        n.getAttribute("value") === value ||
+        n.attributes.length > +n.hasAttribute("value")
       ) {
         return true;
       }
-      // Keep image dependencies and any fonts not covered by the group.
-      const style = getComputedStyle(node);
+      const s = getComputedStyle(n);
       return (
-        style.backgroundImage !== "none" ||
-        style.maskImage !== "none" ||
-        (parent !== select && style.fontFamily !== getComputedStyle(parent).fontFamily)
+        s.backgroundImage !== "none" ||
+        s.maskImage !== "none" ||
+        ((value === null || grouped) && s.fontFamily !== getComputedStyle(parent).fontFamily)
       );
+    }
+    const menu = n instanceof HTMLSelectElement;
+    // The input must already have been visited. Count both ends of the
+    // association. Require one input even if a later slider hasn't acquired
+    // its list attribute yet. Restrict IDs to plain CSS identifiers.
+    if (
+      (menu || (typeof HTMLDataListElement === "function" && n instanceof HTMLDataListElement)) &&
+      (menu ? n.length : n.childElementCount) >= 100 &&
+      !n.hasAttribute("is") &&
+      !n.querySelector(
+        menu
+          ? `:not(option, optgroup), option *, optgroup optgroup, [is], [${RAGELAYER_IGNORE_ATTR}]`
+          : `:not(option), option *, [is], [${RAGELAYER_IGNORE_ATTR}], :first-child[disabled], :not([value]), [id]`,
+      ) &&
+      (menu
+        ? !n.options[0]?.disabled && fixedMenu(n)
+        : field?.type === "text" &&
+          n.getRootNode() === document &&
+          /^[a-z][\w-]*$/i.test(n.id) &&
+          field.list === n &&
+          document.querySelectorAll(`input,[list],#${n.id}`).length === 2 &&
+          !n.closest('bdi,[dir="auto" i]') &&
+          n.firstElementChild?.getAttribute("value") &&
+          getComputedStyle(n).display === "none") &&
+      !(css ??= mayCopyStyles(root))
+    ) {
+      list = n;
+      value = menu ? n.value : null;
     }
     return true;
   };
