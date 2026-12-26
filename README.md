@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/ParthJadhav/RageLayer/main/docs/public/ragelayer.png" width="80" height="80" alt="" />
+
 # RageLayer
 
 [![npm version](https://img.shields.io/npm/v/ragelayer?color=dc5a1f)](https://www.npmjs.com/package/ragelayer)

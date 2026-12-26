@@ -8,6 +8,7 @@ export default defineConfig({
   lastUpdated: true,
   markdown: { image: { lazyLoading: true } },
   head: [
+    ["link", { rel: "icon", type: "image/png", href: "/RageLayer/ragelayer.png" }],
     ["meta", { name: "theme-color", content: "#171310" }],
     ["meta", { property: "og:type", content: "website" }],
     ["meta", { property: "og:title", content: "RageLayer for the web" }],
@@ -47,6 +48,7 @@ export default defineConfig({
     hostname: "https://parthjadhav.github.io/RageLayer/",
   },
   themeConfig: {
+    logo: "/ragelayer.png",
     nav: [
       { text: "Guide", link: "/getting-started" },
       { text: "Integrations", link: "/integrations" },
