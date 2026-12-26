@@ -132,7 +132,7 @@ describe("CaptureController", () => {
     }
   });
 
-  test("closed details and datalists keep their children", async () => {
+  test("unverified closed details and datalists keep their children", async () => {
     const root = document.createElement("main");
     root.innerHTML = `<details><summary>More</summary><div>Expandable</div></details>
       <input type="range" list="ticks"><datalist id="ticks"><option value="20"></option></datalist>`;
@@ -140,6 +140,63 @@ describe("CaptureController", () => {
     const kept = await snapshot(root);
     for (const child of root.querySelectorAll("summary, div, option")) {
       expect(kept).toContain(child);
+    }
+  });
+
+  test("a closed disclosure needs a retained summary and plain, independent rows", async () => {
+    const root = document.createElement("main");
+    document.body.append(root);
+    const original = globalThis.getComputedStyle;
+    const css = Object.getOwnPropertyDescriptor(globalThis, "CSS");
+    // Supply the native disclosure styles that happy-dom does not implement.
+    globalThis.getComputedStyle = (node, pseudo) => {
+      if (node !== root && !node.closest("details")) return original(node, pseudo);
+      if (pseudo === "::details-content") {
+        return { contentVisibility: "hidden", display: "block", height: "0px" };
+      }
+      if (pseudo) return { content: "none" };
+      return {
+        display: node.localName === "summary" ? "list-item" : "block",
+        position: "static",
+        counterIncrement: node.style.counterIncrement || "none",
+        counterSet: "none",
+        counterReset: "none",
+        fontFamily: "sans-serif",
+      };
+    };
+    try {
+      const label = "<summary>More</summary>";
+      function setup(before, after = "") {
+        root.innerHTML = `<details>${before}<div>Row</div>${after}</details>`;
+        return root.querySelector("div");
+      }
+      const row = setup(label);
+      expect(await snapshot(root)).not.toContain(row);
+      expect(await snapshot(root, (node) => defaultCaptureFilter(node))).toContain(row);
+      row.parentElement.open = true;
+      expect(await snapshot(root)).toContain(row);
+      for (const fallback of [
+        ["<summary data-ragelayer-ignore>More</summary>"],
+        ["", label],
+        [label, label],
+        [label, "<details>Nested</details>"],
+        [label, "<input>"],
+        [label, "<style></style>"],
+        [label, '<span style="counter-increment:chapter"></span>'],
+      ]) {
+        const kept = setup(...fallback);
+        expect(await snapshot(root)).toContain(kept);
+      }
+      // happy-dom returns a new CSS object on each access.
+      Object.defineProperty(globalThis, "CSS", {
+        configurable: true,
+        value: { supports: () => false },
+      });
+      const unsupported = setup(label);
+      expect(await snapshot(root)).toContain(unsupported);
+    } finally {
+      globalThis.getComputedStyle = original;
+      Object.defineProperty(globalThis, "CSS", css);
     }
   });
 

@@ -888,6 +888,55 @@ const checks = [
     },
   },
   {
+    name: "snapshots skip only hidden details content and keep the summary",
+    async run(run) {
+      const result = await run(`(async () => {
+        const { RageLayerEngine, defaultCaptureFilter } = await import('/dist/index.js');
+        const root = document.createElement('div');
+        root.style.cssText = 'position:absolute;top:0;left:0;width:700px;background:white';
+        root.innerHTML = '<details><summary>More</summary><div>Row</div></details><b>After</b>';
+        const details = root.firstChild;
+        const row = details.lastChild;
+        const style = document.createElement('style');
+        style.textContent = 'details.show-row::details-content { content-visibility:visible }';
+        document.head.append(style);
+        document.documentElement.append(root);
+        let clones = 0;
+        row.cloneNode = function(deep) {
+          clones++;
+          return Node.prototype.cloneNode.call(this, deep);
+        };
+        async function capture(captureFilter) {
+          const engine = new RageLayerEngine({
+            contentRoot: root, captureMode: 'snapshot', captureFilter, surface: false
+          });
+          try {
+            if (await engine.whenReady() !== 'snapshot') throw Error('capture failed');
+            return engine.content.ctx.canvas.toDataURL();
+          } finally {
+            engine.dispose();
+          }
+        }
+        try {
+          const image = await capture();
+          const closed = clones;
+          const full = await capture(node => defaultCaptureFilter(node));
+          details.className = 'show-row';
+          await capture();
+          details.className = '';
+          details.open = true;
+          const opened = await capture();
+          return { closed, clones, equal: image === full, changed: image !== opened };
+        } finally {
+          root.remove();
+          style.remove();
+        }
+      })()`);
+      assert(result.equal && result.changed, `disclosure pixels: ${JSON.stringify(result)}`);
+      assert(result.closed === 0 && result.clones === 3, `clones: ${JSON.stringify(result)}`);
+    },
+  },
+  {
     name: "a stuck header is captured where it is on screen",
     async run(run) {
       const header = await run(`(async () => {

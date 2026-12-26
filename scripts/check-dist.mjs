@@ -127,7 +127,9 @@ for (const file of typeChunks) {
 // by ~6 KiB.
 const budgets = {
   "dist/index.js": { raw: 434 * 1024, gzip: 119 * 1024 },
-  "dist/engine/index.js": { raw: 327 * 1024, gzip: 86 * 1024 },
+  // Closed-details eligibility checks bring the engine to 327.7 KiB raw.
+  // Keep the compressed limit unchanged.
+  "dist/engine/index.js": { raw: 328 * 1024, gzip: 86 * 1024 },
   "dist/tools/index.js": { raw: 84 * 1024, gzip: 25 * 1024 },
   "dist/tools/heavy.js": { raw: 49 * 1024, gzip: 17 * 1024 },
   "dist/tools/advanced.js": { raw: 33 * 1024, gzip: 11 * 1024 },
