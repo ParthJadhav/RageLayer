@@ -152,6 +152,32 @@ function freezeAnimations(root: HTMLElement, clone: HTMLElement) {
   }
 }
 
+/** Keep subtree order within each target so clocks still pair by index. */
+function animationsByTarget(root: Element, side: "source" | "clone") {
+  const groups = new Map<Element, Animation[]>();
+  try {
+    for (const animation of root.getAnimations({ subtree: true })) {
+      const effect = animation.effect;
+      if (!(effect instanceof KeyframeEffect) || !(effect.target instanceof Element)) {
+        if (side === "clone") return null;
+        continue;
+      }
+      // Only the source used a subtree query before. Match twin.getAnimations()
+      // on the clone, falling back if we can't distinguish pseudo-elements.
+      if (side === "clone") {
+        if (effect.pseudoElement === undefined) return null;
+        if (effect.pseudoElement) continue;
+      }
+      const list = groups.get(effect.target);
+      if (list) list.push(animation);
+      else groups.set(effect.target, [animation]);
+    }
+  } catch {
+    return null;
+  }
+  return groups;
+}
+
 /**
  * Phase-lock the clone's animations to the live page's, instead of pinning them
  * to a still.
@@ -165,24 +191,11 @@ function freezeAnimations(root: HTMLElement, clone: HTMLElement) {
  * enough to put the two clocks together.
  */
 function syncAnimationClocks(root: HTMLElement, clone: HTMLElement) {
-  let animations: Animation[];
-  try {
-    animations = root.getAnimations({ subtree: true });
-  } catch {
-    return;
-  }
-  // Group by target first: `getAnimations` returns a flat list, and matching by
-  // index is only meaningful within one element's own list.
-  const byTarget = new Map<Element, Animation[]>();
-  for (const animation of animations) {
-    const effect = animation.effect;
-    if (!(effect instanceof KeyframeEffect)) continue;
-    const target = effect.target;
-    if (!(target instanceof Element)) continue;
-    const list = byTarget.get(target);
-    if (list) list.push(animation);
-    else byTarget.set(target, [animation]);
-  }
+  const byTarget = animationsByTarget(root, "source");
+  if (!byTarget?.size) return;
+  // Read before writing clocks. Each getAnimations() after a write can force
+  // another style recalculation and scan of every animation on the page.
+  const byTwin = animationsByTarget(clone, "clone");
 
   for (const [target, list] of byTarget) {
     const path = target === root ? [] : pathTo(root, target);
@@ -191,7 +204,7 @@ function syncAnimationClocks(root: HTMLElement, clone: HTMLElement) {
     if (!(twin instanceof Element)) continue;
     let twins: Animation[];
     try {
-      twins = twin.getAnimations();
+      twins = byTwin ? (byTwin.get(twin) ?? []) : twin.getAnimations();
     } catch {
       continue;
     }
