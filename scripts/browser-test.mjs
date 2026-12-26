@@ -40,10 +40,14 @@ function assert(condition, message) {
  * timeout rather than as a wrong value keeps a slow machine distinguishable
  * from a broken one.
  */
-async function until(run, expression, label, timeoutMs = 15_000) {
+function until(run, expression, label, timeoutMs) {
+  return waitUntil(() => run(expression), label, timeoutMs);
+}
+
+async function waitUntil(predicate, label, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (await run(expression)) return;
+    if (await predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error(`timed out after ${timeoutMs}ms waiting for ${label}`);
@@ -123,8 +127,24 @@ true;
 
 // Count the rasterizer's fetches separately from <img> loads by the page and its clone.
 const imageFetches = { red: 0, blue: 0, cyan: 0 };
+let heldImages = 0;
+let canceledImages = 0;
 function snapshotImage(request, response) {
   const url = new URL(request.url, "http://localhost");
+  if (url.pathname === "/pending-image") {
+    // Hold only the first capture's requests. The page, clone and reopen load normally.
+    response.setHeader("Cache-Control", "no-store");
+    if (request.headers["sec-fetch-dest"] === "empty" && heldImages < 2) {
+      heldImages++;
+      response.once("close", () => {
+        if (!response.writableEnded) canceledImages++;
+      });
+      return true;
+    }
+    response.writeHead(200, { "Content-Type": "image/svg+xml" });
+    response.end('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>');
+    return true;
+  }
   if (url.pathname !== "/snapshot-image") return false;
   const color = url.searchParams.get("color");
   if (!Object.hasOwn(imageFetches, color)) return false;
@@ -156,6 +176,43 @@ function snapshotImage(request, response) {
 }
 
 const checks = [
+  {
+    name: "disposing a snapshot cancels pending image and CSS downloads and permits reopening",
+    async run(run) {
+      try {
+        await run(`(async () => {
+          const frame = window.pendingFrame = document.createElement('iframe');
+          frame.srcdoc = '<!doctype html><img src="/pending-image?img">' +
+            '<div style="background:url(/pending-image?css);height:20px"></div>' +
+            '<script type="module">import { RageLayerEngine, defaultCaptureFilter } from "/dist/index.js";' +
+            'window.openLayer = () => new RageLayerEngine({ captureMode: "snapshot", surface: false,' +
+            'captureFilter: node => defaultCaptureFilter(node), onError: e => console.error(e.scope) });</script>';
+          const loaded = new Promise(resolve => frame.onload = resolve);
+          document.documentElement.append(frame);
+          await loaded;
+          const w = frame.contentWindow;
+          w.console.warn = message => console.error(message);
+          w.layer = w.openLayer();
+          w.ready = w.layer.whenReady().catch(error => error.name);
+        })()`);
+        await waitUntil(() => heldImages === 2, "both snapshot image requests");
+        const status = await run(`(async () => {
+          const w = pendingFrame.contentWindow;
+          w.layer.dispose();
+          const reopened = w.openLayer();
+          try {
+            return [await w.ready, await reopened.whenReady(AbortSignal.timeout(${CAPTURE_TIMEOUT_MS}))];
+          } finally {
+            reopened.dispose();
+          }
+        })()`);
+        assert(status.join() === "AbortError,snapshot", `unexpected snapshot states ${status}`);
+        await waitUntil(() => canceledImages === 2, "both image requests to disconnect");
+      } finally {
+        await run("window.pendingFrame?.remove(); delete window.pendingFrame");
+      }
+    },
+  },
   {
     name: "snapshot images share a fetch per URL, retry failures and keep query variants distinct",
     async run(run) {

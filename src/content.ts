@@ -212,6 +212,8 @@ export class ContentLayer {
   /** Damage accumulated since the mask cache last consumed it (device px). */
   private readonly maskDamage = { x0: 0, y0: 0, x1: 0, y1: 0 };
   private hasMaskDamage = false;
+  /** Each pending snapshot owns its image fetches, including CSS backgrounds. */
+  private readonly snapshots = new Set<AbortController>();
   /** Whether this layer keeps a refreshable base (see `wounds`). */
   live = false;
   dpr = 1;
@@ -455,6 +457,28 @@ export class ContentLayer {
     filter: (node: Node) => boolean,
     options: CaptureOptions = {},
   ) {
+    const images = new AbortController();
+    this.snapshots.add(images);
+    try {
+      await this.rasterize(root, width, height, filter, options, images.signal);
+    } catch (error) {
+      if (this.disposed) return;
+      // One failed image can reject the capture while siblings are still loading.
+      images.abort();
+      throw error;
+    } finally {
+      this.snapshots.delete(images);
+    }
+  }
+
+  private async rasterize(
+    root: HTMLElement,
+    width: number,
+    height: number,
+    filter: (node: Node) => boolean,
+    options: CaptureOptions,
+    imageSignal: AbortSignal,
+  ) {
     if (this.disposed) return;
     const { toCanvas } = await import("html-to-image");
     if (this.disposed) return;
@@ -463,6 +487,11 @@ export class ContentLayer {
     // Tall documents get a lower pixel ratio to bound canvas memory. Must
     // match the overlay's own ratio so the layers stay pixel-aligned.
     this.dpr = pickPixelRatio(width, height);
+    // The patched rasterizer keeps this signal out of shared font loads.
+    const imageOptions = {
+      imageSignal,
+      ...(filter === defaultCaptureFilter && snapshotSymbolOptions(root)),
+    };
     // html-to-image rasterizes into a foreignObject the size of the whole
     // document, which is what viewport-anchored boxes then resolve against.
     // Re-anchor them to the document first — invisibly, see the helper — and
@@ -475,7 +504,7 @@ export class ContentLayer {
         height: source.height,
         pixelRatio: this.dpr,
         filter,
-        ...(filter === defaultCaptureFilter && snapshotSymbolOptions(root)),
+        ...imageOptions,
         // Paints the page's real backdrop under the root, recovering a
         // background that CSS propagated to the viewport canvas (and which the
         // root therefore no longer paints inside its own box).
@@ -1362,6 +1391,7 @@ export class ContentLayer {
     if (this.disposed) return;
     this.disposed = true;
     this.ready = false;
+    for (const images of this.snapshots) images.abort();
     this.releaseLayers();
     if (this.base) {
       this.base.width = 0;

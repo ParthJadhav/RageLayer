@@ -39,16 +39,17 @@ diff --git a/es/dataurl.js b/es/dataurl.js
 +            if (options.imageCache) reusable = reusableImage(res, key);
              if (!contentType) {
                  // eslint-disable-next-line no-param-reassign
-@@ -60,6 +84,8 @@
+@@ -60,6 +84,9 @@
          });
          dataURL = makeDataUrl(content, contentType);
 +        if (reusable && content) options.reusableImages.set(key, dataURL);
      }
      catch (error) {
 +        if (options.imageCache) delete options.imageCache[key];
++        if (options.imageSignal?.aborted) throw error;
          dataURL = options.imagePlaceholder || '';
          let msg = `Failed to fetch resource: ${resourceUrl}`;
-@@ -71,5 +97,4 @@
+@@ -71,5 +98,4 @@
          }
      }
 -    cache[cacheKey] = dataURL;
@@ -57,22 +58,27 @@ diff --git a/es/dataurl.js b/es/dataurl.js
 diff --git a/es/index.js b/es/index.js
 --- a/es/index.js
 +++ b/es/index.js
-@@ -4,9 +4,16 @@
+@@ -4,9 +4,20 @@
  import { embedWebFonts, getWebFontCSS } from './embed-webfonts';
  import { getImageSize, getPixelRatio, createImage, canvasToBlob, nodeToDataURL, checkCanvasDimensions, } from './util';
 +// Keep only the last successful set of reusable images for this capture root.
 +const previousImages = new WeakMap();
- export async function toSvg(node, options = {}) {
+-export async function toSvg(node, options = {}) {
++export async function toSvg(node, { imageSignal, ...options } = {}) {
      const { width, height } = getImageSize(node, options);
 -    const clonedNode = (await cloneNode(node, options, true));
 +    const imageOptions = {
 +        ...options, includeQueryParams: true, imageCache: Object.create(null),
 +        previousImages: previousImages.get(node), reusableImages: new Map(),
++        // The font cache outlives a snapshot. Only image requests belong to it.
++        imageSignal, fetchRequestInit: { ...options.fetchRequestInit, signal: imageSignal },
 +    };
 +    const clonedNode = (await cloneNode(node, imageOptions, true));
      await embedWebFonts(clonedNode, options);
 -    await embedImages(clonedNode, options);
++    if (imageSignal?.aborted) throw imageSignal.reason;
 +    await embedImages(clonedNode, imageOptions);
++    if (imageSignal?.aborted) throw imageSignal.reason;
 +    previousImages.set(node, imageOptions.reusableImages);
      applyStyle(clonedNode, options);
      const datauri = await nodeToDataURL(clonedNode, width, height);
@@ -101,3 +107,13 @@ diff --git a/es/clone-node.js b/es/clone-node.js
                  // eslint-disable-next-line no-await-in-loop
                  processedDefs[id] = (await cloneNode(definition, options, true));
              }
+diff --git a/es/embed-resources.js b/es/embed-resources.js
+--- a/es/embed-resources.js
++++ b/es/embed-resources.js
+@@ -33,5 +33,5 @@
+     }
+     catch (error) {
+-        // pass
++        if (options.imageSignal?.aborted) throw error;
+     }
+     return cssText;
