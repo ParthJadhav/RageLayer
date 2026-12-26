@@ -53,7 +53,8 @@ async function requestFont(url: string, signal?: AbortSignal): Promise<FontFile>
       reader.onerror = reject;
       reader.readAsDataURL(blob);
     });
-    return { source, separate };
+    // A partial or empty file must not spoil every alias.
+    return { source, separate: separate || res.status !== 200 || !blob.size };
   } catch {
     return { source: failedSource, separate, retry: "network" };
   }
@@ -126,10 +127,11 @@ export async function fontCSS(
     return known[id] && known[id + range(style.getPropertyValue("unicode-range"))];
   }
 
-  // Share the encoded source across faces and imports in this capture only.
-  // Keep the entire resolved URL, including query parameters.
+  // Only combine requests discovered together. Even if the URL and ETag
+  // match, a later import can run after a response changed an HttpOnly cookie.
   const files = new Map<string, { attempts: Promise<FontFile>[]; users: number }>();
   async function file(url: string) {
+    if (!files.size) queueMicrotask(() => files.clear());
     let entry = files.get(url);
     if (!entry) {
       entry = { attempts: [requestFont(url, signal)], users: 0 };
@@ -145,10 +147,7 @@ export async function fontCSS(
       owner++;
       result = await (entry.attempts[owner] ??= requestFont(url, signal));
     }
-    // Later imports may recover after this batch has failed.
-    if (index === 0 && result.source === failedSource) files.delete(url);
-    // A redirect can choose a new target for each face. Keep redirected and
-    // no-store responses with their original caller, even after a retry.
+    // Keep non-shareable responses with their original caller, even on retry.
     if (result.separate && index < owner) return failedSource;
     // After repeated interruptions, let remaining faces proceed independently.
     if (index > owner && (result.separate || result.retry === "network")) {

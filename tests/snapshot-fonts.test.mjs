@@ -169,6 +169,32 @@ test("only identical resolved font URLs share bytes, including across sheets", a
   );
 });
 
+test("a later stylesheet makes a fresh request even while the first response is pending", async () => {
+  const href = "https://host.test/late.css";
+  const sheet = { cssRules: [rule("url(a)"), rule("url(a)")] };
+  detachedSheets(sheet);
+  const root = fixture([], sheet, blockedSheet(href));
+  const first = Promise.withResolvers();
+  let count = 0;
+  globalThis.fetch = async (url) => {
+    if (url === href) return new window.Response("@font-face {}");
+    const response = new window.Response(String(++count), {
+      headers: { "Cache-Control": "no-cache", Vary: "Cookie" },
+    });
+    if (count === 1) await first.promise;
+    else first.resolve();
+    return response;
+  };
+  const css = await fontCSS(root, () => true);
+  expect(count).toBe(2);
+  expect(css.match(/base64,\w+==/g)).toEqual([
+    "base64,MQ==",
+    "base64,MQ==",
+    "base64,Mg==",
+    "base64,Mg==",
+  ]);
+});
+
 test("overlapping and later captures each read their own shared font", async () => {
   const root = fixture([], { cssRules: [rule("url(a)"), rule("url(a)")] });
   const capture = () => fontCSS(root, () => true);
@@ -197,6 +223,20 @@ test("no-store and redirected files retain per-face responses", async () => {
     const css = await fontCSS(root, () => true);
     expect(count).toBe(3);
     expect(css.match(/base64,\w+==/g)).toEqual(["base64,MQ==", "base64,Mg==", "base64,Mw=="]);
+  }
+});
+
+test("a partial or empty file does not replace later faces' valid sources", async () => {
+  const root = fixture([], { cssRules: [rule("url(a)"), rule("url(a)")] });
+  for (const status of [200, 204, 206]) {
+    let count = 0;
+    globalThis.fetch = async () =>
+      ++count === 1
+        ? new window.Response(status === 206 ? "partial" : null, { status })
+        : new window.Response("font");
+    const css = await fontCSS(root, () => true);
+    expect(count).toBe(2);
+    expect(css.match(/base64,Zm9udA==/g)).toHaveLength(1);
   }
 });
 

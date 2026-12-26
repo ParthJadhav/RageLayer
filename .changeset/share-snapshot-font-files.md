@@ -2,4 +2,4 @@
 "ragelayer": patch
 ---
 
-Snapshots fetch and encode shared web font files once per capture. Redirects and no-store responses keep separate requests for each face.
+Snapshot captures combine simultaneous requests for the same web font file. Later stylesheet imports fetch the file again, and each face handles redirects, no-store responses, HTTP 206 responses and empty files separately.
