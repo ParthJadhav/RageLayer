@@ -17,7 +17,7 @@ beforeEach(() => {
   select.matches = (selector) => selector !== ":open";
   style = {
     appearance: "auto",
-    getPropertyValue: (name) => (name === "field-sizing" ? "fixed" : ""),
+    fieldSizing: "fixed",
     display: "inline-block",
     writingMode: "horizontal-tb",
     width: "90px",
@@ -89,5 +89,112 @@ describe("closed native selects in snapshots", () => {
     style.minWidth = "0px";
     root.append(document.createElement("style"));
     expect(kept()).toHaveLength(100);
+  });
+});
+
+describe("plain autocomplete lists in snapshots", () => {
+  let list;
+  let field;
+  let options;
+
+  beforeEach(() => {
+    field = document.createElement("input");
+    field.setAttribute("list", "accounts");
+    field.value = "Code 31";
+    list = document.createElement("datalist");
+    list.id = "accounts";
+    list.innerHTML = Array.from(
+      { length: 100 },
+      (_, i) => `<option value="Code ${i}">Item ${i}</option>`,
+    ).join("");
+    root.replaceChildren(field, list);
+    options = [...list.children];
+    globalThis.getComputedStyle = () => ({
+      display: "none",
+      fontFamily: "sans-serif",
+      backgroundImage: "none",
+      maskImage: "none",
+    });
+  });
+
+  function captured(filter = makeSelectFilter(root)) {
+    for (const element of root.children) filter(element);
+    return options.filter(filter);
+  }
+
+  test("keeps a suggestion for the indicator and leaves the live list alone", () => {
+    expect(captured()).toEqual([options[0]]);
+    expect(field.list).toBe(list);
+    expect(field.value).toBe("Code 31");
+    expect(list.options).toHaveLength(100);
+    field.type = "range";
+    expect(captured()).toHaveLength(100);
+  });
+
+  test("keeps ticks even when a range input has already been copied", () => {
+    const filter = makeSelectFilter(root);
+    field.type = "range";
+    filter(field);
+    field.type = "text";
+    filter(list);
+    expect(options.filter(filter)).toHaveLength(100);
+  });
+
+  test("keeps lists shared with another control or with an ambiguous id", () => {
+    const slider = field.cloneNode();
+    slider.type = "range";
+    root.append(slider);
+    expect(captured()).toHaveLength(100);
+    slider.removeAttribute("list");
+    expect(captured()).toHaveLength(100);
+    slider.remove();
+    root.append(list.cloneNode());
+    expect(captured()).toHaveLength(100);
+  });
+
+  test("requires a previously visited native text field", () => {
+    for (const type of ["range", "color", "search", "number", "unknown"]) {
+      field.setAttribute("type", type);
+      expect(captured()).toHaveLength(100);
+    }
+    field.type = "text";
+    expect(captured()).toEqual([options[0]]);
+    root.prepend(list);
+    expect(captured()).toHaveLength(100);
+    field.remove();
+    expect(captured()).toHaveLength(100);
+  });
+
+  test("retains extra attributes, fonts, images and mask dependencies", () => {
+    const computed = globalThis.getComputedStyle;
+    options[1].setAttribute("label", "Special");
+    const styles = new Map([
+      [options[2], { fontFamily: "serif" }],
+      [options[3], { backgroundImage: "url(tile.png)" }],
+      [options[4], { maskImage: "url(mask.png)" }],
+    ]);
+    globalThis.getComputedStyle = (node) => ({ ...computed(), ...styles.get(node) });
+    expect(captured()).toEqual(options.slice(0, 5));
+    options[5].id = "anchor";
+    expect(captured()).toHaveLength(100);
+  });
+
+  test("falls back for copied styles, visible lists and non-plain suggestions", () => {
+    const sheet = document.createElement("style");
+    root.append(sheet);
+    expect(captured()).toHaveLength(100);
+    sheet.remove();
+    options[0].disabled = true;
+    expect(captured()).toHaveLength(100);
+    options[0].disabled = false;
+    options[0].value = "";
+    expect(captured()).toHaveLength(100);
+    options[0].value = "Code 0";
+    options[1].append(document.createElement("i"));
+    expect(captured()).toHaveLength(100);
+    options[1].lastChild.remove();
+    const computed = globalThis.getComputedStyle;
+    globalThis.getComputedStyle = () => ({ ...computed(), display: "block" });
+    expect(captured()).toHaveLength(100);
   });
 });
