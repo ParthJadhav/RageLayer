@@ -172,6 +172,32 @@ describe("CaptureController", () => {
     }
   });
 
+  test("hidden article cards and code listings skip only plain content", async () => {
+    const root = document.createElement("main");
+    document.body.append(root);
+    for (const markup of [
+      "<section><article><h2>Balance</h2><time>2026</time></article></section>",
+      "<pre><code><span>const</span> x = 1;</code></pre>",
+    ]) {
+      root.innerHTML = markup;
+      const box = root.firstElementChild;
+      const child = box.firstElementChild;
+      box.style.display = "none";
+      expect(await snapshot(root)).toEqual([box]);
+      expect(await snapshot(root, (node) => defaultCaptureFilter(node))).toContain(child);
+      root.dir = "auto";
+      expect(await snapshot(root)).toContain(child);
+      root.removeAttribute("dir");
+      for (const attr of ["id", "name", "is"]) {
+        child.setAttribute(attr, "custom-item");
+        expect(await snapshot(root)).toContain(child);
+        child.removeAttribute(attr);
+      }
+      box.style.display = "block";
+      expect(await snapshot(root)).toContain(child);
+    }
+  });
+
   test("unverified closed details and datalists keep their children", async () => {
     const root = document.createElement("main");
     root.innerHTML = `<details><summary>More</summary><div>Expandable</div></details>
@@ -239,6 +265,10 @@ describe("CaptureController", () => {
         [label, "<table><tr><td><input></td></tr></table>"],
         [label, `<article>${table}</article>`],
         [label, "<table><tr><td><code>Row</code></td></tr></table>"],
+        [label, "<article>Card</article>"],
+        [label, "<h2>Title</h2>"],
+        [label, "<time>2026</time>"],
+        [label, "<code>value</code>"],
         [label, "<style></style>"],
         [label, '<span style="counter-increment:chapter"></span>'],
       ]) {

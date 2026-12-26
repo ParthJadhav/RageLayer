@@ -94,8 +94,10 @@ function hasPlainContent(box: HTMLElement, summary: HTMLElement | null) {
     if (child === summary) continue;
     if (
       !(child instanceof HTMLElement) ||
-      (!/^(div|section|p|span|b|strong|i|em|small|a|ul|ol|li|br)$/.test(child.localName) &&
-        !/^(table|caption|colgroup|col|thead|tbody|tfoot|tr|th|td)$/.test(child.localName)) ||
+      (!/^(div|section|p|span|b|strong|i|em|small|a|ul|ol|li|br|table|caption|colgroup|col|thead|tbody|tfoot|tr|th|td)$/.test(
+        child.localName,
+      ) &&
+        (summary || !/^(article|h[1-6]|time|code)$/.test(child.localName))) ||
       child.matches("[id], [name], [is]")
     ) {
       return false;
@@ -187,7 +189,7 @@ function makeSnapshotFilter(root: HTMLElement) {
       summary = closedSummary(node);
       if (!summary) return true;
     } else if (
-      !/^(div|section|article|aside|nav|ul|ol|table|dialog|form)$/.test(node.localName) ||
+      !/^(div|section|article|aside|nav|ul|ol|pre|table|dialog|form)$/.test(node.localName) ||
       (node.localName === "dialog" && node.hasAttribute("open")) ||
       getComputedStyle(node).display !== "none"
     ) {

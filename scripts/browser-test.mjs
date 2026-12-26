@@ -888,7 +888,7 @@ const checks = [
     },
   },
   {
-    name: "snapshots skip plain hidden rows and preserve visible dialogs and form controls",
+    name: "snapshots skip plain hidden rows, cards and code but keep visible content and controls",
     async run(run) {
       const result = await run(`(async () => {
         const { RageLayerEngine, defaultCaptureFilter } = await import('/dist/index.js');
@@ -898,13 +898,17 @@ const checks = [
           '<dialog><span>Closed</span></dialog>' +
           '<table hidden><tr><td><span>Cell</span></td></tr></table>' +
           '<form hidden><span>Hidden</span></form>' +
+          '<section hidden><article><h2>Balance</h2><time>2026</time></article></section>' +
+          '<pre hidden><code><span>const</span> x = 1;</code></pre>' +
+          '<section hidden style="display:block"><article><h2>News</h2></article></section>' +
+          '<pre style="content-visibility:hidden"><code><span>Reserved</span></code></pre>' +
           '<dialog style="display:block;position:static"><span>Shown</span></dialog>' +
           '<dialog open><span>Open</span></dialog>' +
           '<form hidden><input type="hidden" name="closest"><span>Error</span></form>' +
           '<input type="range" list="ticks"><datalist id="ticks"><option value="20"></option></datalist>';
         document.documentElement.append(root);
         const cloned = [];
-        for (const node of root.querySelectorAll('span, option')) {
+        for (const node of root.querySelectorAll('span, option, h2')) {
           node.cloneNode = function(deep) {
             cloned.push(this.textContent || this.value);
             return Node.prototype.cloneNode.call(this, deep);
@@ -931,8 +935,8 @@ const checks = [
         }
       })()`);
       assert(result.equal, `hidden rows changed pixels: ${JSON.stringify(result)}`);
-      assert(result.kept.join() === "Shown,Open,Error,20", `kept: ${result.kept}`);
-      assert(result.cloned.length === 7, `full: ${result.cloned}`);
+      assert(result.kept.join() === "News,Reserved,Shown,Open,Error,20", `kept: ${result.kept}`);
+      assert(result.cloned.length === 11, `full: ${result.cloned}`);
     },
   },
   {
