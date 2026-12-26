@@ -277,6 +277,28 @@ test("the font CSS is revalidated after cloning even when options were read earl
   expect(read()).toBeUndefined();
 });
 
+test("adding a face without a load invalidates CSS only for a family on the page", async () => {
+  serve();
+  const root = fixture([face({ status: "loaded" })], { cssRules: [rule('url("old")')] });
+  const fonts = root.ownerDocument.fonts;
+  fonts.ready = Promise.resolve(fonts);
+  const read = await prepareFonts(root, () => true);
+  fonts.add(face({ family: "Widget" }));
+  expect(read()).toContain("data:font/woff2");
+  fonts.add(face({ family: '"test face"', weight: "700" }));
+  expect(read()).toBeUndefined();
+  expect(read()).toBeUndefined();
+});
+
+test("a newly declared family can appear on offscreen text while cloning", async () => {
+  const root = fixture([]);
+  const read = await prepareFonts(root, () => true);
+  expect(read()).toBe("");
+  root.style.fontFamily = "Late";
+  root.ownerDocument.fonts.add(face({ family: "Late" }));
+  expect(read()).toBeUndefined();
+});
+
 test("replacing a face with the same descriptors invalidates the prepared CSS", async () => {
   serve();
   const old = face({ status: "loaded" });
