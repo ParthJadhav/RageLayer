@@ -1854,6 +1854,130 @@ const checks = [
     },
   },
   {
+    name: "a closed dropdown keeps its label and automatic width in snapshots",
+    async run(run) {
+      const result = await run(`(async () => {
+        const { RageLayerEngine, defaultCaptureFilter } = await import('/dist/index.js');
+        const root = document.createElement('div');
+        root.style.cssText = 'position:absolute;top:0;left:0;width:700px;background:white';
+        root.innerHTML = '<select></select><b>After</b><section hidden><div>Row</div></section>';
+        const select = root.firstChild;
+        const row = root.querySelector('section > div');
+        let rows = 0;
+        row.cloneNode = function(deep) {
+          rows++;
+          return Node.prototype.cloneNode.call(this, deep);
+        };
+        for (let i = 0; i < 120; i++) select.add(new Option('Item ' + i, String(i)));
+        select.lastChild.textContent = 'A much wider unselected label';
+        select.options[3].value = '42';
+        select.selectedIndex = 42;
+        const grouped = select.cloneNode(true);
+        grouped.dir = 'rtl';
+        const choices = [...grouped.options];
+        for (const options of [choices.slice(0, 60), choices.slice(60)]) {
+          const group = document.createElement('optgroup');
+          group.label = options[0].text;
+          group.append(...options);
+          grouped.append(group);
+        }
+        grouped.options[70].defaultSelected = true;
+        grouped.selectedIndex = 42;
+        root.append(grouped, 'After groups');
+        document.documentElement.append(root);
+        let cloned = 0;
+        let groupedClones = 0;
+        for (const option of root.querySelectorAll('option')) {
+          option.cloneNode = function(deep) {
+            if (this.parentElement === select) cloned++;
+            else groupedClones++;
+            return Node.prototype.cloneNode.call(this, deep);
+          };
+        }
+        async function capture(captureFilter) {
+          groupedClones = 0;
+          const engine = new RageLayerEngine({
+            contentRoot: root, captureMode: 'snapshot', captureFilter, surface: false
+          });
+          try {
+            if (await engine.whenReady() !== 'snapshot') throw Error('capture failed');
+            // First, duplicate, current and default choices survive pruning.
+            if (groupedClones !== (captureFilter ? 120 : 4) || grouped.selectedIndex !== 42) {
+              throw Error('unexpected grouped dropdown state: ' + groupedClones + ' clones');
+            }
+            return engine.content.ctx.canvas.toDataURL();
+          } finally {
+            engine.dispose();
+          }
+        }
+        try {
+          const image = await capture();
+          const kept = cloned;
+          const keptRows = rows;
+          const full = await capture(node => defaultCaptureFilter(node));
+          return {
+            kept, full: cloned - kept, keptRows, fullRows: rows - keptRows,
+            equal: image === full, index: select.selectedIndex
+          };
+        } finally {
+          root.remove();
+        }
+      })()`);
+      assert(result.equal && result.index === 42, `dropdown changed: ${JSON.stringify(result)}`);
+      assert(result.kept === 3 && result.full === 120, `cloned: ${JSON.stringify(result)}`);
+      assert(result.keptRows === 0 && result.fullRows === 1, `hidden: ${JSON.stringify(result)}`);
+    },
+  },
+  {
+    name: "snapshots skip only hidden details content and keep the summary",
+    async run(run) {
+      const result = await run(`(async () => {
+        const { RageLayerEngine, defaultCaptureFilter } = await import('/dist/index.js');
+        const root = document.createElement('div');
+        root.style.cssText = 'position:absolute;top:0;left:0;width:700px;background:white';
+        root.innerHTML = '<details><summary>More</summary><div>Row</div></details><b>After</b>';
+        const details = root.firstChild;
+        const row = details.lastChild;
+        const style = document.createElement('style');
+        style.textContent = 'details.show-row::details-content { content-visibility:visible }';
+        document.head.append(style);
+        document.documentElement.append(root);
+        let clones = 0;
+        row.cloneNode = function(deep) {
+          clones++;
+          return Node.prototype.cloneNode.call(this, deep);
+        };
+        async function capture(captureFilter) {
+          const engine = new RageLayerEngine({
+            contentRoot: root, captureMode: 'snapshot', captureFilter, surface: false
+          });
+          try {
+            if (await engine.whenReady() !== 'snapshot') throw Error('capture failed');
+            return engine.content.ctx.canvas.toDataURL();
+          } finally {
+            engine.dispose();
+          }
+        }
+        try {
+          const image = await capture();
+          const closed = clones;
+          const full = await capture(node => defaultCaptureFilter(node));
+          details.className = 'show-row';
+          await capture();
+          details.className = '';
+          details.open = true;
+          const opened = await capture();
+          return { closed, clones, equal: image === full, changed: image !== opened };
+        } finally {
+          root.remove();
+          style.remove();
+        }
+      })()`);
+      assert(result.equal && result.changed, `disclosure pixels: ${JSON.stringify(result)}`);
+      assert(result.closed === 0 && result.clones === 3, `clones: ${JSON.stringify(result)}`);
+    },
+  },
+  {
     name: "a stuck header is captured where it is on screen",
     async run(run) {
       const header = await run(`(async () => {

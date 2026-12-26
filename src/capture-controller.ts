@@ -34,6 +34,7 @@ import { harvestElements, type PageElement } from "./elements";
 import { firstRepaint, hideLiveRoot, LiveContentSource, supportsLiveCapture } from "./live";
 import type { Overlay } from "./overlay";
 import type { PerfCounterSink } from "./perf-counters";
+import { makeSelectFilter, mayCopyStyles } from "./snapshot-select";
 import { DEFAULT_SURFACE_PARAMS, type SurfaceParams } from "./surface";
 import { buildTextMask } from "./textmask";
 import type { CaptureMode, CaptureStatus, EngineErrorScope } from "./types";
@@ -82,6 +83,119 @@ export interface CaptureHost {
  * page that never stops changing size still opens, one resize behind.
  */
 const MAX_RESIZE_RETRIES = 3;
+
+function hasPlainContent(box: HTMLElement, summary: HTMLElement | null) {
+  // Keep definitions, reference targets, controls and other special elements.
+  // Even plain rows can contribute image requests or a font to the snapshot.
+  if (box.closest('bdi, [dir="auto" i]')) return false;
+  const font = getComputedStyle(box).fontFamily;
+  for (const child of box.querySelectorAll("*")) {
+    if (child === summary) continue;
+    if (
+      !(child instanceof HTMLElement) ||
+      !/^(div|section|p|span|b|strong|i|em|small|a|ul|ol|li|br)$/.test(child.localName) ||
+      child.matches("[id], [name], [is]")
+    ) {
+      return false;
+    }
+    const style = getComputedStyle(child);
+    if (
+      style.fontFamily !== font ||
+      (style.backgroundImage && style.backgroundImage !== "none") ||
+      (style.maskImage && style.maskImage !== "none")
+    ) {
+      return false;
+    }
+    // Stay clear of counters, generated content and positioned descendants
+    // inside disclosures. These rows are not display:none.
+    if (
+      summary &&
+      (style.position !== "static" ||
+        style.display.includes("list-item") ||
+        style.counterIncrement !== "none" ||
+        style.counterReset !== "none" ||
+        style.counterSet !== "none" ||
+        getComputedStyle(child, "::before").content !== "none" ||
+        getComputedStyle(child, "::after").content !== "none")
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function closedSummary(details: HTMLElement) {
+  const summary = details.firstElementChild;
+  const parent = details.parentElement;
+  if (
+    details.hasAttribute("open") ||
+    details.childElementCount < 2 ||
+    details.hasAttribute("name") ||
+    !parent ||
+    parent.closest("details") ||
+    !(summary instanceof HTMLElement) ||
+    summary.localName !== "summary" ||
+    summary.childElementCount ||
+    summary.hasAttribute("is") ||
+    !defaultCaptureFilter(summary) ||
+    !globalThis.CSS?.supports?.("selector(::details-content)")
+  ) {
+    return null;
+  }
+  // A closed details can show its contents through author CSS. Only rely on
+  // a hidden block with the native summary in ordinary block flow.
+  const content = getComputedStyle(details, "::details-content");
+  const label = getComputedStyle(summary);
+  const box = getComputedStyle(details);
+  if (
+    content.contentVisibility !== "hidden" ||
+    content.display !== "block" ||
+    content.height !== "0px" ||
+    label.display !== "list-item" ||
+    label.position !== "static" ||
+    box.display !== "block" ||
+    box.position !== "static" ||
+    getComputedStyle(parent).display !== "block"
+  ) {
+    return null;
+  }
+  return summary;
+}
+
+function makeSnapshotFilter(root: HTMLElement) {
+  const include = makeSelectFilter(root);
+  const keepOnly = new WeakMap<Element, HTMLElement | null>();
+  let canPrune: boolean | undefined;
+  return (node: Node) => {
+    const onlyChild = node.parentElement ? keepOnly.get(node.parentElement) : undefined;
+    if (onlyChild !== undefined && node !== onlyChild) return false;
+    if (!include(node)) return false;
+    // Keep the container itself. html-to-image asks about each child before
+    // descending, so rejecting just the direct children cuts off that walk.
+    if (
+      canPrune === false ||
+      !(node instanceof HTMLElement) ||
+      !node.childElementCount ||
+      node.hasAttribute("is")
+    ) {
+      return true;
+    }
+    let summary: HTMLElement | null = null;
+    if (node.localName === "details") {
+      summary = closedSummary(node);
+      if (!summary) return true;
+    } else if (
+      !/^(div|section|article|aside|nav|ul|ol)$/.test(node.localName) ||
+      getComputedStyle(node).display !== "none"
+    ) {
+      return true;
+    }
+    if ((canPrune ??= !mayCopyStyles(root)) && hasPlainContent(node, summary)) {
+      keepOnly.set(node, summary);
+    }
+    return true;
+  };
+}
 
 export class CaptureController {
   /** Non-null once a capture has been attempted; `ready` once one succeeded. */
@@ -351,7 +465,13 @@ export class CaptureController {
     if (this.disposed) return false;
 
     layer.live = false;
-    await layer.capture(this.root!, geometry.width, geometry.height, this.settings.filter, {
+    // A use reference can pull styles into the clone, so this tree is
+    // ineligible. Preserve the original filter for the SVG capture path.
+    const filter =
+      this.settings.filter === defaultCaptureFilter && !this.root!.querySelector("use")
+        ? makeSnapshotFilter(this.root!)
+        : this.settings.filter;
+    await layer.capture(this.root!, geometry.width, geometry.height, filter, {
       source: geometry.source,
       hostFilter: this.settings.filter,
       rootSize: geometry.rootSize,
