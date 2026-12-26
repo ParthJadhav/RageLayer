@@ -192,11 +192,11 @@ diff --git a/es/dataurl.js b/es/dataurl.js
 @@ -41,8 +41,26 @@
  }
  export async function resourceToDataURL(resourceUrl, contentType, options) {
-+    if (options.imageCache) {
-+        // Use the full image URL even if part of it looks like a font filename.
-+        const key = options.includeQueryParams ? resourceUrl : getCacheKey(resourceUrl, contentType, false);
-+        return options.imageCache[key] ??= loadResource(resourceUrl, contentType, options, key);
-+    }
++    // The snapshot image cache always uses the complete URL, even when
++    // a path or query looks like a font. Only fonts use getCacheKey below.
++    const images = options.imageCache;
++    if (images)
++        return images[resourceUrl] ??= loadResource(resourceUrl, contentType, options, resourceUrl);
      const cacheKey = getCacheKey(resourceUrl, contentType, options.includeQueryParams);
      if (cache[cacheKey] != null) {
          return cache[cacheKey];
@@ -250,7 +250,7 @@ diff --git a/es/index.js b/es/index.js
 -    const clonedNode = (await cloneNode(node, options, true));
 +    const capture = { images: captures.get(node)?.images };
 +    captures.set(node, capture); // A slower, older capture can only update its own record.
-+    const imageOptions = { ...options, includeQueryParams: true,
++    const imageOptions = { ...options,
 +        imageCache: Object.create(null), imageSources: new WeakMap(), reusableURLs: new Set(),
 +        previousImages: capture.images, reusableImages: new WeakMap(),
 +    };
