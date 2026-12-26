@@ -872,6 +872,73 @@ const checks = [
     },
   },
   {
+    name: "snapshot inherits matching custom properties only from the captured parent",
+    async run(run) {
+      const results = await run(`(async () => {
+        // Use a fresh module because html-to-image enumerates :root's properties once.
+        const frame = document.createElement('iframe');
+        frame.srcdoc = '<!doctype html><style>:root{--ink:red}main{display:flex}.local{--ink:blue!important}</style>' +
+          '<main><div></div><div class="local"></div><div style="--ink:var(--absent,red)!important"></div></main>' +
+          '<script type="module">import * as api from "/dist/index.js";window.api=api;</script>';
+        const loaded = new Promise(resolve => frame.onload = resolve);
+        document.documentElement.append(frame);
+        try {
+          await loaded;
+          const { api, document: doc, XMLSerializer } = frame.contentWindow;
+          const root = doc.querySelector('main');
+          for (const box of root.children) {
+            box.innerHTML = '<svg width="20" height="20"><rect width="20" height="20" fill="var(--ink,magenta)"/></svg>';
+          }
+          const layer = new api.ContentLayer();
+          const serialize = XMLSerializer.prototype.serializeToString;
+          let copied;
+          XMLSerializer.prototype.serializeToString = function(svg) {
+            copied = [...svg.querySelectorAll('main,main>div')].map(n => !!n.style.getPropertyValue('--ink'));
+            return serialize.call(this, svg);
+          };
+          async function capture(filter = api.defaultCaptureFilter) {
+            await layer.capture(root, 60, 20, filter);
+            return [copied, ...[10, 30, 50].map(x =>
+              layer.ctx.getImageData(x * layer.dpr, 10 * layer.dpr, 1, 1).data.join()
+            )];
+          }
+          try {
+            const first = await capture();
+            const custom = await capture(node => api.defaultCaptureFilter(node));
+            // The first child's value has already been read when its sibling changes the parent.
+            const sibling = root.children[1];
+            sibling.cloneNode = function(deep) {
+              doc.documentElement.style.setProperty('--ink', 'lime');
+              return Node.prototype.cloneNode.call(this, deep);
+            };
+            const changed = await capture();
+            delete sibling.cloneNode;
+            root.insertAdjacentHTML('beforeend', '<form hidden><input name="localName"><input name="parentElement"></form>');
+            root.insertAdjacentHTML('beforeend', '<style>div[style*="--ink"] rect{fill:blue!important}</style>');
+            return [first, custom, changed, await capture()];
+          } finally {
+            layer.dispose();
+          }
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      const red = "255,0,0,255";
+      const blue = "0,0,255,255";
+      const all = [true, true, true, true];
+      const expected = [
+        [[true, false, true, true], red, blue, red],
+        [all, red, blue, red],
+        [all, red, blue, red],
+        [all, blue, blue, blue],
+      ];
+      assert(
+        JSON.stringify(results) === JSON.stringify(expected),
+        `unexpected custom properties or colors ${JSON.stringify(results)}`,
+      );
+    },
+  },
+  {
     name: "snapshot shares a simple SVG symbol only within one default-filter capture",
     async run(run) {
       const results = await run(`(async () => {

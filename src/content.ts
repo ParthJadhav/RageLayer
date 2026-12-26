@@ -87,10 +87,13 @@ function canShareSymbols(root: HTMLElement) {
 
 // html-to-image appends a hidden definition to each icon. Local fragments in
 // the serialized document all resolve to the first one, even for wrapped icons.
-function snapshotSymbolOptions(root: HTMLElement) {
+function snapshotCloneOptions(root: HTMLElement) {
   const seen = new Set<Element>();
   let plainTree: boolean | undefined;
   return {
+    // The patched cloner compares computed variables after it knows the actual
+    // clone parents. Iframe documents and imported symbols never share this map.
+    vars: new Map<Element, Map<string, string>>(),
     skipRepeatedSymbol(use: Element, symbol: Element, id: string) {
       const icon = use.parentElement;
       if (
@@ -475,7 +478,7 @@ export class ContentLayer {
         height: source.height,
         pixelRatio: this.dpr,
         filter,
-        ...(filter === defaultCaptureFilter && snapshotSymbolOptions(root)),
+        ...(filter === defaultCaptureFilter && snapshotCloneOptions(root)),
         // Paints the page's real backdrop under the root, recovering a
         // background that CSS propagated to the viewport canvas (and which the
         // root therefore no longer paints inside its own box).
