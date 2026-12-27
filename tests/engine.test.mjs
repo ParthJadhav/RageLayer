@@ -202,6 +202,32 @@ describe("tool registration", () => {
     expect(engine.getTools()).toHaveLength(1);
   });
 
+  test("toolschange reports the updated registry and selection in order", () => {
+    const engine = makeEngine();
+    const first = { ...hammer, name: "First" };
+    const replacement = { ...hammer, name: "Replacement" };
+    const other = { ...hammer, id: "other", name: "Other" };
+    const seen = [];
+    engine.on("toolschange", () => {
+      seen.push([engine.getTools().map((tool) => tool.name), engine.tool?.name ?? null]);
+    });
+
+    engine.registerTools([first, other]);
+    engine.setTool(first.id);
+    engine.registerTool(replacement);
+    engine.unregisterTool(other.id);
+    engine.unregisterTool(first.id);
+    engine.unregisterTool(first.id);
+
+    expect(seen).toEqual([
+      [["First"], null],
+      [["First", "Other"], null],
+      [["Replacement", "Other"], "Replacement"],
+      [["Replacement"], "Replacement"],
+      [[], null],
+    ]);
+  });
+
   test("unregistering the active tool deselects it first", () => {
     const engine = makeEngine();
     engine.registerTools([hammer]);

@@ -91,7 +91,6 @@ export class ToolbarModel {
   private readonly strings: RageLayerStrings;
   private readonly listeners = new Set<(state: ToolbarState) => void>();
   private readonly detachers: (() => void)[] = [];
-  private readonly iconCache = new Map<string, string | null>();
 
   private flash: string | null = null;
   private flashTimer: ReturnType<typeof setTimeout> | null = null;
@@ -106,6 +105,9 @@ export class ToolbarModel {
 
     for (const event of ["toolchange", "statuschange", "historychange", "clear"] as const) {
       this.detachers.push(engine.on(event, () => this.invalidate()));
+    }
+    if (!options.tools) {
+      this.detachers.push(engine.on("toolschange", () => this.invalidate()));
     }
     this.detachers.push(engine.on("dispose", () => this.destroy()));
   }
@@ -242,12 +244,7 @@ export class ToolbarModel {
   private icon(tool: Tool): string | null {
     if (this.options.toolStyle === "emoji") return null;
     if (!tool.art) return null;
-    let url = this.iconCache.get(tool.id);
-    if (url === undefined) {
-      url = toolIconDataUrl(tool.art, 30) || null;
-      this.iconCache.set(tool.id, url);
-    }
-    return url;
+    return toolIconDataUrl(tool.art, 30) || null;
   }
 
   private statusChip(): ToolbarStatusChip | null {

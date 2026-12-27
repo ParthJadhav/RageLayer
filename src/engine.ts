@@ -717,6 +717,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
       this.emit("toolchange");
       this.requestFrame();
     }
+    this.emit("toolschange");
   }
 
   /** Register a toolset in one operation; useful with the split and lazy entry points. */
@@ -731,7 +732,9 @@ export class RageLayerEngine implements RageLayerEngineApi {
     if (!tool) return false;
     if (this.activeTool === tool) this.setTool(null);
     tool.reset?.(this);
-    return this.tools.delete(id);
+    const removed = this.tools.delete(id);
+    if (removed) this.emit("toolschange");
+    return removed;
   }
 
   getTools(): Tool[] {
