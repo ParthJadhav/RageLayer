@@ -875,7 +875,7 @@ export const broom: Tool = {
     engine.sound.sweep();
   },
   onMove(engine, e) {
-    if (!e.buttons) return;
+    if ((e.buttons & 1) === 0) return;
     engine.eraseDamage(e.x, e.y, 42);
     engine.dowseFlames(e.x, e.y, 50, 1);
     engine.squashBugs(e.x, e.y, 46);

@@ -222,7 +222,7 @@ export function createPointerInput(host: PointerInputHost): PointerInputControll
     }
     slot.x = x;
     slot.y = y;
-    slot.buttons = event.buttons;
+    slot.buttons = held && activePointerId === event.pointerId ? event.buttons : 0;
     host.requestFrame();
     if (host.isBlocked()) flush();
   }
