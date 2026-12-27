@@ -64,6 +64,45 @@ describe("PointerInputController", () => {
     expect(moves.reduce((total, move) => total + move.dx, 0)).toBe(39);
   });
 
+  test("rejected drags still deliver hover positions without pressed buttons", () => {
+    const moves = [];
+    const { container, input, setBlocked } = makeInput({
+      id: "probe",
+      onMove: (_engine, event) => moves.push({ ...event }),
+    });
+
+    setBlocked(true);
+    container.dispatchEvent(pointerEvent("pointerdown", 10, 10));
+    container.dispatchEvent(pointerEvent("pointermove", 20, 10));
+    expect(input.pointer).toEqual({ x: 20, y: 10 });
+    expect(moves).toEqual([{ x: 20, y: 10, dx: 0, dy: 0, buttons: 0 }]);
+
+    setBlocked(false);
+    window.dispatchEvent(pointerEvent("pointerup", 20, 10));
+    container.dispatchEvent(pointerEvent("pointerdown", 20, 10, { button: 2, buttons: 2 }));
+    container.dispatchEvent(pointerEvent("pointermove", 30, 15, { buttons: 2 }));
+    expect(moves).toHaveLength(1);
+    input.flush();
+    expect(moves[1]).toEqual({ x: 30, y: 15, dx: 10, dy: 5, buttons: 0 });
+  });
+
+  test("after cancellation only a fresh press restores the browser button mask", () => {
+    const buttons = [];
+    const { container, input } = makeInput({
+      id: "probe",
+      onMove: (_engine, event) => buttons.push(event.buttons),
+    });
+
+    container.dispatchEvent(pointerEvent("pointerdown", 10, 10));
+    input.cancel();
+    container.dispatchEvent(pointerEvent("pointermove", 20, 10));
+    container.dispatchEvent(pointerEvent("pointerdown", 30, 10));
+    container.dispatchEvent(pointerEvent("pointermove", 40, 10, { buttons: 3 }));
+    window.dispatchEvent(pointerEvent("pointerup", 40, 10));
+
+    expect(buttons).toEqual([0, 3]);
+  });
+
   test("an administrative cancel discards movement queued before undo", () => {
     let moves = 0;
     let ups = 0;

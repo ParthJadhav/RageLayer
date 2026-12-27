@@ -10,7 +10,7 @@ import {
   paintball,
   waterHose,
 } from "../src/tools.ts";
-import { makeCanvas, readPixels } from "./support/dom.mjs";
+import { makeCanvas, pointerEvent, readPixels } from "./support/dom.mjs";
 import {
   createTestEngine,
   damageFraction,
@@ -415,6 +415,53 @@ describe("paintball", () => {
 });
 
 describe("broom", () => {
+  test("a paused drag leaves the hole and undo history untouched", () => {
+    const engine = armed(broom, { history: true });
+    engine.content.punch(400, 300, 25);
+    engine.pause();
+
+    useTool(engine, [
+      [300, 300],
+      [400, 300],
+    ]);
+
+    expect(engine.pageOpacityAt(400, 300)).toBe(0);
+    expect(engine.historyState.undoDepth).toBe(0);
+  });
+
+  test("a right drag leaves the hole for a single undoable primary sweep", () => {
+    const engine = armed(broom, { history: true });
+    engine.content.punch(400, 300, 25);
+    const { container } = engine;
+
+    container.dispatchEvent(pointerEvent("pointerdown", 300, 300, { button: 2, buttons: 2 }));
+    container.dispatchEvent(pointerEvent("pointermove", 400, 300, { buttons: 2 }));
+    tick(engine);
+    window.dispatchEvent(pointerEvent("pointerup", 400, 300, { button: 2 }));
+    expect(engine.pageOpacityAt(400, 300)).toBe(0);
+    expect(engine.historyState.undoDepth).toBe(0);
+
+    container.dispatchEvent(pointerEvent("pointerdown", 300, 300));
+    expect(engine.historyState.undoDepth).toBe(1);
+    expect(engine.pageOpacityAt(400, 300)).toBe(0);
+    container.dispatchEvent(pointerEvent("pointermove", 400, 300));
+    window.dispatchEvent(pointerEvent("pointerup", 400, 300));
+    expect(engine.pageOpacityAt(400, 300)).toBe(1);
+    expect(engine.historyState.undoDepth).toBe(1);
+    expect(engine.undo()).toBe(true);
+    expect(engine.pageOpacityAt(400, 300)).toBe(0);
+  });
+
+  test("sweeping stops when only the secondary button remains pressed", () => {
+    const engine = armed(broom, { history: true });
+    engine.content.punch(400, 300, 25);
+    engine.container.dispatchEvent(pointerEvent("pointerdown", 300, 300));
+    engine.container.dispatchEvent(pointerEvent("pointermove", 400, 300, { buttons: 2 }));
+    window.dispatchEvent(pointerEvent("pointerup", 400, 300, { button: 2 }));
+
+    expect(engine.pageOpacityAt(400, 300)).toBe(0);
+  });
+
   test("sweeping repairs damage back to the pristine page", () => {
     const engine = armed(broom);
     engine.content.punch(400, 300, 25);
