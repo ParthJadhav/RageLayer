@@ -103,6 +103,55 @@ describe("button list", () => {
 });
 
 describe("subscriptions", () => {
+  test("registry changes keep cached buttons and digit shortcuts in sync", () => {
+    const engine = createTestEngine({ tools: [hammer] });
+    const model = new ToolbarModel(engine);
+    const seen = [];
+    model.subscribe(({ buttons }) => {
+      seen.push(buttons.filter((button) => button.kind === "tool").map((button) => button.id));
+    });
+    expect(seen).toEqual([["hammer"]]);
+
+    engine.registerTool(broom);
+    expect(seen.at(-1)).toEqual(["hammer", "broom"]);
+    expect(model.state.buttons[1].title).toEndWith("(2)");
+    engine.unregisterTool("hammer");
+    expect(seen.at(-1)).toEqual(["broom"]);
+    expect(model.state.buttons[0].title).toEndWith("(1)");
+    expect(model.handleKeyDown(keyEvent("2"))).toBe(false);
+    expect(model.handleKeyDown(keyEvent("1"))).toBe(true);
+    expect(engine.tool).toBe(broom);
+
+    engine.unregisterTool("broom");
+    expect(seen.at(-1)).toEqual([]);
+    expect(model.state.activeToolId).toBeNull();
+    expect(model.handleKeyDown(keyEvent("1"))).toBe(false);
+    model.destroy();
+    engine.registerTool(hammer);
+    expect(seen.at(-1)).toEqual([]);
+  });
+
+  test("replacing a tool refreshes its label and artwork in place", () => {
+    const engine = createTestEngine({ tools: [hammer, broom] });
+    const model = new ToolbarModel(engine);
+    const [original, other] = model.state.buttons;
+    engine.registerTool({ ...broom, id: hammer.id });
+
+    const updated = model.state.buttons[0];
+    expect(updated.label).toBe(broom.name);
+    expect(updated.icon).not.toBe(original.icon);
+    expect(updated.icon).toBe(other.icon);
+  });
+
+  test("explicit tool lists ignore registry additions", () => {
+    const engine = createTestEngine({ tools: [hammer] });
+    const model = new ToolbarModel(engine, { tools: [hammer] });
+    const initial = model.state;
+    engine.registerTool(broom);
+    expect(model.state).toBe(initial);
+    expect(model.handleKeyDown(keyEvent("2"))).toBe(false);
+  });
+
   test("subscribers are called immediately and on change", () => {
     const { model } = makeToolbar();
     const seen = [];

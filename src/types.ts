@@ -739,6 +739,7 @@ export interface SoundApi {
 
 export type EngineEvent =
   | "toolchange"
+  | "toolschange"
   | "clear"
   | "dispose"
   | "statuschange"
