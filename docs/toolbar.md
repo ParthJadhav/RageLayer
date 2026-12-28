@@ -175,7 +175,12 @@ If your app calls `engine.setSound(true)` while the toolbar is open, the sound b
 immediately reads **Mute sound** and reports `aria-pressed="true"`. Clicking it or pressing
 `M` mutes the audio and returns the button to **Enable sound**.
 
-![The same open toolbar before the host enables sound, after it enables sound and after one click. The sound button goes from unpressed to pressed and back, with the hammer selected throughout.](./screenshots/toolbar-sound.webp)
+This example runs those steps on one toolbar. Try it again with **Enable from host**,
+then click the speaker.
+
+<div style="container-type:inline-size">
+  <iframe title="Live toolbar sound example" src="./sound-demo" loading="lazy" style="width:100%;height:clamp(460px, 1070px - 100cqw, 570px);border:1px solid var(--vp-c-divider);border-radius:12px"></iframe>
+</div>
 
 ## Using a tool without a pointer
 
