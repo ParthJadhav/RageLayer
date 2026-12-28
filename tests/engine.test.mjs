@@ -1646,9 +1646,9 @@ describe("layout tracking", () => {
           await settle();
         },
         color(x, y) {
-          const [r, g, b] = engine.content.ctx.getImageData(x, y, 1, 1).data;
+          const rgb = engine.content.ctx.getImageData(x, y, 1, 1).data.slice(0, 3).join();
           const names = { "255,0,0": "red", "0,0,255": "blue", "255,255,255": "white" };
-          return names[[r, g, b]] ?? [r, g, b].join();
+          return names[rgb] ?? rgb;
         },
       };
     }
