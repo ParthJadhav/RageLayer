@@ -79,15 +79,18 @@ export const RageLayer = defineComponent({
 
     /** Arrow keys move focus inside the bar and never leave it. */
     const onBarKeyDown = (event: KeyboardEvent) => {
-      const current = state.value;
       const controller = model.value;
-      if (!current || !controller) return;
-      const next = rovingFocusTarget(event.key, current.focusIndex, current.buttons.length);
+      if (!controller) return;
+      const items = Array.from(bar.value?.querySelectorAll<HTMLButtonElement>("button") ?? []);
+      // Hover moves the preview index, so navigate from the focused button.
+      const current = items.indexOf(event.target as HTMLButtonElement);
+      if (current < 0) return;
+      const next = rovingFocusTarget(event.key, current, items.length);
       if (next === null) return;
       event.preventDefault();
       event.stopPropagation();
       controller.setFocusIndex(next);
-      bar.value?.querySelectorAll<HTMLButtonElement>("button")[next]?.focus();
+      items[next]?.focus();
     };
 
     const renderButton = (button: ToolbarButton, index: number, current: ToolbarState): VNode =>

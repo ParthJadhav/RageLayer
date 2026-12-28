@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { ToolbarModel } from "../src/toolbar.ts";
-import { broom, hammer } from "../src/tools.ts";
+import { broom, flamethrower, gun, hammer, waterHose } from "../src/tools.ts";
 import { setViewport } from "./support/dom.mjs";
 
 // Mounted after the DOM harness for the same reason the custom element is:
@@ -177,6 +177,26 @@ describe("interaction", () => {
 
     expect(document.querySelector(".rl-guide").textContent).toContain(broom.name);
     expect(document.querySelector(".rl-guide").textContent).toContain(broom.hint);
+  });
+
+  test("arrow keys move from the focused button after hovering another", async () => {
+    const tools = [hammer, broom, gun, flamethrower, waterHose];
+    await mount({ tools, engineOptions: { captureContent: false } });
+    const [first, second, , fourth] = buttons();
+    const hint = () => document.querySelector(".rl-guide").textContent;
+    first.focus();
+    await nextTick();
+
+    fourth.dispatchEvent(new PointerEvent("pointerenter"));
+    await nextTick();
+    expect(hint()).toContain(flamethrower.hint);
+    expect(document.activeElement).toBe(first);
+
+    first.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    await nextTick();
+    expect(document.activeElement).toBe(second);
+    expect(buttons().filter((button) => button.tabIndex === 0)).toEqual([second]);
+    expect(hint()).toContain(broom.hint);
   });
 
   test("closing emits the close event", async () => {

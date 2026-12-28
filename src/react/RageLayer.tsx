@@ -164,7 +164,11 @@ function renderToolbar(
     Array.from(toolbarRef.current?.querySelectorAll<HTMLButtonElement>("button.rl-tool") ?? []);
 
   const onToolbarKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const next = rovingFocusTarget(event.key, state.focusIndex, state.buttons.length);
+    const items = buttons();
+    // Hover moves the preview index, so navigate from the focused button.
+    const current = items.indexOf(event.target as HTMLButtonElement);
+    if (current < 0) return;
+    const next = rovingFocusTarget(event.key, current, items.length);
     if (next === null) return;
 
     event.preventDefault();
@@ -172,7 +176,7 @@ function renderToolbar(
     // the document-level shortcut handler.
     event.stopPropagation();
     model.setFocusIndex(next);
-    buttons()[next]?.focus();
+    items[next]?.focus();
   };
 
   const chip = state.status;
