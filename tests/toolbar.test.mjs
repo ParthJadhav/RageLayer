@@ -103,6 +103,22 @@ describe("button list", () => {
 });
 
 describe("subscriptions", () => {
+  test("host sound changes refresh cached state and the next action exactly once", () => {
+    const { engine, model } = makeToolbar({ strings: { muteSound: "Couper le son" } });
+    const seen = [];
+    model.subscribe(({ soundEnabled }) => seen.push(soundEnabled));
+    const initial = model.state;
+
+    engine.setSound(true);
+    expect(model.state).not.toBe(initial);
+    const sound = model.state.buttons.find((button) => button.id === "sound");
+    expect(sound.label).toBe("Couper le son");
+    expect(sound.pressed).toBe(true);
+    sound.run();
+    expect(engine.sound.enabled).toBe(false);
+    expect(seen).toEqual([false, true, false]);
+  });
+
   test("registry changes keep cached buttons and digit shortcuts in sync", () => {
     const engine = createTestEngine({ tools: [hammer] });
     const model = new ToolbarModel(engine);

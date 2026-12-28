@@ -103,7 +103,13 @@ export class ToolbarModel {
     this.options = options;
     this.strings = resolveStrings(options.strings);
 
-    for (const event of ["toolchange", "statuschange", "historychange", "clear"] as const) {
+    for (const event of [
+      "toolchange",
+      "statuschange",
+      "historychange",
+      "soundchange",
+      "clear",
+    ] as const) {
       this.detachers.push(engine.on(event, () => this.invalidate()));
     }
     if (!options.tools) {
@@ -143,7 +149,6 @@ export class ToolbarModel {
 
   setSound(enabled: boolean) {
     this.engine.setSound(enabled);
-    this.invalidate();
   }
 
   /** Move the roving tabindex. Views call this from arrow keys on the bar. */
