@@ -287,6 +287,29 @@ describe("keyboard shortcuts", () => {
     expect(engine.historyState.canRedo).toBe(false);
   });
 
+  for (const shiftKey of [false, true]) {
+    test(`${shiftKey ? "redo" : "undo"} ignores held keys and IME composition`, () => {
+      const { engine, model } = makeToolbar();
+      engine.checkpoint("first");
+      engine.checkpoint("second");
+      engine.undo();
+      const shortcut = { ctrlKey: true, shiftKey };
+      const composing = keyEvent("z", shortcut);
+      Object.defineProperty(composing, "isComposing", { value: true });
+
+      for (const event of [keyEvent("z", { ...shortcut, repeat: true }), composing]) {
+        expect(model.handleKeyDown(event)).toBe(false);
+        expect(engine.historyState).toMatchObject({ undoDepth: 1, redoDepth: 1 });
+      }
+
+      expect(model.handleKeyDown(keyEvent("z", shortcut))).toBe(true);
+      expect(engine.historyState).toMatchObject({
+        undoDepth: shiftKey ? 2 : 0,
+        redoDepth: shiftKey ? 0 : 2,
+      });
+    });
+  }
+
   test("Cmd/Ctrl+Z keeps its normal meaning when history is off", () => {
     const { model } = makeToolbar({}, { history: false });
 

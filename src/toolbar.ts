@@ -188,6 +188,8 @@ export class ToolbarModel {
     // Fields keep every key, Cmd/Ctrl+Z included. The composed path reaches
     // inside web components, where `target` is only the component itself.
     if (isTypingTarget(event.composedPath()[0] ?? event.target)) return false;
+    // Ignore all shortcuts during IME composition or while a key is held down.
+    if (event.isComposing || event.repeat) return false;
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "z") {
       // Undo is only bound when history is actually enabled, so Cmd/Ctrl+Z
       // keeps its normal meaning on a page that never opted in.
@@ -197,8 +199,6 @@ export class ToolbarModel {
       return true;
     }
     if (event.metaKey || event.ctrlKey || event.altKey) return false;
-    // No single-key shortcuts mid-IME composition or while a key is held down.
-    if (event.isComposing || event.repeat) return false;
 
     if (event.key === "Escape") {
       if (this.engine.tool) this.selectTool(null);
