@@ -149,6 +149,8 @@ export class ToolbarModel {
 
   setSound(enabled: boolean) {
     this.engine.setSound(enabled);
+    // A direct sound.enabled write can leave the cache stale without a soundchange.
+    if (this.cached && this.cached.soundEnabled !== this.engine.sound.enabled) this.invalidate();
   }
 
   /** Move the roving tabindex. Views call this from arrow keys on the bar. */

@@ -103,6 +103,21 @@ describe("button list", () => {
 });
 
 describe("subscriptions", () => {
+  test("a cached sound action recovers after a direct sound.enabled write", () => {
+    const { engine, model } = makeToolbar();
+    const seen = [];
+    model.subscribe(({ soundEnabled }) => seen.push(soundEnabled));
+    const sound = () => model.state.buttons.find((button) => button.id === "sound");
+
+    engine.sound.enabled = true;
+    sound().run();
+    expect(sound().label).toBe("Mute sound");
+    expect(sound().pressed).toBe(true);
+    sound().run();
+    expect(engine.sound.enabled).toBe(false);
+    expect(seen).toEqual([false, true, false]);
+  });
+
   test("host sound changes refresh cached state and the next action exactly once", () => {
     const { engine, model } = makeToolbar({ strings: { muteSound: "Couper le son" } });
     const seen = [];
