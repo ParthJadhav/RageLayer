@@ -206,11 +206,13 @@ function makeSnapshotFilter(root: HTMLElement) {
 
 /** Elements that draw something of their own, whatever their styles say. */
 const PAINTS_ITSELF =
-  /^(AUDIO|CANVAS|EMBED|IFRAME|IMG|INPUT|METER|OBJECT|PROGRESS|SELECT|TEXTAREA|VIDEO|.+-.+)$/;
+  /^(AUDIO|CANVAS|EMBED|IFRAME|IMG|INPUT|METER|OBJECT|PROGRESS|SELECT|TEXTAREA|VIDEO)$/;
 
 /** A transparent wrapper contributes only its descendants' painted boxes. */
 function unpaintedOverlay(node: Element, style: CSSStyleDeclaration): boolean {
   if (!(node instanceof HTMLElement) || PAINTS_ITSELF.test(node.tagName)) return false;
+  // So can a custom element, the only kind with a hyphen in its name.
+  if (node.tagName.includes("-")) return false;
   // A list item has a marker, and a shadow tree can hold anything.
   if (style.display === "list-item" || node.shadowRoot) return false;
   const color = style.getPropertyValue("background-color");
