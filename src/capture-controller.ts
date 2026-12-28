@@ -335,7 +335,13 @@ export class CaptureController {
         // Match the overlay's own geometry so the destructible surface, the void
         // and the fx canvas share one coordinate space.
         const doc = this.host.docSize();
-        geometry = measureCapture(this.root, doc.width, doc.height, MAX_CAPTURE_HEIGHT);
+        geometry = measureCapture(
+          this.root,
+          doc.width,
+          doc.height,
+          MAX_CAPTURE_HEIGHT,
+          !!this.host.overlay.bodyAt,
+        );
         const backdrop = resolvePageBackdrop(this.root);
         this.harvest();
 
@@ -410,7 +416,7 @@ export class CaptureController {
       // A page shorter than the copy still fits on it. Waiting for the two to
       // match would freeze the picture while an animation moves the page's end.
       const height = Math.max(doc.height, layer.height);
-      const geometry = measureCapture(this.root, doc.width, height, MAX_CAPTURE_HEIGHT);
+      const geometry = measureCapture(this.root, doc.width, height, MAX_CAPTURE_HEIGHT, !!bodyAt);
       // A reflow invalidates the whole capture; the resize handler owns that.
       if (geometry.width !== layer.width || geometry.height !== layer.height) return;
 

@@ -179,7 +179,7 @@ export interface CaptureOptions {
 }
 
 /** What the clone of a positioned body needs once the overlay was moved for it. */
-function positionedBodyStyle(left: number) {
+function positionedBodyStyle(left: number, top: number) {
   const margin = `${left}px`;
   return {
     // The overlay only moves for a body that doesn't scroll itself, so its
@@ -190,6 +190,13 @@ function positionedBodyStyle(left: number) {
     // time it is cloned. `margin-inline` is cloned too, and wins over the other.
     marginLeft: margin,
     marginInline: margin,
+    // Both margins already have the body's own offset in them. Its logical
+    // properties are cloned too, and would bring it back.
+    marginTop: `${top}px`,
+    marginBlock: "",
+    inset: "auto",
+    insetInline: "",
+    insetBlock: "",
   };
 }
 
@@ -591,7 +598,7 @@ export class ContentLayer {
           ...backdrop.image,
           ...options.rootSize,
           ...(root === document.body && options.bodyAt
-            ? positionedBodyStyle(options.bodyAt.x - source.x)
+            ? positionedBodyStyle(options.bodyAt.x - source.x, options.bodyAt.y - source.y)
             : {}),
         } as unknown as Partial<CSSStyleDeclaration>,
       });

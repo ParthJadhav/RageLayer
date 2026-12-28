@@ -2612,7 +2612,13 @@ const checks = [
             while (!view.done && performance.now() < deadline) {
               await new Promise((resolve) => setTimeout(resolve, 50));
             }
-            if (move) {
+            if (move === 'class') {
+              // Nothing is resized: only the class says that the body moved.
+              doc.body.className = 'menu';
+              await new Promise((resolve) => setTimeout(resolve, 1000));
+              await view.engine.whenReady();
+              real = edges(doc.querySelector('#mark'));
+            } else if (move) {
               if (move === 'checkpoint' || move === 'fixed' || move === 'transparent') view.engine.checkpoint();
               doc.body.style.position = 'relative';
               doc.body.style.marginLeft = move === 'fixed' ? '0' : '100px';
@@ -2649,7 +2655,7 @@ const checks = [
               const undo = view.engine.undo();
               const green = (x) => contentLayer.ctx.getImageData(x * dpr, 20 * dpr, 1, 1).data[1];
               result.restored = [undo, green(230), green(330)];
-            } else if (move) {
+            } else if (move && move !== 'class') {
               const { engine } = view;
               engine.checkpoint();
               contentLayer.punch(250, 20, 12);
@@ -2679,6 +2685,13 @@ const checks = [
           fixed: 'position:fixed;inset:0;margin:0',
           'bar across the window': 'max-width:500px;margin:0 auto}#mark{position:fixed;left:0;right:0}x{',
           'heading, in a flex container': 'flex:1;margin:8px}html{display:flex}' + headed + 'x{',
+          'moved right and down': 'width:500px;margin:0;left:150px;top:30px',
+          'moved by its right edge': 'width:500px;margin:0 20px;right:-150px',
+          'moved left': 'width:500px;margin:0;padding-left:100px;left:-50px',
+          'heading, moved down': 'width:500px;margin:0;top:30px}' + headed + 'x{',
+          'heading, moved up': 'width:500px;margin:0;top:-20px}' + headed + 'x{',
+          'moved right and down, in a flex container': 'width:500px;margin:8px;left:100px;top:30px}html{display:flex}x{',
+          'absolute, moved right and down': 'position:absolute;width:500px;margin:8px;left:100px;top:30px',
           'picture behind the page': 'margin:0}html{background:linear-gradient(#fff,#fff)!important}' +
             '#mark{position:absolute;left:0;right:0;z-index:-1}x{',
         };
@@ -2686,6 +2699,16 @@ const checks = [
         for (const [name, body] of Object.entries(pages)) {
           results[name] = await open(body);
           results[name + ', snapshot'] = await open(body, snapshot);
+        }
+        for (const [name, css] of Object.entries({
+          'at once': '',
+          'with a transition': 'body{left:0;transition:left .3s}',
+          // Outside the window until the body makes room for it.
+          'with a menu beside it': '#mark{position:absolute;left:-250px;width:250px}',
+        })) {
+          results['slid after opening, ' + name] = await open(
+            'width:500px;margin:0;overflow-x:hidden}' + css + 'body.menu{left:250px}x{', snapshot, 'class'
+          );
         }
         results['moved after snapshot'] = await open('width:500px;margin:0', snapshot + ',history:true', true);
         results['moved after static checkpoint'] = await open('position:static;width:500px;margin:0', snapshot + ',history:true', 'checkpoint');

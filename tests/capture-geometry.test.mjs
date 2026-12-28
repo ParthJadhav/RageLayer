@@ -116,6 +116,32 @@ describe("measureCapture", () => {
     }
   });
 
+  test("the offset of a positioned <body> is taken out when its copy drops it", () => {
+    const { style } = document.body;
+    const restore = document.body.getBoundingClientRect;
+    const measured = (placed) => measureCapture(document.body, 1000, 800, 12000, placed).source;
+    try {
+      // To the right it is a margin: what is left of the body is copied too.
+      Object.assign(style, { position: "relative", margin: "0", left: "250px" });
+      stubRect(document.body, { x: 250, y: 0, width: 500, height: 700 });
+      expect(measured(true)).toMatchObject({ x: 0, width: 750 });
+      expect(measured(false)).toMatchObject({ x: 250, width: 500 });
+
+      Object.assign(style, { left: "-50px" });
+      stubRect(document.body, { x: -50, y: 0, width: 500, height: 700 });
+      expect(measured(true)).toMatchObject({ x: -50, width: 500 });
+
+      // Pulled up by 20px under a heading whose 40px margin collapses through it.
+      // The copy starts with those 40px, so it has to be put 20px higher.
+      Object.assign(style, { left: "0px", top: "-20px" });
+      stubRect(document.body, { x: 0, y: 20, width: 500, height: 700 });
+      expect(measured(true)).toMatchObject({ y: -20, height: 740 });
+      expect(measured(false)).toMatchObject({ y: 0, height: 720 });
+    } finally {
+      document.body.getBoundingClientRect = restore;
+    }
+  });
+
   test("the layer grows to contain a root that overflows it", () => {
     const element = root({ x: 0, y: 200, width: 1000, height: 900 });
 

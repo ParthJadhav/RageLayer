@@ -640,6 +640,32 @@ describe("CaptureController", () => {
       expect((await copied(null)).display).toBe("block");
     });
 
+    // `bodyAt` already has the body's own offset in it. Left on the copy, it would
+    // move the page a second time inside its picture.
+    test("keeps no offset of its own", async () => {
+      Object.assign(style, { position: "relative", left: "250px" });
+      stubRect(document.body, { x: 250, y: 0, width: 400, height: HEIGHT });
+      try {
+        const copy = await copied({ x: 250, y: 0 });
+        expect(copy.inset).toBe("auto");
+        expect([copy.insetInline, copy.insetBlock]).toEqual(["", ""]);
+        // Counted as a margin, so that a menu left of the body is in the picture.
+        expect([copy.marginTop, copy.marginLeft]).toEqual(["0px", "250px"]);
+
+        // `top` counts as one too, along with a first heading's 21px.
+        Object.assign(style, { left: "0px", top: "50px" });
+        stubRect(document.body, { x: 0, y: 71, width: 400, height: HEIGHT });
+        expect((await copied({ x: 0, y: 71 })).marginTop).toBe("71px");
+
+        // Anywhere the overlay was not moved, the picture stays as it was.
+        expect((await copied(null)).top).toBe("50px");
+      } finally {
+        for (const property of ["getBoundingClientRect", "offsetWidth", "offsetHeight"]) {
+          Reflect.deleteProperty(document.body, property);
+        }
+      }
+    });
+
     // Chrome reports the `auto` margins of a body with the overlay in it as 0px
     // or as what they are, by which of the two it laid out last.
     test("keeps the margin it was measured with", async () => {
