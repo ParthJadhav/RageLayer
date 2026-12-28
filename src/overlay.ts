@@ -92,12 +92,12 @@ const PLACEMENT_EVENTS = ["focus", "blur", "change", "toggle"] as const;
 const WATCHED_BOX = "all:initial;visibility:hidden;pointer-events:none";
 
 /**
- * Whether an animation or transition may be moving the body, itself or along
+ * The animations and transitions that may be moving the body, itself or along
  * with <html>. One that only fades it or changes its colours doesn't count.
  */
-function bodyIsMoving(): boolean {
-  return [document.documentElement, document.body].some((element) =>
-    element.getAnimations?.().some(({ playState, effect }) => {
+function bodyMotions(): Animation[] {
+  return [document.documentElement, document.body].flatMap((element) =>
+    (element.getAnimations?.() ?? []).filter(({ playState, effect }) => {
       if (playState === "finished") return false;
       const frames = (effect as KeyframeEffect | null)?.getKeyframes() ?? [];
       return frames.some((frame) => Object.keys(frame).some((key) => !STAYS_PUT.test(key)));
@@ -132,8 +132,12 @@ export class Overlay {
    * corner and onto the document's. Null when they were left where they are.
    */
   bodyAt: { x: number; y: number } | null = null;
-  /** Keep the original placement through an entrance animation and its end. */
-  private deferPlacement = false;
+  /**
+   * `bodyAt` is only null until a positioned body stops moving or loses its
+   * transform. That says nothing about where the body will be.
+   */
+  suspended = false;
+  private awaitingMotion = false;
   /** Where the fx canvas is currently parked. -1 forces the next reposition. */
   fxOffsetX = -1;
   fxOffsetY = -1;
@@ -278,7 +282,6 @@ export class Overlay {
     this.boxObservers = [clipped, moved, resized];
   }
 
-  private transformFallback = false;
   private checkPlacement?: () => void;
   /** What `measurePlacement` said when the overlay was last placed. */
   private placement: number[] = [];
@@ -308,14 +311,11 @@ export class Overlay {
         const body = getComputedStyle(document.body);
         const independent = bodyKeepsOverflow(body, getComputedStyle(document.documentElement));
         if ((independent && body.overflow !== "visible") !== this.scrollingBody) return onResize();
-        if (this.transformFallback) {
-          if (
-            ![document.body, document.documentElement].some((el) =>
-              isTransformed(getComputedStyle(el)),
-            )
-          ) {
-            onResize();
-          }
+        if (this.suspended) {
+          const transformed = [document.body, document.documentElement].some((el) =>
+            isTransformed(getComputedStyle(el)),
+          );
+          if (!this.awaitMotions(bodyMotions()) && !transformed) onResize();
           return;
         }
         if (!this.bodyAt) return;
@@ -323,7 +323,7 @@ export class Overlay {
         const changed = this.measurePlacement().some(
           (value, i) => Math.abs(value - this.placement[i]) >= 0.5,
         );
-        if (changed || bodyIsMoving()) onResize();
+        if (changed || bodyMotions().length) onResize();
       };
       for (const event of PLACEMENT_EVENTS) {
         document.addEventListener(event, this.checkPlacement, true);
@@ -342,6 +342,22 @@ export class Overlay {
         subtree: true,
       });
     }
+  }
+
+  /**
+   * Check the placement again once these are over, however they end. Not every
+   * animation sends an event for that, and none of them has to resize anything.
+   */
+  private awaitMotions(motions: Animation[]): boolean {
+    if (!motions.length) return false;
+    if (!this.awaitingMotion) {
+      this.awaitingMotion = true;
+      void Promise.allSettled(motions.map(({ finished }) => finished)).then(() => {
+        this.awaitingMotion = false;
+        this.checkPlacement?.();
+      });
+    }
+    return true;
   }
 
   /** Reveal (or hide) the void backdrop behind the page. */
@@ -371,7 +387,7 @@ export class Overlay {
   /**
    * Move the container from the corner of a positioned body onto the document.
    * Not while the body is transformed or moving: it is shown there only for now,
-   * and nothing places the overlay again when that ends. Nor where the body
+   * so `checkPlacement` sees to it when that ends. Nor where the body
    * scrolls itself: an overlay wider than the body would give it a scrollbar.
    */
   private place(documentWidth: number, resized: boolean) {
@@ -382,32 +398,30 @@ export class Overlay {
     const { position } = bodyStyle;
     const ancestors = [bodyStyle, getComputedStyle(document.documentElement)];
     const transformed = ancestors.some(isTransformed);
-    const animating = bodyIsMoving();
-    const moving = transformed || animating;
-    if (resized) this.deferPlacement = moving;
+    const motions = bodyMotions();
     // Document pixels would be scaled a second time inside a CSS zoom.
     const zoomed = ancestors.some(({ zoom }) => (Number(zoom) || 1) !== 1);
     const independent = bodyKeepsOverflow(bodyStyle, ancestors[1]);
     this.scrollingBody = independent && bodyStyle.overflow !== "visible";
     const positioned = position === "relative" || position === "absolute";
     const keepBodyWidth = zoomed || this.scrollingBody;
-    if (!transformed || resized) this.transformFallback = false;
-    if (!resized && !keepBodyWidth && !animating && (transformed || this.deferPlacement)) {
+    if (!resized && !keepBodyWidth && !motions.length && transformed && this.bodyAt) {
       // Keep the captured offset if the transform doesn't extend the scroll area.
       // An animation can cross that edge later without another resize.
-      if (!this.bodyAt) return;
       const { left, top, width, height } = container.getBoundingClientRect();
       const x = left + window.scrollX;
       const rtl = ancestors[1].direction === "rtl";
       const fitsX = rtl ? Math.round(x) >= 0 : Math.round(x + width) <= documentWidth;
       const bottom = top + window.scrollY + height;
       if (fitsX && Math.round(bottom) <= this.height) return;
-      this.transformFallback = true;
     }
 
     Object.assign(style, { top: "0", left: "0", width: "100%" });
     // Sticky and fixed offsets depend on scroll, not just layout.
-    if (moving || keepBodyWidth || !positioned || container.offsetParent !== document.body) {
+    const placeable = !keepBodyWidth && positioned && container.offsetParent === document.body;
+    this.suspended = placeable && (transformed || motions.length > 0);
+    if (!placeable || this.suspended) {
+      if (this.suspended) this.awaitMotions(motions);
       this.bodyAt = null;
       return;
     }

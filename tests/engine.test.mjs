@@ -1928,8 +1928,12 @@ describe("layout tracking", () => {
       }
     });
 
-    /** Give an element one animation, as `getAnimations` reports it. */
+    /**
+     * Give an element one animation, as `getAnimations` reports it. Returns what
+     * ends it the way a browser does: nothing but its own promise says so.
+     */
     function animate(element, playState, ...keyframes) {
+      const { promise: finished, resolve, reject } = Promise.withResolvers();
       const effect = {
         getKeyframes: () =>
           keyframes.map((frame, offset) => ({
@@ -1940,8 +1944,147 @@ describe("layout tracking", () => {
             ...frame,
           })),
       };
-      element.getAnimations = () => [{ playState, effect }];
+      element.getAnimations = () => [{ playState, effect, finished }];
+      return async (cancelled = false) => {
+        Reflect.deleteProperty(element, "getAnimations");
+        if (cancelled) reject(new DOMException("cancelled", "AbortError"));
+        else resolve();
+        await new Promise((done) => setTimeout(done, 20));
+      };
     }
+
+    /** A page centred at 112px with its picture taken, and where the body was in each. */
+    async function capturedPage(options) {
+      const block = positionedBody(112, 0);
+      document.body.getBoundingClientRect = () => ({ ...block, height: 2000 });
+      const engine = makeEngine({ captureMode: "snapshot", ...options });
+      const { captures } = stubCapture(engine, { live: false });
+      return { block, engine, captures };
+    }
+
+    for (const cancelled of [false, true]) {
+      test(`the overlay is placed again once a motion is ${cancelled ? "cancelled" : "over"}`, async () => {
+        const { block, engine, captures } = await capturedPage();
+        await engine.capture.capture();
+        const taken = captures.length;
+        try {
+          const end = animate(document.body, "running", { left: "0px" }, { left: "250px" });
+          document.body.className = "menu";
+          block.left = 225;
+          await settle();
+          // The good picture is not swapped for one of the page halfway there.
+          expect(captures).toHaveLength(taken);
+          expect(engine.captureStatus).toBe("snapshot");
+
+          block.left = 362;
+          await end(cancelled);
+          expect(place(engine)).toEqual({ x: 0, y: 0, width: 1024 });
+          await settle();
+          expect(captures).toHaveLength(taken + 1);
+          expect(engine.capture.capturedBodyAt).toEqual({ x: 362, y: 0 });
+        } finally {
+          Reflect.deleteProperty(document.body, "getAnimations");
+          document.body.removeAttribute("class");
+        }
+      });
+    }
+
+    test("a motion that brings the body back leaves the picture as it was", async () => {
+      const { block, engine, captures } = await capturedPage();
+      await engine.capture.capture();
+      const taken = captures.length;
+      try {
+        const end = animate(document.body, "running", { translate: "0px" }, { translate: "9px" });
+        flushIntersectionObservers();
+        block.left = 116;
+        await settle();
+        block.left = 112;
+        await end();
+        await settle();
+        expect(place(engine)).toEqual({ x: 0, y: 0, width: 1024 });
+        expect(captures).toHaveLength(taken);
+      } finally {
+        Reflect.deleteProperty(document.body, "getAnimations");
+      }
+    });
+
+    test("a second motion that takes over from the first is waited for too", async () => {
+      const { block, engine } = await capturedPage();
+      await engine.capture.capture();
+      try {
+        const open = animate(document.body, "running", { left: "0px" }, { left: "250px" });
+        flushIntersectionObservers();
+        const ended = open(true);
+        const close = animate(document.body, "running", { left: "90px" }, { left: "0px" });
+        block.left = 200;
+        await ended;
+        expect(engine.container.style.width).toBe("100%");
+        block.left = 112;
+        await close();
+        expect(place(engine)).toEqual({ x: 0, y: 0, width: 1024 });
+      } finally {
+        Reflect.deleteProperty(document.body, "getAnimations");
+      }
+    });
+
+    test("a motion that starts during the first capture does not repeat it", async () => {
+      const { block, engine, captures } = await capturedPage();
+      const { rasterize } = engine.capture;
+      let end;
+      engine.capture.rasterize = (...args) => {
+        if (!end) {
+          end = animate(document.body, "running", { left: "0px" }, { left: "250px" });
+          block.left = 225;
+          flushIntersectionObservers();
+        }
+        return rasterize(...args);
+      };
+      try {
+        await engine.capture.capture();
+        expect(captures).toHaveLength(1);
+        block.left = 362;
+        await end();
+        await settle();
+        expect(place(engine)).toEqual({ x: 0, y: 0, width: 1024 });
+        expect(engine.capture.capturedBodyAt).toEqual({ x: 362, y: 0 });
+      } finally {
+        Reflect.deleteProperty(document.body, "getAnimations");
+      }
+    });
+
+    test("damage made before a motion is kept, and the page follows the body", async () => {
+      const { block, engine, captures } = await capturedPage({ history: true });
+      await engine.capture.capture();
+      const taken = captures.length;
+      expect(engine.checkpoint()).toBe(true);
+      try {
+        const end = animate(document.body, "running", { left: "0px" }, { left: "50px" });
+        flushIntersectionObservers();
+        await settle();
+        block.left = 162;
+        await end();
+        await settle();
+        expect(engine.overlay.originX).toBe(50);
+        expect(captures).toHaveLength(taken);
+        expect(engine.historyState.canUndo).toBe(true);
+      } finally {
+        Reflect.deleteProperty(document.body, "getAnimations");
+      }
+    });
+
+    test("opening during an entrance animation places the overlay at its end", async () => {
+      const body = positionedBody(112, 300);
+      try {
+        const end = animate(document.body, "running", { bottom: "-300px" }, { bottom: "0px" });
+        const engine = makeEngine();
+        expect(engine.container.style.width).toBe("100%");
+        body.top = 0;
+        await end();
+        expect(place(engine)).toEqual({ x: 0, y: 0, width: 1024 });
+      } finally {
+        Reflect.deleteProperty(document.body, "getAnimations");
+      }
+    });
 
     test("a body that an animation is moving is left alone", () => {
       const { body, documentElement: html } = document;

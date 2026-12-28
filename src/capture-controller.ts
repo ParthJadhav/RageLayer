@@ -472,7 +472,8 @@ export class CaptureController {
     } finally {
       this.refreshing = false;
       // Resize and visibility retries may both have run while awaiting paint.
-      if (this.bodyMoved(bodyAt)) this.resumeLiveRefresh();
+      // Whoever asked for this refresh gets the page where it is now.
+      if (this.bodyMoved(bodyAt)) await this.resumeLiveRefresh();
     }
   }
 
@@ -488,12 +489,14 @@ export class CaptureController {
     this.host.overlay.showVoid(false);
   }
 
-  resumeLiveRefresh() {
-    if (this.layer?.live && this.bodyMoved()) void this.refresh();
+  async resumeLiveRefresh() {
+    if (this.layer?.live && this.bodyMoved()) await this.refresh();
   }
 
   private bodyMoved(from = this.capturedBodyAt): boolean {
-    const { bodyAt } = this.host.overlay;
+    const { bodyAt, suspended } = this.host.overlay;
+    // On its way somewhere: the overlay is placed again once it gets there.
+    if (suspended) return false;
     return from?.x !== bodyAt?.x || from?.y !== bodyAt?.y;
   }
 

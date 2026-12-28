@@ -3046,6 +3046,7 @@ const checks = [
             'sliding up': 'margin:0;animation:in 60s}@keyframes in{from{bottom:-300px;opacity:0}to{bottom:0;opacity:1}',
             'with a transition': 'margin:0;top:0;transition:top 60s}@starting-style{body{top:300px}',
             'with <html>': 'margin:0}html{animation:in 60s}@keyframes in{from{transform:translateY(300px)}',
+            'centred, sliding up': 'max-width:500px;margin:0 auto;animation:in 60s}@keyframes in{from{bottom:-300px}',
             'fading in': 'max-width:500px;margin:0 auto;animation:in 60s}@keyframes in{from{opacity:0}',
           })) {
             const loaded = new Promise((resolve) => (frame.onload = resolve));
@@ -3071,6 +3072,13 @@ const checks = [
             await new Promise((resolve) => setTimeout(resolve, 200));
             const { left, top, width } = view.engine.container.getBoundingClientRect();
             pages[name] = { running, left, top, width };
+            // And once more for a body that slides while the overlay is open.
+            await doc.body.animate({ left: ['0px', '50px'] }, { duration: 300, fill: 'forwards' }).finished;
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            const slid = view.engine.container.getBoundingClientRect();
+            pages[name + ', then sideways'] = {
+              running, left: slid.left, top: slid.top, width: slid.width,
+            };
             view.engine.dispose();
           }
           return pages;

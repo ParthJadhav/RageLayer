@@ -1797,7 +1797,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
 
   private onVisibilityChange = () => {
     if (this.disposed) return;
-    if (!document.hidden) this.capture.resumeLiveRefresh();
+    if (!document.hidden) void this.capture.resumeLiveRefresh();
     if (!this.opts.pauseWhenHidden) return;
     const wasPaused = this.paused;
     this.pausedByVisibility = document.visibilityState === "hidden";
