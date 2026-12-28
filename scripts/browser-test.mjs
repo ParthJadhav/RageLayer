@@ -3073,8 +3073,9 @@ const checks = [
             'fading in': 'max-width:500px;margin:0 auto;animation:in 60s}@keyframes in{from{opacity:0}',
           })) {
             const loaded = new Promise((resolve) => (frame.onload = resolve));
-            frame.srcdoc = '<!doctype html><style>body{position:relative;' + body +
-              '}</style><div style="height:1000px"></div>';
+            // A scrollbar that takes up space on every platform.
+            frame.srcdoc = '<!doctype html><style>html::-webkit-scrollbar{width:15px;height:15px}' +
+              'body{position:relative;' + body + '}</style><div style="height:1000px"></div>';
             if (!frame.isConnected) document.documentElement.append(frame);
             await loaded;
             const view = frame.contentWindow;
@@ -3094,13 +3095,14 @@ const checks = [
             for (const animation of doc.getAnimations()) animation.finish();
             await new Promise((resolve) => setTimeout(resolve, 200));
             const { left, top, width } = view.engine.container.getBoundingClientRect();
-            pages[name] = { running, left, top, width };
+            const full = doc.documentElement.clientWidth;
+            pages[name] = { running, left, top, width, full };
             // And once more for a body that slides while the overlay is open.
             await doc.body.animate({ left: ['0px', '50px'] }, { duration: 300, fill: 'forwards' }).finished;
             await new Promise((resolve) => setTimeout(resolve, 200));
             const slid = view.engine.container.getBoundingClientRect();
             pages[name + ', then sideways'] = {
-              running, left: slid.left, top: slid.top, width: slid.width,
+              running, left: slid.left, top: slid.top, width: slid.width, full,
             };
             view.engine.dispose();
           }
@@ -3109,11 +3111,11 @@ const checks = [
           frame.remove();
         }
       })()`);
-      for (const [name, { running, left, top, width }] of Object.entries(pages)) {
-        const detail = `${name}: ${JSON.stringify({ running, left, top, width })}`;
+      for (const [name, { running, left, top, width, full }] of Object.entries(pages)) {
+        const detail = `${name}: ${JSON.stringify({ running, left, top, width, full })}`;
         assert(running === 1, `the page has no animation to test with, ${detail}`);
         assert(
-          left === 0 && top === 0 && width === 800,
+          left === 0 && top === 0 && width === full,
           `the overlay does not cover the page once it is in place, ${detail}`,
         );
       }
