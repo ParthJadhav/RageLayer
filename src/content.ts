@@ -24,20 +24,12 @@
  */
 
 import {
-<<<<<<< HEAD
+  copiedBodyDisplay,
   defaultCaptureFilter,
   type PageBackdrop,
   pickPixelRatio,
   pinFixedDescendants,
   RAGELAYER_IGNORE_ATTR,
-||||||| 943ded8
-import { type PageBackdrop, pickPixelRatio, pinFixedDescendants } from "./capture";
-=======
-  copiedBodyDisplay,
-  type PageBackdrop,
-  pickPixelRatio,
-  pinFixedDescendants,
->>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
 } from "./capture";
 import { teeContexts } from "./ctx-proxy";
 import { carveIsland } from "./cutout";
@@ -52,22 +44,19 @@ import type { ContentPatch, CutOptions } from "./types";
 
 export type { ContentPatch };
 
-<<<<<<< HEAD
 /** Drop the backing store as soon as the layer no longer needs the pixels. */
 function releaseCanvas(canvas: HTMLCanvasElement | null | undefined) {
   if (!canvas) return;
   canvas.width = 0;
   canvas.height = 0;
 }
-||||||| 943ded8
-=======
+
 /** Live undo surfaces whose page pixels predate a change in body position. */
 export const staleLiveSurfaces = new WeakSet<HTMLCanvasElement>();
 
 /** Painted snapshot pixels temporarily indistinguishable from the shifted base.
  * Repairs clear individual bits, so each checkpoint owns its mask. */
 export const snapshotMatches = new WeakMap<HTMLCanvasElement, Uint8Array>();
->>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
 
 export interface ContentCheckpoint {
   surface: HTMLCanvasElement;
@@ -183,20 +172,8 @@ export interface CaptureOptions {
   rootSize?: { width: string; height: string };
   /** The backdrop the browser paints behind the root (see `resolvePageBackdrop`). */
   backdrop?: PageBackdrop;
-<<<<<<< HEAD
   /** Optional pure filter for font discovery. By default the rasterizer discovers fonts on its clone. */
   fontFilter?: (node: Node) => boolean;
-}
-
-/**
- * Whether a computed background colour certainly has full alpha. Browsers
- * serialize opaque sRGB as `rgb(r, g, b)`; any other notation may carry alpha,
- * so it answers no and the capture's own pixels decide.
- */
-function isOpaqueColor(color: string | undefined): boolean {
-  return color !== undefined && /^rgb\(\d+, \d+, \d+\)$/.test(color);
-||||||| 943ded8
-=======
   /** Where the overlay has a positioned <body>, if it was moved off its corner. */
   bodyAt?: { x: number; y: number } | null;
 }
@@ -214,7 +191,15 @@ function positionedBodyStyle(left: number) {
     marginLeft: margin,
     marginInline: margin,
   };
->>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
+}
+
+/**
+ * Whether a computed background colour certainly has full alpha. Browsers
+ * serialize opaque sRGB as `rgb(r, g, b)`; any other notation may carry alpha,
+ * so it answers no and the capture's own pixels decide.
+ */
+function isOpaqueColor(color: string | undefined): boolean {
+  return color !== undefined && /^rgb\(\d+, \d+, \d+\)$/.test(color);
 }
 
 export class ContentLayer {

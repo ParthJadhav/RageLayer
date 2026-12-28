@@ -26,8 +26,12 @@
  *   sits at `opacity: 0.005` behind every other layer instead.
  */
 
-<<<<<<< HEAD
-import { defaultCaptureFilter, type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
+import {
+  copiedBodyDisplay,
+  defaultCaptureFilter,
+  type PageBackdrop,
+  RAGELAYER_IGNORE_ATTR,
+} from "./capture";
 
 // The capture controller owns the transition to a hidden page.
 export const hideLiveRoot = Symbol();
@@ -37,11 +41,6 @@ export const firstRepaint = Symbol();
 // take the full capture path, including those not yet upgraded.
 const SHADOW_HOST =
   /^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/;
-||||||| 943ded8
-import { type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
-=======
-import { copiedBodyDisplay, type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
->>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
 
 /** Shape of the experimental 2D-context method we depend on. */
 type DrawElementImageCtx = CanvasRenderingContext2D & {
@@ -291,32 +290,12 @@ export class LiveContentSource {
   private ctx: DrawElementImageCtx | null = null;
   private mounted: HTMLElement | null = null;
   private disposed = false;
-<<<<<<< HEAD
   /** Geometry for the next refresh of the mounted mirror. */
-  private last: { dx: number; dy: number; backdrop?: PageBackdrop } | null = null;
-  /** A successful draw on a browser that can keep the clone's paint record current. */
-  private reusable = false;
-||||||| 943ded8
-  /**
-   * Everything a repaint needs to reproduce the last capture's geometry. Set by
-   * `capture`, read by the `onpaint` handler — which Chrome may call at any
-   * time, including on frames we did not ask for.
-   */
-  private last: { dx: number; dy: number; backdrop?: PageBackdrop } | null = null;
-  /** True once `onpaint` is wired up on the host canvas. */
-  private painting = false;
-=======
-  /**
-   * Everything a repaint needs to reproduce the last capture's geometry. Set by
-   * `capture`, read by the `onpaint` handler — which Chrome may call at any
-   * time, including on frames we did not ask for.
-   */
   private last:
     | ({ dx: number; dy: number } & Pick<LiveCaptureOptions, "backdrop" | "bodyAt">)
     | null = null;
-  /** True once `onpaint` is wired up on the host canvas. */
-  private painting = false;
->>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
+  /** A successful draw on a browser that can keep the clone's paint record current. */
+  private reusable = false;
   /**
    * Watches the real page for changes the mounted clone cannot show. A repaint
    * only redraws the clone, so without this a counter ticking in page DOM — or
@@ -459,17 +438,9 @@ export class LiveContentSource {
    * another `bodyAt`, which is the signal for the caller to fall back to
    * `capture`.
    */
-<<<<<<< HEAD
-  repaint(): HTMLCanvasElement | null {
-    this.checkPendingMutations();
-    if (!this.canRepaint || this.disposed) return null;
-||||||| 943ded8
-  repaint(): HTMLCanvasElement | null {
-    if (!this.canRepaint || this.disposed) return null;
-=======
   repaint(bodyAt?: LiveCaptureOptions["bodyAt"]): HTMLCanvasElement | null {
+    this.checkPendingMutations();
     if (!this.canRepaint || this.disposed || this.last?.bodyAt !== bodyAt) return null;
->>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
     const host = this.host!;
     // Draw the latest paint record now and request a fresh one for next time.
     (host as PaintableCanvas).requestPaint();

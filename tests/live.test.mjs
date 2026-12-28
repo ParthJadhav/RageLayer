@@ -1,20 +1,16 @@
-<<<<<<< HEAD
-import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
-||||||| 943ded8
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-=======
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  spyOn,
+  test,
+} from "bun:test";
 import { RageLayerEngine } from "../src/engine.ts";
->>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
 import { LiveContentSource, mutationTouchesCapture } from "../src/live.ts";
-<<<<<<< HEAD
-import "./support/dom.mjs";
-import { RageLayerEngine } from "../src/engine.ts";
-||||||| 943ded8
-import "./support/dom.mjs";
-=======
 import { flushResizeObservers, resetScroll, setViewport, stubRect } from "./support/dom.mjs";
->>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
 
 /**
  * The live rasterizer itself is browser-only — `drawElementImage` exists in
@@ -410,6 +406,39 @@ describe("LiveContentSource staleness", () => {
         flushResizeObservers();
         await engine.refreshContent();
         expect(shownAt()).toBe(40);
+      });
+
+      test("a body that moves before the first refresh takes the copy along", async () => {
+        // Styled from a sheet, so that the first refresh may redraw the mirror.
+        document.body.removeAttribute("style");
+        const sheet = document.createElement("style");
+        document.head.append(sheet);
+        try {
+          for (const [left, waiting] of [
+            [40, false],
+            [72, true],
+          ]) {
+            engine?.dispose();
+            body.left = 112;
+            sheet.textContent = "body { position: relative; margin: 0 112px }";
+            await open();
+            // The margin takes up all of the move, so the copy's own box stays put.
+            const move = () => {
+              body.left = left;
+              sheet.textContent = `body { position: relative; margin: 0 ${224 - left}px 0 ${left}px }`;
+              flushResizeObservers();
+            };
+            if (!waiting) move();
+            const refreshed = engine.refreshContent();
+            if (waiting) move();
+            await refreshed;
+            // A move during a refresh is picked up by the next one.
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            expect(shownAt()).toBe(left);
+          }
+        } finally {
+          sheet.remove();
+        }
       });
 
       test("a move alone refreshes the live copy without resetting damage", async () => {

@@ -138,9 +138,12 @@ for (const file of typeChunks) {
 // Last refreshed after the performance-telemetry pass (per-subsystem frame
 // breakdown, surface upload counters, GPU timer queries) grew the engine core
 // by ~6 KiB.
+// The engine's gzip limit then went from 86 to 91 KiB: the capture work in #130
+// left it 1.3 KiB, and keeping the page copy aligned with a positioned <body>
+// through moves, live refreshes and undo takes 4.5 KiB.
 const budgets = {
   "dist/index.js": { raw: 434 * 1024, gzip: 119 * 1024 },
-  "dist/engine/index.js": { raw: 327 * 1024, gzip: 86 * 1024 },
+  "dist/engine/index.js": { raw: 327 * 1024, gzip: 91 * 1024 },
   "dist/tools/index.js": { raw: 84 * 1024, gzip: 25 * 1024 },
   "dist/tools/heavy.js": { raw: 49 * 1024, gzip: 17 * 1024 },
   "dist/tools/advanced.js": { raw: 33 * 1024, gzip: 11 * 1024 },

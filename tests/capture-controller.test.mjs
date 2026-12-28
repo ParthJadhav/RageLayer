@@ -544,8 +544,8 @@ describe("CaptureController", () => {
      * Moves the body right by 100px and says whether the red was left behind,
      * and whether it is where the body took it.
      */
-    async function moveUnder(boxes) {
-      const { controller, overlay, host } = makeController();
+    async function moveUnder(boxes, settings) {
+      const { controller, overlay, host } = makeController(settings);
       controller.rasterize = async (layer) => {
         const page = makeCanvas(WIDTH, HEIGHT, "#ffffff");
         const ctx = page.getContext("2d");
@@ -580,6 +580,15 @@ describe("CaptureController", () => {
       document.body.append(box);
       const boxes = [box, ...box.children].filter(({ tagName }) => tagName !== "SPAN");
       expect(await moveUnder(boxes)).toEqual([!moves, moves]);
+    });
+
+    test("moves the page under a fixed box the host left out of the picture", async () => {
+      document.body.innerHTML =
+        '<div class="out"><div style="position:fixed;background-color:blue"></div></div>';
+      const filter = (node) => node.className !== "out";
+      const box = document.body.firstElementChild.firstElementChild;
+      expect(await moveUnder([box])).toEqual([true, false]);
+      expect(await moveUnder([box], { filter })).toEqual([false, true]);
     });
 
     // By the time the body moves, the whole page is hidden behind its copy.

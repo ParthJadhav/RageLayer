@@ -23,22 +23,7 @@
  */
 
 import {
-<<<<<<< HEAD
   defaultCaptureFilter,
-  MAX_CAPTURE_HEIGHT,
-  measureCapture,
-  pickPixelRatio,
-  resolvePageBackdrop,
-} from "./capture";
-import { ContentLayer } from "./content";
-import { harvestElements, type PageElement } from "./elements";
-import { firstRepaint, hideLiveRoot, LiveContentSource, supportsLiveCapture } from "./live";
-||||||| 943ded8
-import { MAX_CAPTURE_HEIGHT, measureCapture, pickPixelRatio, resolvePageBackdrop } from "./capture";
-import { ContentLayer } from "./content";
-import { harvestElements, type PageElement } from "./elements";
-import { LiveContentSource, supportsLiveCapture } from "./live";
-=======
   MAX_CAPTURE_HEIGHT,
   measureCapture,
   pickPixelRatio,
@@ -47,8 +32,7 @@ import { LiveContentSource, supportsLiveCapture } from "./live";
 } from "./capture";
 import { ContentLayer, snapshotMatches, staleLiveSurfaces } from "./content";
 import { documentRect, harvestElements, type PageElement } from "./elements";
-import { LiveContentSource, supportsLiveCapture } from "./live";
->>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
+import { firstRepaint, hideLiveRoot, LiveContentSource, supportsLiveCapture } from "./live";
 import type { Overlay } from "./overlay";
 import type { PerfCounterSink } from "./perf-counters";
 import { makeSelectFilter, mayCopyStyles } from "./snapshot-select";
@@ -102,7 +86,6 @@ export interface CaptureHost {
  */
 const MAX_RESIZE_RETRIES = 3;
 
-<<<<<<< HEAD
 function hasPlainContent(box: HTMLElement, summary: HTMLElement | null) {
   // Keep definitions, reference targets, controls and other special elements.
   // Even plain rows can contribute image requests or a font to the snapshot.
@@ -219,8 +202,8 @@ function makeSnapshotFilter(root: HTMLElement) {
     }
     return true;
   };
-||||||| 943ded8
-=======
+}
+
 /** Elements that draw something of their own, whatever their styles say. */
 const PAINTS_ITSELF =
   /^(AUDIO|CANVAS|EMBED|IFRAME|IMG|INPUT|METER|OBJECT|PROGRESS|SELECT|TEXTAREA|VIDEO|.+-.+)$/;
@@ -251,7 +234,6 @@ function unpaintedOverlay(node: Element, style: CSSStyleDeclaration): boolean {
       (child) => child instanceof Element || !child.textContent?.trim(),
     )
   );
->>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
 }
 
 export class CaptureController {
@@ -367,6 +349,7 @@ export class CaptureController {
         }
         live = await this.rasterize(layer, geometry, backdrop);
         if (this.disposed) return;
+        if (!live) this.dropExcludedBoxes();
         // Rotating a phone mid-capture leaves a raster of the old layout, and
         // the resize handler only replaces captures that have landed.
         const now = this.host.docSize();
@@ -410,7 +393,7 @@ export class CaptureController {
     // the capture awaits two frames. Skip rather than pile up.
     if (document.hidden) return;
     this.refreshing = true;
-    const { bodyAt } = this.host.overlay;
+    let { bodyAt } = this.host.overlay;
     try {
       // Settle the initial mirror before measuring. A resize or disposal can
       // take over while we wait for its paint record.
@@ -420,7 +403,9 @@ export class CaptureController {
         // If inspecting the mirror fails, the regular capture can still work.
         initial = await this.liveSource[firstRepaint]().catch(() => null);
         if (this.disposed || this.capturing || !layer.ready || !layer.live) return;
+        bodyAt = this.host.overlay.bodyAt;
       }
+      const moved = this.bodyMoved();
       const doc = this.host.docSize();
       // A page shorter than the copy still fits on it. Waiting for the two to
       // match would freeze the picture while an animation moves the page's end.
@@ -429,10 +414,12 @@ export class CaptureController {
       // A reflow invalidates the whole capture; the resize handler owns that.
       if (geometry.width !== layer.width || geometry.height !== layer.height) return;
 
-      // On the first refresh, check for CSS reacting to the new body style.
+      // On the first refresh, check for CSS reacting to the new body style, and
+      // for a body that moved within its margins: the geometry is the same then.
       if (
         initial &&
-        (!this.liveSource.canRepaint ||
+        (moved ||
+          !this.liveSource.canRepaint ||
           layout !== JSON.stringify([geometry, resolvePageBackdrop(this.root)]))
       ) {
         initial = null;
@@ -442,15 +429,8 @@ export class CaptureController {
       // with the page's, so a refresh is one draw call rather than a clone of
       // the whole DOM. Falls through to the full capture when the browser has
       // no paint events, or when the paint record went stale.
-      const moved = this.bodyMoved();
       const raster =
-<<<<<<< HEAD
-        (layout ? initial : this.liveSource.repaint()) ??
-||||||| 943ded8
-        this.liveSource.repaint() ??
-=======
-        this.liveSource.repaint(bodyAt) ??
->>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
+        (layout ? initial : this.liveSource.repaint(bodyAt)) ??
         (await this.liveSource.capture(this.root, geometry.width, geometry.height, layer.dpr, {
           source: geometry.source,
           rootSize: geometry.rootSize,
@@ -458,18 +438,7 @@ export class CaptureController {
           bodyAt,
           filter: this.settings.filter,
         }));
-<<<<<<< HEAD
       this.initialLayout = undefined;
-      if (this.disposed) return;
-      // Refresh only what the user can see plus a screen either side — the page
-      // below the fold keeps last refresh's (still pristine) pixels.
-      layer.refreshBase(raster, this.host.refreshBand());
-||||||| 943ded8
-      if (this.disposed) return;
-      // Refresh only what the user can see plus a screen either side — the page
-      // below the fold keeps last refresh's (still pristine) pixels.
-      layer.refreshBase(raster, this.host.refreshBand());
-=======
       if (this.disposed || this.bodyMoved(bodyAt)) return;
       // After a move even offscreen rows are at the old position, and with
       // timed refreshes disabled scrolling won't replace them.
@@ -484,7 +453,6 @@ export class CaptureController {
         for (const surface of this.snapshots) staleLiveSurfaces.add(surface);
       }
       this.capturedBodyAt = bodyAt;
->>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
       // The refresh runs off a timer, not the frame loop — which parks itself
       // whenever nothing is animating. Presenting here pushes the recomposed
       // band through the surface renderer even on an idle page; otherwise the
@@ -694,8 +662,7 @@ export class CaptureController {
         if (
           style.display === "none" ||
           style.opacity === "0" ||
-          node.hasAttribute(RAGELAYER_IGNORE_ATTR) ||
-          !this.settings.filter(node)
+          node.hasAttribute(RAGELAYER_IGNORE_ATTR)
         )
           continue;
         const fixed = inFixed || style.position === "fixed";
@@ -708,6 +675,17 @@ export class CaptureController {
       }
     };
     walk(this.root!, false);
+  }
+
+  /** Not while they are recorded: the host's filter may change the page. */
+  private dropExcludedBoxes() {
+    for (const box of this.fixedBoxes.keys()) {
+      for (let el: Element | null = box; el && el !== this.root; el = el.parentElement) {
+        if (this.settings.filter(el)) continue;
+        this.fixedBoxes.delete(box);
+        break;
+      }
+    }
   }
 
   private releaseOriginalBase() {
@@ -769,14 +747,10 @@ export class CaptureController {
       hostFilter: this.settings.filter,
       rootSize: geometry.rootSize,
       backdrop,
-<<<<<<< HEAD
       // A host filter may have side effects. Only the built-in filter can
       // safely run a second time during font discovery.
       fontFilter: this.settings.filter === defaultCaptureFilter ? defaultCaptureFilter : undefined,
-||||||| 943ded8
-=======
       bodyAt: this.host.overlay.bodyAt,
->>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
     });
     if (!this.disposed) {
       this.liveSource?.dispose();
