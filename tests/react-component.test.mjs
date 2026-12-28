@@ -4,7 +4,7 @@ import * as ReactDOM from "react-dom";
 import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { RageLayer } from "../src/react/RageLayer.tsx";
-import { broom, hammer } from "../src/tools.ts";
+import { broom, flamethrower, gun, hammer, waterHose } from "../src/tools.ts";
 import { setViewport } from "./support/dom.mjs";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -107,6 +107,28 @@ describe("shared toolbar state", () => {
 
     expect(document.querySelector(".rl-hint-pill").textContent).toContain(broom.name);
     expect(document.querySelector(".rl-hint-pill").textContent).toContain(broom.hint);
+  });
+
+  test("arrow keys move from the focused button after hovering another", async () => {
+    const tools = [hammer, broom, gun, flamethrower, waterHose];
+    await render({ tools });
+    const [first, second, , fourth] = buttons();
+    const hint = () => document.querySelector(".rl-hint-pill").textContent;
+    expect(document.activeElement).toBe(first);
+
+    // React derives pointerenter from bubbling pointerover events.
+    await act(async () => {
+      fourth.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    });
+    expect(hint()).toContain(flamethrower.hint);
+    expect(document.activeElement).toBe(first);
+
+    await act(async () => {
+      first.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(second);
+    expect(buttons().filter((button) => button.tabIndex === 0)).toEqual([second]);
+    expect(hint()).toContain(broom.hint);
   });
 
   test("unmounting disposes the engine and removes the portal", async () => {
