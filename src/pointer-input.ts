@@ -141,6 +141,8 @@ export function createPointerInput(host: PointerInputHost): PointerInputControll
     }
 
     held = false;
+    // The strike ends any real gesture, so its later release is ignored.
+    releasePointerCapture();
     artUpAt = host.nowSeconds();
     tool.onUp?.(host.engine, { ...event, buttons: 0 });
     host.markToolReach(x, y);

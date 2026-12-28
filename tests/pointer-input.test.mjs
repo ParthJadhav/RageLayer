@@ -152,6 +152,65 @@ describe("PointerInputController", () => {
     expect(input.artUpAt).toBe(4);
   });
 
+  test("a strike during a touch hands the pointer back to the mouse", () => {
+    const captures = [];
+    const moves = [];
+    let downs = 0;
+    let ups = 0;
+    const { container, input } = makeInput({
+      id: "probe",
+      onDown: () => downs++,
+      onMove: (_engine, event) => moves.push({ ...event }),
+      onUp: () => ups++,
+    });
+    container.setPointerCapture = (id) => captures.push(["set", id]);
+    container.releasePointerCapture = (id) => captures.push(["release", id]);
+    const touch = { pointerId: 7, pointerType: "touch" };
+    const mouse = { pointerId: 1, pointerType: "mouse", buttons: 0 };
+
+    container.dispatchEvent(pointerEvent("pointerdown", 10, 10, touch));
+    container.dispatchEvent(pointerEvent("pointermove", 90, 90, mouse));
+    expect(input.pointer).toEqual({ x: 10, y: 10 });
+
+    expect(input.strike(30, 40)).toBe(true);
+    window.dispatchEvent(pointerEvent("pointerup", 10, 10, touch));
+    container.dispatchEvent(pointerEvent("pointermove", 50, 60, mouse));
+    input.flush();
+
+    expect(input.pointer).toEqual({ x: 50, y: 60 });
+    expect(moves).toEqual([{ x: 50, y: 60, dx: 20, dy: 20, buttons: 0 }]);
+    expect(captures).toEqual([
+      ["set", 7],
+      ["release", 7],
+    ]);
+    // One press each for the touch and the strike; only the strike released.
+    expect(downs).toBe(2);
+    expect(ups).toBe(1);
+  });
+
+  test("a refused strike leaves the real press active", () => {
+    const released = [];
+    let ups = 0;
+    const { container, input, setBlocked } = makeInput({ id: "probe", onUp: () => ups++ });
+    container.releasePointerCapture = (id) => released.push(id);
+    const touch = { pointerId: 7, pointerType: "touch" };
+
+    container.dispatchEvent(pointerEvent("pointerdown", 10, 10, touch));
+    setBlocked(true);
+    expect(input.strike(30, 40)).toBe(false);
+    setBlocked(false);
+
+    expect(input.held).toBe(true);
+    expect(input.pointer).toEqual({ x: 10, y: 10 });
+    expect(released).toEqual([]);
+    expect(ups).toBe(0);
+
+    window.dispatchEvent(pointerEvent("pointerup", 10, 10, touch));
+    expect(input.held).toBe(false);
+    expect(released).toEqual([7]);
+    expect(ups).toBe(1);
+  });
+
   test("a gesture marks the page where it was pressed and where it was released", () => {
     const log = [];
     const { container } = makeInput(
