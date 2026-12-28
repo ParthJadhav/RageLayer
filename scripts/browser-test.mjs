@@ -2822,6 +2822,97 @@ const checks = [
     },
   },
   {
+    name: "a saved copy follows the body through position changes, and fixed menus stay",
+    async run(run) {
+      const states = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;top:0;left:0;border:0;width:800px;height:400px';
+        frame.srcdoc = '<!doctype html><html style="background:#fff"><style>' +
+          'body{width:500px;margin:0 0 0 100px;font:20px/40px sans-serif}' +
+          'body.placed{position:relative}body.shifted{position:relative;left:100px}body.static{margin-left:20px}' +
+          '#mark{height:40px;width:60px;margin-top:300px;background:#f00}' +
+          'nav{position:fixed;left:300px;top:0;width:200px;height:40px;background:#00f}' +
+          '#menu{position:absolute;left:20px;top:30px;width:100px;height:90px;background:#f0f}' +
+          '#wrapper{transform:translateZ(0);height:20px}' +
+          '#local{position:fixed;left:0;top:200px;width:60px;height:40px;background:#0ff}' +
+          '</style><body><nav><div id="menu"></div></nav><div id="wrapper"><div id="local"></div></div>' +
+          '<div id="mark"></div><p id="text">Text</p><div style="height:1000px"></div></body></html>';
+        document.documentElement.append(frame);
+        try {
+          await new Promise((resolve) => (frame.onload = resolve));
+          const view = frame.contentWindow;
+          const doc = frame.contentDocument;
+          const script = doc.createElement('script');
+          script.type = 'module';
+          script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
+            "window.engine = mountRageLayer({ initialTool: null, captureMode: 'snapshot', history: true });" +
+            "await engine.whenReady(); window.done = true;";
+          doc.head.append(script);
+          const deadline = performance.now() + 30000;
+          while (!view.done && performance.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          const { engine } = view;
+          engine.checkpoint();
+          const states = {};
+          // No resize event: only the class says that anything changed.
+          for (const name of ['', 'placed', 'shifted', 'static']) {
+            doc.body.className = name;
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            const { contentLayer, container } = engine;
+            const { dpr, ctx, renderer } = contentLayer;
+            const mask = renderer.textMask;
+            const at = (selector, dx, dy) => {
+              const { left, top } = doc.querySelector(selector).getBoundingClientRect();
+              const { data } = ctx.getImageData((left + dx) * dpr, (top + dy) * dpr, 1, 1);
+              const [r, g, b] = Array.from(data, (value) => (value > 200 ? 1 : value < 60 ? 0 : 'x'));
+              const name = [r, g, b].join('');
+              return { 100: 'red', '001': 'blue', 101: 'magenta', '011': 'cyan', 111: 'white' }[name] ?? name;
+            };
+            const { left, top } = doc.querySelector('#text').getBoundingClientRect();
+            const box = container.getBoundingClientRect();
+            const points = {
+              mark: at('#mark', 30, 20), beforeMark: at('#mark', -20, 20), afterMark: at('#mark', 80, 20),
+              nav: at('nav', 10, 20), menu: at('#menu', 50, 5), overflow: at('#menu', 50, 60),
+              ghost: at('nav', 220, 20), local: at('#local', 30, 20), afterLocal: at('#local', 80, 20),
+            };
+            states[name || 'opened'] = {
+              points,
+              overlay: [box.left, box.top, box.width],
+              window: doc.documentElement.clientWidth,
+              // Only where the page is shaded, which not every browser is.
+              text: mask && [10, -20].map((dx) =>
+                mask.getContext('2d').getImageData((left + dx) / 4, (top + 20) / 4, 1, 1).data[3]),
+            };
+          }
+          engine.dispose();
+          return states;
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      for (const [name, { points, overlay, window, text }] of Object.entries(states)) {
+        const detail = `${name}: ${JSON.stringify({ points, overlay, window, text })}`;
+        const expected = {
+          mark: "red",
+          beforeMark: "white",
+          afterMark: "white",
+          nav: "blue",
+          menu: "magenta",
+          overflow: "magenta",
+          ghost: "white",
+          local: "cyan",
+          afterLocal: "white",
+        };
+        for (const [point, color] of Object.entries(expected)) {
+          assert(points[point] === color, `${point} is ${points[point]}, ${detail}`);
+        }
+        assert(overlay.join() === [0, 0, window].join(), `the overlay moved, ${detail}`);
+        assert(!text || text.join() === "255,0", `the text mask is elsewhere, ${detail}`);
+      }
+    },
+  },
+  {
     name: "a body that scrolls itself gets no scrollbar from the overlay",
     async run(run) {
       const pages = await run(`(async () => {

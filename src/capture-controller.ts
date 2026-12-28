@@ -33,7 +33,7 @@ import {
 import { ContentLayer, snapshotMatches, staleLiveSurfaces } from "./content";
 import { documentRect, harvestElements, type PageElement } from "./elements";
 import { firstRepaint, hideLiveRoot, LiveContentSource, supportsLiveCapture } from "./live";
-import type { Overlay } from "./overlay";
+import { isTransformed, type Overlay } from "./overlay";
 import type { PerfCounterSink } from "./perf-counters";
 import { makeSelectFilter, mayCopyStyles } from "./snapshot-select";
 import { DEFAULT_SURFACE_PARAMS, type SurfaceParams } from "./surface";
@@ -238,6 +238,39 @@ function unpaintedOverlay(node: Element, style: CSSStyleDeclaration): boolean {
   );
 }
 
+type Box = ReturnType<typeof documentRect>;
+
+function intersect(a: Box, b: Box | null): Box {
+  if (!b) return a;
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  const w = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - x);
+  const h = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - y);
+  return { x, y, w, h };
+}
+
+/** What a box is laid out in: if that stays with the window, and where it is cut off. */
+interface Containing {
+  fixed: boolean;
+  clip: Box | null;
+}
+
+/** Whether `position: fixed` inside this element is relative to it, not the window. */
+function containsFixed(style: CSSStyleDeclaration): boolean {
+  const { filter, backdropFilter, perspective, willChange, contain } = style;
+  return (
+    isTransformed(style) ||
+    [filter, backdropFilter, perspective].some((value) => !!value && value !== "none") ||
+    /transform|translate|rotate|scale|perspective|filter/.test(willChange) ||
+    /layout|paint|content|strict/.test(contain)
+  );
+}
+
+function bodyPosition(): { x: number; y: number } {
+  const { x, y } = documentRect(document.body, window.scrollX, window.scrollY);
+  return { x, y };
+}
+
 export class CaptureController {
   /** Non-null once a capture has been attempted; `ready` once one succeeded. */
   private layer: ContentLayer | null = null;
@@ -253,10 +286,14 @@ export class CaptureController {
   private previousRootVisibility: string | null = null;
   private capturedBodyAt: Overlay["bodyAt"] = null;
   private snapshotAt: Overlay["bodyAt"] = null;
+  /** How far the saved snapshot is from where it was taken, in device pixels. */
+  private movedBy = { x: 0, y: 0 };
+  /** The text mask as it was captured. Moves start from it, as from `originalBase`. */
+  private textMask: HTMLCanvasElement | null = null;
   private elements: PageElement[] = [];
   private elementSources = new WeakMap<PageElement, HTMLElement>();
   /** Painted boxes of the capture that don't follow the body's margins. */
-  private fixedBoxes = new Map<Element, ReturnType<typeof documentRect>>();
+  private fixedBoxes = new Map<Element, Box>();
   private originalBase: HTMLCanvasElement | null = null;
   /** Checkpoint canvases still reachable through undo or redo. */
   readonly snapshots = new Set<HTMLCanvasElement>();
@@ -349,12 +386,9 @@ export class CaptureController {
 
         this.capturedBodyAt = this.host.overlay.bodyAt;
         // A static body can become positioned while this picture is saved.
-        this.snapshotAt = this.capturedBodyAt;
+        this.snapshotAt = this.capturedBodyAt ?? (document.body && bodyPosition());
+        this.movedBy = { x: 0, y: 0 };
         this.recordFixedBoxes();
-        if (!this.snapshotAt && document.body) {
-          const rect = document.body.getBoundingClientRect();
-          this.snapshotAt = { x: rect.left + window.scrollX, y: rect.top + window.scrollY };
-        }
         live = await this.rasterize(layer, geometry, backdrop);
         if (this.disposed) return;
         if (!live) this.dropExcludedBoxes();
@@ -459,6 +493,7 @@ export class CaptureController {
           if (node) Object.assign(element, documentRect(node, window.scrollX, window.scrollY));
         }
         for (const surface of this.snapshots) staleLiveSurfaces.add(surface);
+        this.applyTextMask(layer, geometry);
       }
       this.capturedBodyAt = bodyAt;
       // The refresh runs off a timer, not the frame loop — which parks itself
@@ -530,13 +565,13 @@ export class CaptureController {
       }
       // Adopting a new raster would discard damage and undo history.
       if (this.layer.damaged || this.host.hasCheckpoints()) {
-        const { bodyAt, originX, originY } = this.host.overlay;
-        // Returning to the original placement also undoes any earlier move.
+        const { bodyAt } = this.host.overlay;
+        // The body can also have moved by no longer being positioned.
+        const { x, y } = bodyAt ?? bodyPosition();
+        // A page the host installed itself doesn't say where the body was.
+        const start = this.snapshotAt ?? { x, y };
         const { dpr } = this.layer;
-        this.moveSnapshot(
-          bodyAt ? Math.round(originX * dpr) : 0,
-          bodyAt ? Math.round(originY * dpr) : 0,
-        );
+        this.moveSnapshot(Math.round((x - start.x) * dpr), Math.round((y - start.y) * dpr));
         this.capturedBodyAt = bodyAt;
         return;
       }
@@ -564,12 +599,14 @@ export class CaptureController {
       this.originalBase.height = height;
       this.originalBase.getContext("2d")!.drawImage(base, 0, 0);
     }
+    // A menu before the bar it hangs out of: the bar's edges are the page's, so
+    // the pixels behind both have to come from there.
     const fixed = Array.from(this.fixedBoxes.values(), ({ x, y, w, h }) => ({
       x: Math.round(x * layer.dpr),
       y: Math.round(y * layer.dpr),
       w: Math.round(w * layer.dpr),
       h: Math.round(h * layer.dpr),
-    }));
+    })).reverse();
     // A flattened snapshot has no pixels behind a fixed box. Bridge solid
     // backgrounds from matching edges, otherwise use the page backdrop.
     // Sampling the destination instead would duplicate unrelated content.
@@ -643,21 +680,41 @@ export class CaptureController {
     }
     // Targets inside fixed boxes stay with their pixels.
     // dx and dy are absolute device-pixel offsets from the original capture.
-    const from = this.capturedBodyAt;
-    const start = this.snapshotAt;
-    if (start) {
-      const previousX = from ? Math.round((from.x - start.x) * layer.dpr) : 0;
-      const previousY = from ? Math.round((from.y - start.y) * layer.dpr) : 0;
-      for (const element of this.elements) {
-        const node = this.elementSources.get(element);
-        if (node && [...this.fixedBoxes.keys()].some((box) => box.contains(node))) continue;
-        element.x += (dx - previousX) / layer.dpr;
-        element.y += (dy - previousY) / layer.dpr;
-      }
+    for (const element of this.elements) {
+      const node = this.elementSources.get(element);
+      if (node && [...this.fixedBoxes.keys()].some((box) => box.contains(node))) continue;
+      element.x += (dx - this.movedBy.x) / layer.dpr;
+      element.y += (dy - this.movedBy.y) / layer.dpr;
     }
+    this.movedBy = { x: dx, y: dy };
+    this.moveTextMask(layer, fixed);
     if (!dx && !dy) this.releaseOriginalBase();
     layer.markSurface(0, 0, Math.max(layer.width, layer.height));
     layer.present();
+  }
+
+  /** Keep the text mask over the text that `moveSnapshot` moved. */
+  private moveTextMask(layer: ContentLayer, fixed: Box[]) {
+    const mask = this.textMask;
+    if (!mask || !this.originalBase) return;
+    const { width, height } = this.originalBase;
+    const moved = document.createElement("canvas");
+    moved.width = mask.width;
+    moved.height = mask.height;
+    const ctx = moved.getContext("2d")!;
+    const { x: dx, y: dy } = this.movedBy;
+    // In the snapshot's pixels, whatever the mask's own resolution.
+    ctx.scale(mask.width / width, mask.height / height);
+    ctx.drawImage(mask, dx, dy, width, height);
+    for (const { x, y, w, h } of fixed) ctx.clearRect(x + dx, y + dy, w, h);
+    ctx.beginPath();
+    for (const { x, y, w, h } of fixed) {
+      ctx.clearRect(x, y, w, h);
+      ctx.rect(x, y, w, h);
+    }
+    ctx.clip();
+    ctx.drawImage(mask, 0, 0, width, height);
+    layer.setTextMask(moved);
   }
 
   /**
@@ -666,7 +723,16 @@ export class CaptureController {
    */
   private recordFixedBoxes() {
     this.fixedBoxes.clear();
-    const walk = (parent: Element, inFixed: boolean) => {
+    const page: Containing = { fixed: false, clip: null };
+    // `flow`, `absolute` and `fixed` are what a child of that position is laid
+    // out in. `kept` are the boxes recorded around it, which keep what is in them.
+    const walk = (
+      parent: Element,
+      flow: Containing,
+      absolute: Containing,
+      fixed: Containing,
+      kept: Box[],
+    ) => {
       // Not `children`, which a form control of that name would replace.
       for (let node = parent.firstElementChild; node; node = node.nextElementSibling) {
         const style = getComputedStyle(node);
@@ -676,16 +742,45 @@ export class CaptureController {
           node.hasAttribute(RAGELAYER_IGNORE_ATTR)
         )
           continue;
-        const fixed = inFixed || style.position === "fixed";
-        const painted = fixed && style.visibility === "visible" && !unpaintedOverlay(node, style);
-        if (painted) {
-          const rect = documentRect(node, window.scrollX, window.scrollY);
-          if (rect.w && rect.h) this.fixedBoxes.set(node, rect);
+        const { position, overflow } = style;
+        const own = position === "fixed" ? fixed : position === "absolute" ? absolute : flow;
+        let inside = own;
+        let held = kept;
+        if (own.fixed) {
+          const box = documentRect(node, window.scrollX, window.scrollY);
+          const shown = intersect(box, own.clip);
+          if (overflow && overflow !== "visible") inside = { fixed: true, clip: shown };
+          if (
+            shown.w &&
+            shown.h &&
+            style.visibility === "visible" &&
+            !kept.some((around) => {
+              const { w, h } = intersect(shown, around);
+              return w === shown.w && h === shown.h;
+            }) &&
+            !unpaintedOverlay(node, style)
+          ) {
+            this.fixedBoxes.set(node, shown);
+            held = [...kept, shown];
+          }
         }
-        walk(node, fixed && !painted);
+        if (!node.firstElementChild) continue;
+        const contains = containsFixed(style);
+        walk(
+          node,
+          inside,
+          contains || (position && position !== "static") ? inside : absolute,
+          contains ? inside : fixed,
+          held,
+        );
       }
     };
-    walk(this.root!, false);
+    // A root inside such a wrapper, or a body that is one, takes them along too.
+    let local = false;
+    for (let el = this.root; el && el !== document.documentElement; el = el.parentElement) {
+      local ||= containsFixed(getComputedStyle(el));
+    }
+    walk(this.root!, page, page, { fixed: !local, clip: null }, []);
   }
 
   /** Not while they are recorded: the host's filter may change the page. */
@@ -707,6 +802,7 @@ export class CaptureController {
 
   dispose() {
     this.releaseOriginalBase();
+    this.textMask = null;
     this.fixedBoxes.clear();
     this.disposed = true;
     clearTimeout(this.refreshTimer);
@@ -816,11 +912,12 @@ export class CaptureController {
    * before the real DOM is hidden.
    */
   private applyTextMask(layer: ContentLayer, geometry: ReturnType<typeof measureCapture>) {
+    this.textMask = null;
     if (!this.settings.textMask || !layer.shaded || !this.root) return;
     try {
-      layer.setTextMask(
-        buildTextMask(this.root, geometry.width, geometry.height, this.settings.filter),
-      );
+      const { width, height } = geometry;
+      this.textMask = buildTextMask(this.root, width, height, this.settings.filter);
+      layer.setTextMask(this.textMask);
     } catch (err) {
       // Purely an enhancement; a page that resists measurement still works.
       this.host.onError("text-mask", "text mask failed, shading uniformly", err);

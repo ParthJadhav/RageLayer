@@ -1614,6 +1614,224 @@ describe("layout tracking", () => {
       });
     }
 
+    /**
+     * A checkpointed snapshot whose page is painted by `paint`. Returned with a
+     * way to move the body and to read the colour of a point.
+     */
+    async function savedPage(block, paint, options) {
+      document.body.getBoundingClientRect = () => ({ ...block, height: 2000 });
+      const engine = makeEngine({ captureMode: "snapshot", history: true, ...options });
+      stubCapture(engine, { live: false });
+      const { rasterize } = engine.capture;
+      engine.capture.rasterize = async (layer, geometry, ...rest) => {
+        const live = await rasterize(layer, geometry, ...rest);
+        const base = layer.baseImage.getContext("2d");
+        base.fillStyle = "white";
+        base.fillRect(0, 0, layer.width, 400);
+        for (const [color, ...rect] of paint) {
+          base.fillStyle = color;
+          base.fillRect(...rect);
+        }
+        layer.restoreAll();
+        return live;
+      };
+      await engine.capture.capture();
+      expect(engine.checkpoint()).toBe(true);
+      return {
+        engine,
+        async move(left, position = "relative") {
+          block.left = left;
+          document.body.style.position = position;
+          window.dispatchEvent(new Event("resize"));
+          await settle();
+        },
+        color(x, y) {
+          const [r, g, b] = engine.content.ctx.getImageData(x, y, 1, 1).data;
+          const names = { "255,0,0": "red", "0,0,255": "blue", "255,255,255": "white" };
+          return names[[r, g, b]] ?? [r, g, b].join();
+        },
+      };
+    }
+
+    /** Add an element inside `parent` with a stubbed box. */
+    function addBox(parent, cssText, x, y, width, height, tag = "div") {
+      const box = document.createElement(tag);
+      box.style.cssText = cssText;
+      stubRect(box, { x, y, width, height });
+      parent.append(box);
+      return box;
+    }
+
+    test("a saved snapshot goes where the body is once it stops being positioned", async () => {
+      const block = positionedBody(100, 0, 500);
+      const image = addBox(document.body, "", 110, 0, 60, 40, "img");
+      const { engine, move, color } = await savedPage(block, [["red", 110, 0, 60, 40]], {
+        harvestElements: true,
+      });
+
+      // As `position: relative; left: 100px` does when it is removed.
+      await move(0, "static");
+      expect([color(20, 20), color(140, 20)]).toEqual(["red", "white"]);
+      expect(engine.pageElements[0]).toMatchObject({ x: 10, y: 0 });
+      engine.content.punch(20, 20, 10);
+      expect(engine.undo()).toBe(true);
+      expect(color(20, 20)).toBe("red");
+
+      // Neither the pixels nor the targets lose count of where they were left.
+      await move(40);
+      expect([color(20, 20), color(80, 20)]).toEqual(["white", "red"]);
+      expect(engine.pageElements[0]).toMatchObject({ x: 50, y: 0 });
+      await move(100);
+      expect(color(140, 20)).toBe("red");
+      expect(engine.pageElements[0]).toMatchObject({ x: 110, y: 0 });
+      image.remove();
+    });
+
+    test("a page the host installed itself survives a body that moves", async () => {
+      const block = positionedBody(0, 0, 500);
+      const engine = makeEngine({ captureMode: "snapshot", history: true });
+      stubCapture(engine, { live: false });
+      expect(engine.checkpoint()).toBe(true);
+      engine.content.punch(250, 20, 12);
+      block.left = 100;
+      window.dispatchEvent(new Event("resize"));
+      await settle();
+      expect(engine.content.ctx.getImageData(250, 20, 1, 1).data[3]).toBe(0);
+      expect(engine.historyState.canUndo).toBe(true);
+    });
+
+    test("a menu that hangs out of a painted fixed bar stays with it", async () => {
+      const block = positionedBody(0, 0, 500);
+      const bar = addBox(document.body, "position:fixed;background-color:blue", 200, 0, 100, 40);
+      // Ends inside the bar, so there is nothing more to keep for this one.
+      addBox(bar, "background-color:blue", 210, 0, 20, 30);
+      const menu = addBox(bar, "position:absolute;background-color:red", 220, 30, 60, 90);
+      addBox(menu, "", 220, 60, 60, 40, "img");
+      const { engine, move, color } = await savedPage(
+        block,
+        [
+          ["blue", 200, 0, 100, 40],
+          ["red", 220, 30, 60, 90],
+        ],
+        { harvestElements: true },
+      );
+
+      await move(100);
+      const check = () => {
+        expect([color(210, 20), color(250, 35), color(250, 80)]).toEqual(["blue", "red", "red"]);
+        // And no second copy of either where the body went.
+        expect([color(310, 20), color(350, 35), color(350, 80)]).toEqual([
+          "white",
+          "white",
+          "white",
+        ]);
+      };
+      check();
+      expect(engine.pageElements[0]).toMatchObject({ x: 220, y: 60 });
+      engine.content.punch(250, 80, 10);
+      expect(engine.undo()).toBe(true);
+      check();
+    });
+
+    test("what a fixed box clips does not hold the page in place", async () => {
+      const block = positionedBody(0, 0, 500);
+      const box = "position:fixed;background-color:blue;overflow:auto";
+      const list = addBox(document.body, box, 200, 0, 100, 40);
+      addBox(list, "background-color:blue", 200, 0, 100, 300);
+      const { move, color } = await savedPage(block, [
+        ["blue", 200, 0, 100, 40],
+        ["red", 220, 100, 20, 40],
+      ]);
+
+      await move(100);
+      expect([color(250, 20), color(230, 120), color(330, 120)]).toEqual(["blue", "white", "red"]);
+    });
+
+    test.each(["transform:translateZ(0)", "filter:blur(0px)", "will-change:transform"])(
+      "a fixed box inside a wrapper with %s moves with the page",
+      async (style) => {
+        const block = positionedBody(0, 0, 500);
+        const app = addBox(document.body, style, 0, 0, 500, 400);
+        const box = "position:fixed;background-color:blue";
+        const local = addBox(app, box, 200, 0, 100, 40);
+        addBox(local, "", 200, 0, 60, 40, "img");
+        const { engine, move, color } = await savedPage(block, [["blue", 200, 0, 100, 40]], {
+          harvestElements: true,
+        });
+
+        await move(100);
+        expect([color(220, 20), color(320, 20)]).toEqual(["white", "blue"]);
+        expect(engine.pageElements[0]).toMatchObject({ x: 300, y: 0 });
+      },
+    );
+
+    test("the text mask moves with the page, but not under a fixed box", async () => {
+      const block = positionedBody(0, 0, 500);
+      const text = addBox(document.body, "", 40, 40, 80, 40, "input");
+      const bar = addBox(document.body, "position:fixed;background-color:blue", 240, 0, 80, 40);
+      addBox(bar, "", 240, 0, 80, 40, "input");
+      const shaded = Object.getOwnPropertyDescriptor(ContentLayer.prototype, "shaded");
+      const { setTextMask } = ContentLayer.prototype;
+      let mask;
+      Object.defineProperty(ContentLayer.prototype, "shaded", { ...shaded, get: () => true });
+      ContentLayer.prototype.setTextMask = (canvas) => {
+        mask = canvas;
+      };
+      try {
+        const { move } = await savedPage(block, [], { textMask: true });
+        // A quarter of the page's size.
+        const masked = (...points) =>
+          points.map(([x, y]) => mask.getContext("2d").getImageData(x / 4, y / 4, 1, 1).data[3]);
+        const points = [
+          [60, 60],
+          [180, 60],
+          [280, 20],
+          [380, 20],
+        ];
+        expect(masked(...points)).toEqual([255, 0, 255, 0]);
+        await move(100);
+        expect(masked(...points)).toEqual([0, 255, 255, 0]);
+        await move(-200);
+        expect(masked(...points)).toEqual([0, 0, 255, 0]);
+        // From the whole mask, not from what the last move left of it.
+        await move(0, "static");
+        expect(masked(...points)).toEqual([255, 0, 255, 0]);
+      } finally {
+        Object.defineProperty(ContentLayer.prototype, "shaded", shaded);
+        ContentLayer.prototype.setTextMask = setTextMask;
+        text.remove();
+      }
+    });
+
+    test("a static body that becomes positioned gets the overlay moved without a resize", async () => {
+      positionedBody(112, 8);
+      document.body.style.position = "static";
+      const engine = makeEngine();
+      expect(engine.container.style.width).toBe("100%");
+
+      document.body.style.position = "relative";
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(place(engine)).toEqual({ x: 0, y: 0, width: 1024 });
+    });
+
+    test("a body that cannot be placed does not hold off the new copy", async () => {
+      positionedBody(112, 8);
+      const { style } = document.body;
+      for (const css of ["position:static", "position:sticky", "position:relative;zoom:2"]) {
+        style.cssText = css;
+        const engine = makeEngine();
+        let placements = 0;
+        engine.onWindowResize = () => {
+          placements++;
+        };
+        document.body.className = css;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect([css, placements]).toEqual([css, 0]);
+        engine.dispose();
+      }
+      document.body.removeAttribute("class");
+    });
+
     test("live undo keeps the refreshed page at the new body position", async () => {
       const block = positionedBody(0, 0, 500);
       document.body.getBoundingClientRect = () => ({ ...block, height: 2000 });

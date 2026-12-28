@@ -76,7 +76,12 @@ function bodyKeepsOverflow(body: CSSStyleDeclaration, html: CSSStyleDeclaration)
   return contained || html.overflow !== "visible";
 }
 
-function isTransformed({ transform, translate, rotate, scale }: CSSStyleDeclaration): boolean {
+export function isTransformed({
+  transform,
+  translate,
+  rotate,
+  scale,
+}: CSSStyleDeclaration): boolean {
   return [transform, translate, rotate, scale].some((value) => !!value && value !== "none");
 }
 
@@ -318,7 +323,11 @@ export class Overlay {
           if (!this.awaitMotions(bodyMotions()) && !transformed) onResize();
           return;
         }
-        if (!this.bodyAt) return;
+        if (!this.bodyAt) {
+          // A static body can become positioned without resizing anything.
+          if (this.isPlaceable()) onResize();
+          return;
+        }
         // Only what changed since: every call holds off the next copy of the page.
         const changed = this.measurePlacement().some(
           (value, i) => Math.abs(value - this.placement[i]) >= 0.5,
@@ -385,6 +394,20 @@ export class Overlay {
   }
 
   /**
+   * Whether the overlay is laid out from the corner of a positioned body that
+   * doesn't scroll itself. Sticky and fixed offsets depend on scroll, not just layout.
+   */
+  private isPlaceable(): boolean {
+    const body = getComputedStyle(document.body);
+    if (body.position !== "relative" && body.position !== "absolute") return false;
+    const html = getComputedStyle(document.documentElement);
+    // Document pixels would be scaled a second time inside a CSS zoom.
+    if ([body, html].some(({ zoom }) => (Number(zoom) || 1) !== 1)) return false;
+    if (body.overflow !== "visible" && bodyKeepsOverflow(body, html)) return false;
+    return this.container.offsetParent === document.body;
+  }
+
+  /**
    * Move the container from the corner of a positioned body onto the document.
    * Not while the body is transformed or moving: it is shown there only for now,
    * so `checkPlacement` sees to it when that ends. Nor where the body
@@ -395,17 +418,13 @@ export class Overlay {
     const { container } = this;
     const { style } = container;
     const bodyStyle = getComputedStyle(document.body);
-    const { position } = bodyStyle;
     const ancestors = [bodyStyle, getComputedStyle(document.documentElement)];
     const transformed = ancestors.some(isTransformed);
     const motions = bodyMotions();
-    // Document pixels would be scaled a second time inside a CSS zoom.
-    const zoomed = ancestors.some(({ zoom }) => (Number(zoom) || 1) !== 1);
     const independent = bodyKeepsOverflow(bodyStyle, ancestors[1]);
     this.scrollingBody = independent && bodyStyle.overflow !== "visible";
-    const positioned = position === "relative" || position === "absolute";
-    const keepBodyWidth = zoomed || this.scrollingBody;
-    if (!resized && !keepBodyWidth && !motions.length && transformed && this.bodyAt) {
+    const placeable = this.isPlaceable();
+    if (!resized && placeable && !motions.length && transformed && this.bodyAt) {
       // Keep the captured offset if the transform doesn't extend the scroll area.
       // An animation can cross that edge later without another resize.
       const { left, top, width, height } = container.getBoundingClientRect();
@@ -417,8 +436,6 @@ export class Overlay {
     }
 
     Object.assign(style, { top: "0", left: "0", width: "100%" });
-    // Sticky and fixed offsets depend on scroll, not just layout.
-    const placeable = !keepBodyWidth && positioned && container.offsetParent === document.body;
     this.suspended = placeable && (transformed || motions.length > 0);
     if (!placeable || this.suspended) {
       if (this.suspended) this.awaitMotions(motions);
