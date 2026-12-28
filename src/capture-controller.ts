@@ -23,6 +23,7 @@
  */
 
 import {
+<<<<<<< HEAD
   defaultCaptureFilter,
   MAX_CAPTURE_HEIGHT,
   measureCapture,
@@ -32,6 +33,22 @@ import {
 import { ContentLayer } from "./content";
 import { harvestElements, type PageElement } from "./elements";
 import { firstRepaint, hideLiveRoot, LiveContentSource, supportsLiveCapture } from "./live";
+||||||| 943ded8
+import { MAX_CAPTURE_HEIGHT, measureCapture, pickPixelRatio, resolvePageBackdrop } from "./capture";
+import { ContentLayer } from "./content";
+import { harvestElements, type PageElement } from "./elements";
+import { LiveContentSource, supportsLiveCapture } from "./live";
+=======
+  MAX_CAPTURE_HEIGHT,
+  measureCapture,
+  pickPixelRatio,
+  RAGELAYER_IGNORE_ATTR,
+  resolvePageBackdrop,
+} from "./capture";
+import { ContentLayer, snapshotMatches, staleLiveSurfaces } from "./content";
+import { documentRect, harvestElements, type PageElement } from "./elements";
+import { LiveContentSource, supportsLiveCapture } from "./live";
+>>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
 import type { Overlay } from "./overlay";
 import type { PerfCounterSink } from "./perf-counters";
 import { makeSelectFilter, mayCopyStyles } from "./snapshot-select";
@@ -74,6 +91,7 @@ export interface CaptureHost {
    * old pixel checkpoints describe a page that no longer exists.
    */
   onCaptureLanded(): void;
+  hasCheckpoints(): boolean;
   /** A capture attempt finished, successfully or not. */
   onCaptureSettled(durationMs: number): void;
 }
@@ -84,6 +102,7 @@ export interface CaptureHost {
  */
 const MAX_RESIZE_RETRIES = 3;
 
+<<<<<<< HEAD
 function hasPlainContent(box: HTMLElement, summary: HTMLElement | null) {
   // Keep definitions, reference targets, controls and other special elements.
   // Even plain rows can contribute image requests or a font to the snapshot.
@@ -200,6 +219,39 @@ function makeSnapshotFilter(root: HTMLElement) {
     }
     return true;
   };
+||||||| 943ded8
+=======
+/** Elements that draw something of their own, whatever their styles say. */
+const PAINTS_ITSELF =
+  /^(AUDIO|CANVAS|EMBED|IFRAME|IMG|INPUT|METER|OBJECT|PROGRESS|SELECT|TEXTAREA|VIDEO|.+-.+)$/;
+
+/** A transparent wrapper contributes only its descendants' painted boxes. */
+function unpaintedOverlay(node: Element, style: CSSStyleDeclaration): boolean {
+  if (!(node instanceof HTMLElement) || PAINTS_ITSELF.test(node.tagName)) return false;
+  // A list item has a marker, and a shadow tree can hold anything.
+  if (style.display === "list-item" || node.shadowRoot) return false;
+  const color = style.getPropertyValue("background-color");
+  return (
+    ((!color && style.position !== "fixed") ||
+      color === "transparent" ||
+      color === "rgba(0, 0, 0, 0)") &&
+    (style.backgroundImage === "none" || style.backgroundImage === "initial") &&
+    style.boxShadow === "none" &&
+    [
+      style.borderTopWidth,
+      style.borderBottomWidth,
+      style.borderLeftWidth,
+      style.borderRightWidth,
+    ].every((width) => width === "0px") &&
+    ["::before", "::after"].every((pseudo) => {
+      const { content } = getComputedStyle(node, pseudo);
+      return !content || content === "none" || content === "normal";
+    }) &&
+    Array.from(node.childNodes).every(
+      (child) => child instanceof Element || !child.textContent?.trim(),
+    )
+  );
+>>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
 }
 
 export class CaptureController {
@@ -215,6 +267,15 @@ export class CaptureController {
   private readonly shading: boolean;
   private root: HTMLElement | null;
   private previousRootVisibility: string | null = null;
+  private capturedBodyAt: Overlay["bodyAt"] = null;
+  private snapshotAt: Overlay["bodyAt"] = null;
+  private elements: PageElement[] = [];
+  private elementSources = new WeakMap<PageElement, HTMLElement>();
+  /** Painted boxes of the capture that don't follow the body's margins. */
+  private fixedBoxes = new Map<Element, ReturnType<typeof documentRect>>();
+  private originalBase: HTMLCanvasElement | null = null;
+  /** Checkpoint canvases still reachable through undo or redo. */
+  readonly snapshots = new Set<HTMLCanvasElement>();
   private capturing = false;
   private refreshing = false;
   private refreshTimer = 0;
@@ -278,6 +339,7 @@ export class CaptureController {
     if (this.capturing || this.disposed || !this.root) return;
     const startedAt = performance.now();
     this.capturing = true;
+    this.releaseOriginalBase();
     this.setStatus("capturing");
     try {
       const layer = (this.layer ??= new ContentLayer());
@@ -295,13 +357,21 @@ export class CaptureController {
         const backdrop = resolvePageBackdrop(this.root);
         this.harvest();
 
+        this.capturedBodyAt = this.host.overlay.bodyAt;
+        // A static body can become positioned while this picture is saved.
+        this.snapshotAt = this.capturedBodyAt;
+        this.recordFixedBoxes();
+        if (!this.snapshotAt && document.body) {
+          const rect = document.body.getBoundingClientRect();
+          this.snapshotAt = { x: rect.left + window.scrollX, y: rect.top + window.scrollY };
+        }
         live = await this.rasterize(layer, geometry, backdrop);
         if (this.disposed) return;
         // Rotating a phone mid-capture leaves a raster of the old layout, and
         // the resize handler only replaces captures that have landed.
         const now = this.host.docSize();
         const resized = now.width !== doc.width || now.height !== doc.height;
-        if (!resized || retries === MAX_RESIZE_RETRIES) break;
+        if ((!resized && !this.bodyMoved()) || retries === MAX_RESIZE_RETRIES) break;
       }
 
       // The renderer is (re-)created by `adopt`, so its settings are re-applied
@@ -340,6 +410,7 @@ export class CaptureController {
     // the capture awaits two frames. Skip rather than pile up.
     if (document.hidden) return;
     this.refreshing = true;
+    const { bodyAt } = this.host.overlay;
     try {
       // Settle the initial mirror before measuring. A resize or disposal can
       // take over while we wait for its paint record.
@@ -371,19 +442,49 @@ export class CaptureController {
       // with the page's, so a refresh is one draw call rather than a clone of
       // the whole DOM. Falls through to the full capture when the browser has
       // no paint events, or when the paint record went stale.
+      const moved = this.bodyMoved();
       const raster =
+<<<<<<< HEAD
         (layout ? initial : this.liveSource.repaint()) ??
+||||||| 943ded8
+        this.liveSource.repaint() ??
+=======
+        this.liveSource.repaint(bodyAt) ??
+>>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
         (await this.liveSource.capture(this.root, geometry.width, geometry.height, layer.dpr, {
           source: geometry.source,
           rootSize: geometry.rootSize,
           backdrop: resolvePageBackdrop(this.root),
+          bodyAt,
           filter: this.settings.filter,
         }));
+<<<<<<< HEAD
       this.initialLayout = undefined;
       if (this.disposed) return;
       // Refresh only what the user can see plus a screen either side — the page
       // below the fold keeps last refresh's (still pristine) pixels.
       layer.refreshBase(raster, this.host.refreshBand());
+||||||| 943ded8
+      if (this.disposed) return;
+      // Refresh only what the user can see plus a screen either side — the page
+      // below the fold keeps last refresh's (still pristine) pixels.
+      layer.refreshBase(raster, this.host.refreshBand());
+=======
+      if (this.disposed || this.bodyMoved(bodyAt)) return;
+      // After a move even offscreen rows are at the old position, and with
+      // timed refreshes disabled scrolling won't replace them.
+      layer.refreshBase(raster, moved ? undefined : this.host.refreshBand());
+      if (moved) {
+        // Keep the same targets and taken flags (undo indexes them by order).
+        // A live layout can move individual elements by different amounts.
+        for (const element of this.elements) {
+          const node = this.elementSources.get(element);
+          if (node) Object.assign(element, documentRect(node, window.scrollX, window.scrollY));
+        }
+        for (const surface of this.snapshots) staleLiveSurfaces.add(surface);
+      }
+      this.capturedBodyAt = bodyAt;
+>>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
       // The refresh runs off a timer, not the frame loop — which parks itself
       // whenever nothing is animating. Presenting here pushes the recomposed
       // band through the surface renderer even on an idle page; otherwise the
@@ -402,6 +503,8 @@ export class CaptureController {
       this.host.onError("live-refresh", "live refresh failed, keeping last capture", err);
     } finally {
       this.refreshing = false;
+      // Resize and visibility retries may both have run while awaiting paint.
+      if (this.bodyMoved(bodyAt)) this.resumeLiveRefresh();
     }
   }
 
@@ -417,21 +520,205 @@ export class CaptureController {
     this.host.overlay.showVoid(false);
   }
 
+  resumeLiveRefresh() {
+    if (this.layer?.live && this.bodyMoved()) void this.refresh();
+  }
+
+  private bodyMoved(from = this.capturedBodyAt): boolean {
+    const { bodyAt } = this.host.overlay;
+    return from?.x !== bodyAt?.x || from?.y !== bodyAt?.y;
+  }
+
+  savedSnapshotPosition(width: number, height: number) {
+    const layer = this.content;
+    if (!layer || layer.live || layer.width !== width || layer.height !== height) return null;
+    return layer.damaged || this.host.hasCheckpoints() ? this.snapshotAt : null;
+  }
+
   /**
-   * A reflow changed the document's size, which invalidates the whole raster.
+   * A reflow changed the document's size or the body's position.
    * Tear the current capture down and take a fresh one.
    */
   recaptureAfterReflow() {
     if (this.disposed || !this.layer) return;
     const next = this.host.docSize();
-    if (this.layer.width === next.width && this.layer.height === next.height) return;
+    if (this.layer.width === next.width && this.layer.height === next.height) {
+      if (!this.bodyMoved()) return;
+      // A live refresh can move the page without losing the existing wounds.
+      if (this.layer.live) {
+        void this.refresh();
+        return;
+      }
+      // Adopting a new raster would discard damage and undo history.
+      if (this.layer.damaged || this.host.hasCheckpoints()) {
+        const { bodyAt, originX, originY } = this.host.overlay;
+        // Returning to the original placement also undoes any earlier move.
+        const { dpr } = this.layer;
+        this.moveSnapshot(
+          bodyAt ? Math.round(originX * dpr) : 0,
+          bodyAt ? Math.round(originY * dpr) : 0,
+        );
+        this.capturedBodyAt = bodyAt;
+        return;
+      }
+    }
     clearTimeout(this.refreshTimer);
     this.exitContentMode();
     this.layer.ready = false;
     void this.capture();
   }
 
+  /** Move pristine pixels in the snapshot and its undo entries. Wounds and
+   * marks differ from the pristine base and stay in document coordinates. */
+  private moveSnapshot(dx: number, dy: number) {
+    const layer = this.layer;
+    const base = layer?.baseImage;
+    if (!layer || !base || !this.root) return;
+    if (!dx && !dy && !this.originalBase) return;
+
+    const { width, height } = base;
+    const source = base.getContext("2d")!;
+    // Always sample the original. A previous move may have clipped either edge.
+    if (!this.originalBase) {
+      this.originalBase = document.createElement("canvas");
+      this.originalBase.width = width;
+      this.originalBase.height = height;
+      this.originalBase.getContext("2d")!.drawImage(base, 0, 0);
+    }
+    const fixed = Array.from(this.fixedBoxes.values(), ({ x, y, w, h }) => ({
+      x: Math.round(x * layer.dpr),
+      y: Math.round(y * layer.dpr),
+      w: Math.round(w * layer.dpr),
+      h: Math.round(h * layer.dpr),
+    }));
+    // A flattened snapshot has no pixels behind a fixed box. Bridge solid
+    // backgrounds from matching edges, otherwise use the page backdrop.
+    // Sampling the destination instead would duplicate unrelated content.
+    const original = this.originalBase.getContext("2d")!;
+    const strip = document.createElement("canvas");
+    strip.width = width;
+    strip.height = Math.min(128, height);
+    const ctx = strip.getContext("2d", { willReadFrequently: true })!;
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = resolvePageBackdrop(this.root).color ?? "white";
+    const surfaces = [layer.surface, ...this.snapshots].map((canvas) => ({
+      canvas,
+      previous: snapshotMatches.get(canvas),
+      matches: null as Uint8Array | null,
+    }));
+    for (let top = 0; top < height; top += strip.height) {
+      const h = Math.min(strip.height, height - top);
+      ctx.clearRect(0, 0, width, h);
+      if (dx || dy) ctx.fillRect(0, 0, width, h);
+      ctx.drawImage(this.originalBase, dx, dy - top);
+      if (dx || dy) {
+        for (const box of fixed) {
+          const { x, y, w } = box;
+          const start = Math.max(y, top - dy, 0);
+          const end = Math.min(y + box.h, top + h - dy, height);
+          if (start >= end) continue;
+          ctx.fillRect(x + dx, start + dy - top, w, end - start);
+          if (x <= 0 || x + w >= width) continue;
+          const left = original.getImageData(x - 1, start, 1, end - start);
+          const right = original.getImageData(x + w, start, 1, end - start);
+          const a = new Uint32Array(left.data.buffer);
+          const b = new Uint32Array(right.data.buffer);
+          for (let row = 0; row < a.length; row++) {
+            if (a[row] !== b[row]) continue;
+            const dest = start + row + dy - top;
+            ctx.clearRect(x + dx, dest, w, 1);
+            ctx.drawImage(this.originalBase, x - 1, start + row, 1, 1, x + dx, dest, w, 1);
+          }
+        }
+      }
+      for (const { x, y, w, h } of fixed) {
+        if (y + h <= top || y >= top + strip.height) continue;
+        ctx.clearRect(x, y - top, w, h);
+        ctx.drawImage(this.originalBase, x, y, w, h, x, y - top, w, h);
+      }
+      const before = new Uint32Array(source.getImageData(0, top, width, h).data.buffer);
+      const moved = ctx.getImageData(0, 0, width, h);
+      const after = new Uint32Array(moved.data.buffer);
+      for (const surface of surfaces) {
+        const target = surface.canvas.getContext("2d")!;
+        const image = target.getImageData(0, top, width, h);
+        const pixels = new Uint32Array(image.data.buffer);
+        for (let i = 0; i < pixels.length; i++) {
+          const index = top * width + i;
+          const bit = 1 << (index & 7);
+          if (pixels[i] === before[i] && !((surface.previous?.[index >>> 3] ?? 0) & bit)) {
+            pixels[i] = after[i];
+          } else if (pixels[i] === after[i]) {
+            // A decal now matches the page. Remember it for the next move.
+            surface.matches ??= new Uint8Array(Math.ceil((width * height) / 8));
+            surface.matches[index >>> 3] |= bit;
+          }
+        }
+        target.putImageData(image, 0, top);
+      }
+      source.putImageData(moved, 0, top);
+    }
+    for (const { canvas, matches } of surfaces) {
+      if (matches) snapshotMatches.set(canvas, matches);
+      else snapshotMatches.delete(canvas);
+    }
+    // Targets inside fixed boxes stay with their pixels.
+    // dx and dy are absolute device-pixel offsets from the original capture.
+    const from = this.capturedBodyAt;
+    const start = this.snapshotAt;
+    if (start) {
+      const previousX = from ? Math.round((from.x - start.x) * layer.dpr) : 0;
+      const previousY = from ? Math.round((from.y - start.y) * layer.dpr) : 0;
+      for (const element of this.elements) {
+        const node = this.elementSources.get(element);
+        if (node && [...this.fixedBoxes.keys()].some((box) => box.contains(node))) continue;
+        element.x += (dx - previousX) / layer.dpr;
+        element.y += (dy - previousY) / layer.dpr;
+      }
+    }
+    if (!dx && !dy) this.releaseOriginalBase();
+    layer.markSurface(0, 0, Math.max(layer.width, layer.height));
+    layer.present();
+  }
+
+  /**
+   * Note the fixed content that is about to be in the picture, and where. Only
+   * now can it be told from what the page hides: later the whole root is hidden.
+   */
+  private recordFixedBoxes() {
+    this.fixedBoxes.clear();
+    const walk = (parent: Element, inFixed: boolean) => {
+      // Not `children`, which a form control of that name would replace.
+      for (let node = parent.firstElementChild; node; node = node.nextElementSibling) {
+        const style = getComputedStyle(node);
+        if (
+          style.display === "none" ||
+          style.opacity === "0" ||
+          node.hasAttribute(RAGELAYER_IGNORE_ATTR) ||
+          !this.settings.filter(node)
+        )
+          continue;
+        const fixed = inFixed || style.position === "fixed";
+        const painted = fixed && style.visibility === "visible" && !unpaintedOverlay(node, style);
+        if (painted) {
+          const rect = documentRect(node, window.scrollX, window.scrollY);
+          if (rect.w && rect.h) this.fixedBoxes.set(node, rect);
+        }
+        walk(node, fixed && !painted);
+      }
+    };
+    walk(this.root!, false);
+  }
+
+  private releaseOriginalBase() {
+    if (!this.originalBase) return;
+    this.originalBase.width = this.originalBase.height = 0;
+    this.originalBase = null;
+  }
+
   dispose() {
+    this.releaseOriginalBase();
+    this.fixedBoxes.clear();
     this.disposed = true;
     clearTimeout(this.refreshTimer);
     this.refreshTimer = 0;
@@ -482,9 +769,14 @@ export class CaptureController {
       hostFilter: this.settings.filter,
       rootSize: geometry.rootSize,
       backdrop,
+<<<<<<< HEAD
       // A host filter may have side effects. Only the built-in filter can
       // safely run a second time during font discovery.
       fontFilter: this.settings.filter === defaultCaptureFilter ? defaultCaptureFilter : undefined,
+||||||| 943ded8
+=======
+      bodyAt: this.host.overlay.bodyAt,
+>>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
     });
     if (!this.disposed) {
       this.liveSource?.dispose();
@@ -505,6 +797,7 @@ export class CaptureController {
       source: geometry.source,
       rootSize: geometry.rootSize,
       backdrop,
+      bodyAt: this.host.overlay.bodyAt,
       filter: this.settings.filter,
     });
     if (this.disposed) throw new Error("disposed");
@@ -522,11 +815,13 @@ export class CaptureController {
   private harvest() {
     if (!this.settings.harvestElements || !this.settings.physics || !this.root) return;
     try {
-      this.host.onElements(harvestElements(this.root, this.settings.filter));
+      this.elements = harvestElements(this.root, this.settings.filter, this.elementSources);
+      this.host.onElements(this.elements);
     } catch (err) {
       // A hostile layout shouldn't cost the user the whole toy.
       this.host.onError("element-harvest", "element harvest failed, demolition disabled", err);
-      this.host.onElements([]);
+      this.elements = [];
+      this.host.onElements(this.elements);
     }
   }
 

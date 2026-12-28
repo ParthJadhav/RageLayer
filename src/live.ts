@@ -26,6 +26,7 @@
  *   sits at `opacity: 0.005` behind every other layer instead.
  */
 
+<<<<<<< HEAD
 import { defaultCaptureFilter, type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
 
 // The capture controller owns the transition to a hidden page.
@@ -36,6 +37,11 @@ export const firstRepaint = Symbol();
 // take the full capture path, including those not yet upgraded.
 const SHADOW_HOST =
   /^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/;
+||||||| 943ded8
+import { type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
+=======
+import { copiedBodyDisplay, type PageBackdrop, RAGELAYER_IGNORE_ATTR } from "./capture";
+>>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
 
 /** Shape of the experimental 2D-context method we depend on. */
 type DrawElementImageCtx = CanvasRenderingContext2D & {
@@ -270,6 +276,8 @@ export interface LiveCaptureOptions {
   source: { x: number; y: number; width: number; height: number };
   rootSize?: { width: string; height: string };
   backdrop?: PageBackdrop;
+  /** Where the overlay has a positioned <body>, if it was moved off its corner. */
+  bodyAt?: { x: number; y: number } | null;
   filter: (node: HTMLElement) => boolean;
 }
 
@@ -283,10 +291,32 @@ export class LiveContentSource {
   private ctx: DrawElementImageCtx | null = null;
   private mounted: HTMLElement | null = null;
   private disposed = false;
+<<<<<<< HEAD
   /** Geometry for the next refresh of the mounted mirror. */
   private last: { dx: number; dy: number; backdrop?: PageBackdrop } | null = null;
   /** A successful draw on a browser that can keep the clone's paint record current. */
   private reusable = false;
+||||||| 943ded8
+  /**
+   * Everything a repaint needs to reproduce the last capture's geometry. Set by
+   * `capture`, read by the `onpaint` handler — which Chrome may call at any
+   * time, including on frames we did not ask for.
+   */
+  private last: { dx: number; dy: number; backdrop?: PageBackdrop } | null = null;
+  /** True once `onpaint` is wired up on the host canvas. */
+  private painting = false;
+=======
+  /**
+   * Everything a repaint needs to reproduce the last capture's geometry. Set by
+   * `capture`, read by the `onpaint` handler — which Chrome may call at any
+   * time, including on frames we did not ask for.
+   */
+  private last:
+    | ({ dx: number; dy: number } & Pick<LiveCaptureOptions, "backdrop" | "bodyAt">)
+    | null = null;
+  /** True once `onpaint` is wired up on the host canvas. */
+  private painting = false;
+>>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
   /**
    * Watches the real page for changes the mounted clone cannot show. A repaint
    * only redraws the clone, so without this a counter ticking in page DOM — or
@@ -368,10 +398,17 @@ export class LiveContentSource {
     }
     if (options.backdrop?.image) Object.assign(clone.style, options.backdrop.image);
 
-    clone.setAttribute("drawable", "");
-    if (this.mounted) host.replaceChild(clone, this.mounted);
-    else host.appendChild(clone);
-    this.mounted = clone;
+    let drawn = clone;
+    let { x, y } = options.source;
+    const { bodyAt } = options;
+    if (root === document.body && bodyAt) {
+      x = 0;
+      drawn = boxed(clone, bodyAt.x, bodyAt.y - y, width, height);
+    }
+    drawn.setAttribute("drawable", "");
+    if (this.mounted) host.replaceChild(drawn, this.mounted);
+    else host.appendChild(drawn);
+    this.mounted = drawn;
 
     // `drawElementImage` needs the element to have generated boxes in the
     // *previous* rendering update — drawing in the same task throws
@@ -388,9 +425,10 @@ export class LiveContentSource {
 
     // Everything below is in *device* pixels, under an identity transform.
     this.last = {
-      dx: Math.round(options.source.x * dpr),
-      dy: Math.round(options.source.y * dpr),
+      dx: Math.round(x * dpr),
+      dy: Math.round(y * dpr),
       backdrop: options.backdrop,
+      bodyAt,
     };
     // A missing paint record must not look like a successful blank capture.
     // Allow one extra rendering update before the controller uses snapshot.
@@ -417,12 +455,21 @@ export class LiveContentSource {
    * that is already laid out — and returns the *host* canvas rather than a copy,
    * so a refresh costs no allocation either.
    *
-   * Returns null when there is nothing mounted to repaint, which is the signal
-   * for the caller to fall back to `capture`.
+   * Returns null when there is nothing mounted to repaint, or it was drawn for
+   * another `bodyAt`, which is the signal for the caller to fall back to
+   * `capture`.
    */
+<<<<<<< HEAD
   repaint(): HTMLCanvasElement | null {
     this.checkPendingMutations();
     if (!this.canRepaint || this.disposed) return null;
+||||||| 943ded8
+  repaint(): HTMLCanvasElement | null {
+    if (!this.canRepaint || this.disposed) return null;
+=======
+  repaint(bodyAt?: LiveCaptureOptions["bodyAt"]): HTMLCanvasElement | null {
+    if (!this.canRepaint || this.disposed || this.last?.bodyAt !== bodyAt) return null;
+>>>>>>> 214100d428b342ebc43fdc723fb4559132e67eec
     const host = this.host!;
     // Draw the latest paint record now and request a fresh one for next time.
     (host as PaintableCanvas).requestPaint();
@@ -683,6 +730,44 @@ export class LiveContentSource {
     this.mounted = null;
     this.last = null;
   }
+}
+
+/**
+ * Put a positioned body's clone in a box of the document's size, `left` and `top`
+ * from its corner. `drawElementImage` ignores the margins of the element it is
+ * given, and only in a box do they collapse with the first child's as on the
+ * page. `position: fixed` content is laid out against the box, so it has to span
+ * the document from its left edge.
+ */
+function boxed(
+  clone: HTMLElement,
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+): HTMLElement {
+  const box = document.createElement("div");
+  box.style.cssText = `all:unset;display:block;contain:layout;width:${width}px;height:${height}px`;
+  // `auto`, as a right-to-left page would give up the left margin for a set one.
+  clone.style.setProperty("margin", `${top}px auto 0 ${left}px`, "important");
+  // `left` and `top` already have these in them. The 0 is for a fixed or absolute
+  // body, which would start from the right edge of a right-to-left page.
+  clone.style.setProperty("inset", "auto auto auto 0", "important");
+  clone.style.setProperty("display", copiedBodyDisplay(), "important");
+  // The canvas makes only the box a stacking context. Without its own, the clone
+  // would paint its background over content on a negative z-index.
+  clone.style.setProperty("isolation", "isolate", "important");
+  // These move the overlay, which is inside the body, and so the copy with it.
+  for (const property of ["transform", "translate", "rotate", "scale"]) {
+    clone.style.setProperty(property, "none", "important");
+  }
+  // The page's own scrolling, unless <html> sets an overflow too. Kept on the
+  // clone, it would stop the margins collapsing.
+  if (getComputedStyle(document.documentElement).overflow === "visible") {
+    clone.style.setProperty("overflow", "visible", "important");
+  }
+  box.appendChild(clone);
+  return box;
 }
 
 function nextFrame() {

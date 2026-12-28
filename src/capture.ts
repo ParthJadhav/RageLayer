@@ -434,6 +434,17 @@ function usedTopMargin(root: HTMLElement, rootTop: number, ownMargin: number): n
 }
 
 /**
+ * The `display` for the copy of <body>, which is always laid out in a block. If
+ * <html> is a flex or grid container, the page keeps the body's margin apart
+ * from its first child's, and `flow-root` does that in a block.
+ */
+export function copiedBodyDisplay(): string {
+  const { display } = getComputedStyle(document.body);
+  const { display: layout } = getComputedStyle(document.documentElement);
+  return display === "block" && /flex|grid/.test(layout) ? "flow-root" : display;
+}
+
+/**
  * Measure the capture root against the document so the raster can be blitted
  * exactly where the browser painted it. Measuring the root itself (instead of
  * assuming it fills `documentElement.clientWidth` from x=0) is what removes

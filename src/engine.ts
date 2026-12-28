@@ -313,7 +313,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
       reducedMotion: options.reducedMotion ?? "system",
       desynchronizedFx: !this.opts.postFX,
     });
-    this.overlay.mount(options.target ?? document.body);
+    this.overlay.mount(options.target ?? document.body, this.onObservedResize);
 
     // A literal rather than `this`: these callbacks are internal plumbing, and
     // putting them on the engine would widen its public API.
@@ -326,6 +326,10 @@ export class RageLayerEngine implements RageLayerEngineApi {
       },
       onStatusChange: () => this.emit("statuschange"),
       onError: (scope, message, cause) => this.reportError(scope, message, cause),
+      hasCheckpoints: () => {
+        const { canUndo, canRedo } = this.historyState;
+        return canUndo || canRedo;
+      },
       onCaptureLanded: () => {
         // A fresh full capture can have different geometry and invalidates old
         // pixel checkpoints. Live refreshes do not pass through this path.
@@ -355,8 +359,8 @@ export class RageLayerEngine implements RageLayerEngineApi {
       coordinates: () => ({
         scrollX: this.scrollX,
         scrollY: this.scrollY,
-        originX: this.overlay.originX,
-        originY: this.overlay.originY,
+        originX: this.overlay.bodyAt ? 0 : this.overlay.originX,
+        originY: this.overlay.bodyAt ? 0 : this.overlay.originY,
       }),
       nowSeconds: () => {
         // A gesture can now sleep between press and release. Wake its clock
@@ -779,6 +783,8 @@ export class RageLayerEngine implements RageLayerEngineApi {
 
   private createHistoryEntry(label?: string): EngineHistoryEntry {
     const content = this.contentLayer?.createCheckpoint() ?? null;
+    const snapshots = this.capture.snapshots;
+    if (content) snapshots.add(content.surface);
     const damage = this.overlay.snapshotDamage();
     const fuel = this.fire.snapshotFuel();
     const pixelCost =
@@ -795,6 +801,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
       destruction: this.destruction,
       takenElements: this.pageElements.map((element) => element.taken),
       dispose() {
+        if (content) snapshots.delete(content.surface);
         content?.dispose();
         if (damage) {
           damage.width = 0;
@@ -1758,7 +1765,12 @@ export class RageLayerEngine implements RageLayerEngineApi {
    */
   private resize() {
     const { width, height } = this.overlay.measureWithout(() => this.docSize());
-    this.overlay.resize(width, height, this.opts.effectsPixelRatio);
+    this.overlay.resize(
+      width,
+      height,
+      this.opts.effectsPixelRatio,
+      this.capture.savedSnapshotPosition(width, height),
+    );
     this.fitPostFXToOverlay();
   }
 
@@ -1784,7 +1796,9 @@ export class RageLayerEngine implements RageLayerEngineApi {
   };
 
   private onVisibilityChange = () => {
-    if (!this.opts.pauseWhenHidden || this.disposed) return;
+    if (this.disposed) return;
+    if (!document.hidden) this.capture.resumeLiveRefresh();
+    if (!this.opts.pauseWhenHidden) return;
     const wasPaused = this.paused;
     this.pausedByVisibility = document.visibilityState === "hidden";
     this.applyPauseTransition(wasPaused);
