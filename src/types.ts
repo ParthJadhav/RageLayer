@@ -744,6 +744,7 @@ export type EngineEvent =
   | "dispose"
   | "statuschange"
   | "pausechange"
+  | "soundchange"
   | "historychange"
   | "error";
 

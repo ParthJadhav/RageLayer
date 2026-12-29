@@ -2882,6 +2882,22 @@ describe("sound", () => {
     expect(makeEngine({ soundEnabled: true }).sound.enabled).toBe(true);
   });
 
+  test("soundchange reports the new setting synchronously and only on changes", () => {
+    const engine = makeEngine();
+    const seen = [];
+    const off = engine.on("soundchange", () => seen.push(engine.sound.enabled));
+
+    engine.setSound(false);
+    engine.setSound(true);
+    expect(seen).toEqual([true]);
+    engine.setSound(true);
+    engine.setSound(false);
+    expect(seen).toEqual([true, false]);
+    off();
+    engine.setSound(true);
+    expect(seen).toEqual([true, false]);
+  });
+
   test("setSound toggles at runtime", () => {
     const engine = makeEngine();
     engine.setSound(true);

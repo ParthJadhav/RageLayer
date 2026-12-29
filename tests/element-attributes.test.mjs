@@ -41,6 +41,24 @@ test("repeated attributes keep the visitor's tool, mute choice and focused butto
   expect(element.shadowRoot.activeElement).toBe(focused);
 });
 
+test("the sound button reflects host changes and mutes on the next click", () => {
+  document.body.append(element);
+  const engine = element.rageLayerEngine;
+  const root = element.shadowRoot;
+  expect(root.querySelector('[aria-label="Enable sound"]').getAttribute("aria-pressed")).toBe(
+    "false",
+  );
+
+  engine.setSound(true);
+  const mute = root.querySelector('[aria-label="Mute sound"]');
+  expect(mute?.getAttribute("aria-pressed")).toBe("true");
+  mute.click();
+  expect(engine.sound.enabled).toBe(false);
+  expect(root.querySelector('[aria-label="Enable sound"]').getAttribute("aria-pressed")).toBe(
+    "false",
+  );
+});
+
 test("adding and removing sound updates the toolbar without losing focus or undo", () => {
   document.body.append(element);
   const engine = element.rageLayerEngine;

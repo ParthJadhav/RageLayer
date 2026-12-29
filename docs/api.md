@@ -106,6 +106,9 @@ engine.performanceSnapshot;     // latest PerformanceSnapshot
 engine.onPerformance(cb);       // subscribe to telemetry; returns unsubscribe fn
 ```
 
+`engine.on("soundchange", cb)` runs `cb` synchronously after `setSound()` changes
+`engine.sound.enabled`. Setting the same value again skips the callback.
+
 ### Wait for capture
 
 Before a scripted strike or export, wait for the current capture to finish.

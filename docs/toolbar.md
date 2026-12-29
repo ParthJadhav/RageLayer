@@ -169,6 +169,19 @@ element.innerHTML = toolbarIconSvg(TOOLBAR_ICONS.snapshot); // markup
 Shortcuts never fire while the visitor is typing in an input, textarea, select or contenteditable,
 mid-IME-composition, or holding a key down.
 
+### Host sound changes
+
+If your app calls `engine.setSound(true)` while the toolbar is open, the sound button
+immediately reads **Mute sound** and reports `aria-pressed="true"`. Clicking it or pressing
+`M` mutes the audio and returns the button to **Enable sound**.
+
+This example runs those steps on one toolbar. Try it again with **Enable from host**,
+then click the speaker.
+
+<div style="container-type:inline-size">
+  <iframe title="Live toolbar sound example" src="./sound-demo" loading="lazy" style="width:100%;height:clamp(460px, 1070px - 100cqw, 570px);border:1px solid var(--vp-c-divider);border-radius:12px"></iframe>
+</div>
+
 ## Using a tool without a pointer
 
 The built-in toolbars are keyboard-operable, but the canvas is a pointer surface, and the
