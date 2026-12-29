@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 import {
   afterAll,
   afterEach,
@@ -8,6 +9,15 @@ import {
   spyOn,
   test,
 } from "bun:test";
+||||||| 3f242f7
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { LiveContentSource, mutationTouchesCapture } from "../src/live.ts";
+import "./support/dom.mjs";
+=======
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { LiveContentSource, mutationTouchesCapture, twinOf } from "../src/live.ts";
+import "./support/dom.mjs";
+>>>>>>> d1ee275c9c0dce46061c9965592478dffcdf470b
 import { RageLayerEngine } from "../src/engine.ts";
 import { LiveContentSource, mutationTouchesCapture } from "../src/live.ts";
 import { flushResizeObservers, resetScroll, setViewport, stubRect } from "./support/dom.mjs";
@@ -66,6 +76,45 @@ describe("mutationTouchesCapture", () => {
     const { root } = makePage();
     const orphan = document.createElement("div");
     expect(mutationTouchesCapture(root, rejectIgnored, { target: orphan })).toBe(false);
+  });
+});
+
+describe("twinOf", () => {
+  test("finds an element's counterpart in a clone of the page", () => {
+    const root = document.createElement("div");
+    // The text and the comment count as well, or the second <p> would be missed.
+    root.innerHTML = "text<!-- note --><p>one</p> <section>more<p>two</p></section>";
+    const clone = root.cloneNode(true);
+    const [one, two] = root.querySelectorAll("p");
+
+    expect(twinOf(root, clone, root)).toBe(clone);
+    expect(twinOf(root, clone, one)).toBe(clone.querySelectorAll("p")[0]);
+    expect(twinOf(root, clone, two)).toBe(clone.querySelectorAll("p")[1]);
+  });
+
+  test("follows the DOM through forms with fields named parentNode and childNodes", () => {
+    const root = document.createElement("div");
+    root.innerHTML =
+      '<form><input name="parentNode"><input name="childNodes"><button></button></form>';
+    const clone = root.cloneNode(true);
+    // Model the named properties exposed on forms in Chrome.
+    const form = root.firstChild;
+    Object.defineProperty(form, "parentNode", { value: form.firstChild });
+    for (const node of [form, clone.firstChild]) {
+      Object.defineProperty(node, "childNodes", { value: node.firstChild.nextSibling });
+    }
+    expect(twinOf(root, clone, form.lastChild)).toBe(clone.firstChild.lastChild);
+  });
+
+  test("finds nothing for what is not in the clone", () => {
+    const root = document.createElement("div");
+    root.innerHTML = "<section></section>";
+    const clone = root.cloneNode(true);
+    const added = document.createElement("p");
+
+    expect(twinOf(root, clone, added)).toBeNull();
+    root.firstChild.append(added);
+    expect(twinOf(root, clone, added)).toBeNull();
   });
 });
 

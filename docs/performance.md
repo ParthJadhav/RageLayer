@@ -191,7 +191,10 @@ Both run in CI on every PR (short benchmark smoke + leak gate) — see
 
 - Canvas backing stores are capped at ~20M device pixels each (DPR steps down on tall pages);
   live mode keeps up to four document-sized canvases.
-- Capture height is bounded at 12,000 px; taller documents are truncated.
+- **Capture stops at 12,000 CSS pixels.** You can still scroll down and use links and buttons
+  that start at or below that point while RageLayer is open. If an element crosses the limit,
+  only its captured portion appears. RageLayer hides fixed and sticky elements that could cover
+  the capture unless they're in the browser's top layer or set their own `visibility: visible`.
 - `MAX_BODIES = 190` rigid chunks; bodies sleep when they settle, which is what keeps a
   hundred-piece heap free.
 - Particle budget 1400, flame budget 32, both scaled by the active quality profile.

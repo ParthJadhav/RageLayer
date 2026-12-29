@@ -2032,6 +2032,633 @@ const checks = [
     },
   },
   {
+    name: "content below the capture cap stays visible and clickable while open",
+    async run(run) {
+      const page = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;inset:0;width:400px;height:300px';
+        frame.srcdoc = '<!doctype html><html style="background:#fff"><style>.done{visibility:hidden}' +
+          '#inherited{visibility:inherit!important}#unset{visibility:unset!important}' +
+          'input:checked + button,#entry:valid + button{visibility:hidden}' +
+          '.lift{transform:translateY(-100px)}' +
+          '@keyframes rise{to{transform:translateY(-100px)}}.rise{animation:rise 1s linear forwards}' +
+          '@keyframes vanish{from{visibility:visible}to{visibility:hidden}}' +
+          '.vanish{animation:vanish 5s forwards}' +
+          '#delayed,#wrapper{visibility:visible;transition:visibility 0s 5s}' +
+          '#delayed.done,#wrapper.done{visibility:hidden}' +
+          '.invisible{visibility:hidden!important}.bar{top:0;height:20px;margin:0}</style>' +
+          '<body style="margin:0"><nav id="nav" class="bar" style="position:fixed">Nav</nav><article>' +
+          '<div id="header" class="bar" style="position:sticky">Header</div>' +
+          // Ends above the cap, so its last rows are cut off, though they measure below it.
+          '<div style="position:absolute;left:200px;top:11000px;width:80px;height:400px;overflow:auto">' +
+          '<div style="height:1500px"></div><a id="row" href="#">Row</a>' +
+          '<a id="virtual" href="#" style="position:absolute;top:1550px">Virtual</a></div>' +
+          // Cuts nothing off here: the menu is placed against the page.
+          '<div style="height:20px;overflow:hidden">' +
+          '<a id="menu" href="#" style="position:absolute;left:200px;top:12700px">Menu</a></div>' +
+          // The field named "children" shadows the form's own property.
+          '<form style="margin:0"><input name="children">' +
+          '<p id="above" style="margin:0;height:12500px">Above</p>' +
+          '<button id="below" style="display:block;height:40px;visibility:inherit">Below</button></form>' +
+          '<button id="inherited">Inherited</button><button id="unset">Unset</button>' +
+          '<input id="check" type="checkbox"><button id="choice">Choice</button>' +
+          '<input id="entry" required><button id="hint">Hint</button>' +
+          '<div id="panel" style="position:absolute;top:11800px;left:220px;height:600px;overflow:auto">' +
+          '<div style="height:300px"></div><button id="inside">Inside</button><div style="height:600px"></div></div>' +
+          '<div style="position:absolute;top:12050px;left:100px;width:40px;height:40px;transform:rotate(90deg)">' +
+          '<button id="turned" style="display:block;width:40px;height:40px;transform:translateX(0px)">T</button></div>' +
+          // Starts below the cap, but what sticks out of it still shows.
+          '<div style="position:absolute;top:12050px;left:150px;height:40px;overflow:clip;overflow-clip-margin:150px">' +
+          '<button id="margin" style="position:relative;top:-100px">Margin</button></div>' +
+          '<div id="fading" style="position:absolute;top:11950px;left:260px;padding-top:550px">' +
+          '<button id="faded">Fade</button></div>' +
+          '<div id="wrapper" style="position:absolute;top:11950px;left:300px;padding-top:100px">' +
+          '<button id="dismiss">Dismiss</button></div>' +
+          '<svg style="position:absolute;top:11900px;left:350px" width="30" height="700">' +
+          '<rect id="tile" y="600" width="30" height="30"/></svg>' +
+          '<footer style="position:absolute;top:12050px">' +
+          '<button id="scripted">Slide</button>' +
+          '<button id="offset" style="position:absolute;top:0;left:160px">Offset</button>' +
+          '<button id="moving" style="transition:transform 1s linear">Move</button>' +
+          '<button id="animated">Rise</button><span id="delayed">Notice</span></footer>' +
+          '<p id="hidden" style="visibility:hidden">Hidden by the page</p>' +
+          '<button id="more" style="transition:all .15s">Load more</button>' +
+          '<h2 id="heading" class="bar" style="position:sticky">Heading</h2>' +
+          '<p id="important" class="invisible" style="visibility:inherit!important">Important</p>' +
+          '<site-nav><template shadowrootmode="open"><nav style="position:fixed;left:200px;top:0"><slot></slot></nav>' +
+          '</template><a id="home" href="#">Home</a></site-nav>' +
+          '<div>Footer<p id="chat" style="position:fixed;right:0;bottom:0">Chat</p>' +
+          '<p id="toast" style="position:fixed;left:0;bottom:0">Saved</p>' +
+          // Measures nothing itself, as all it holds is placed against it.
+          '<div style="position:fixed;right:20px;bottom:60px">' +
+          '<button id="help" style="position:absolute;right:0;bottom:0">Help</button></div>' +
+          '<a id="corner" href="#" style="position:absolute;right:0;top:0">Corner</a>' +
+          '<button id="raised" style="position:relative;top:-1500px">Raised</button></div>' +
+          // Moved up as far, but its box cuts that off.
+          '<div style="height:20px;overflow:hidden">' +
+          '<p id="slides" style="margin:0;height:1520px;transform:translateY(-1500px)">Slides</p></div>' +
+          '<div style="height:1000px"></div></article>' +
+          // All it has below the cap is this button.
+          '<web-app style="position:absolute;top:0;right:0;width:100px;height:13500px">' +
+          '<template shadowrootmode="open"><style>.done{visibility:hidden}</style>' +
+          '<button style="position:absolute;top:13400px">Send</button></template></web-app></body></html>';
+        document.documentElement.append(frame);
+        try {
+          await new Promise((resolve) => (frame.onload = resolve));
+          const win = frame.contentWindow;
+          const doc = frame.contentDocument;
+          // A plain XML node has no inline style to keep it visible with.
+          const note = doc.createElementNS('urn:x', 'note');
+          note.textContent = 'Note';
+          doc.querySelector('article').append(note);
+          const notice = doc.createElement('div');
+          notice.style.cssText = 'position:absolute;top:200px;transition:visibility 0s 1000s';
+          notice.textContent = 'Saved';
+          doc.body.append(notice);
+          notice.getBoundingClientRect();
+          notice.style.visibility = 'hidden';
+          const [dismissal] = notice.getAnimations();
+          const script = doc.createElement('script');
+          script.type = 'module';
+          script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
+            "window.engine = mountRageLayer({ initialTool: null }); await engine.whenReady(); window.done = true;";
+          doc.head.append(script);
+          const settle = async (ready) => {
+            const deadline = performance.now() + 30000;
+            while (!ready() && performance.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+          };
+          await settle(() => win.done);
+
+          const see = (id) => win.getComputedStyle(doc.getElementById(id)).visibility;
+          const hit = (id) => {
+            const el = doc.getElementById(id);
+            el.scrollIntoView({ block: 'center', behavior: 'instant' });
+            const box = el.getBoundingClientRect();
+            return doc.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2) === el;
+          };
+          const open = {
+            dismissal: dismissal?.playState,
+            above: see('above'),
+            below: see('below'),
+            hidden: see('hidden'),
+            more: see('more'),
+            important: see('important'),
+            inherited: hit('inherited') && hit('unset'),
+            moving: hit('moving'),
+            margin: see('margin'),
+            boxed: ['row', 'virtual', 'menu'].map(see),
+            hit: hit('below'),
+          };
+
+          const offset = doc.getElementById('offset');
+          const shifted = [see('offset')];
+          offset.style.marginTop = '-100px';
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          shifted.push(see('offset'));
+
+          const turned = doc.getElementById('turned');
+          const turning = [see('turned')];
+          for (const x of [-100, 0]) {
+            turned.style.transform = 'translateX(' + x + 'px)';
+            await new Promise((resolve) => setTimeout(resolve, 350));
+            turning.push(see('turned'));
+          }
+
+          const fading = doc.getElementById('fading');
+          fading.classList.add('vanish');
+          const [vanish] = fading.getAnimations();
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          const faded = [see('faded')];
+          vanish.finish();
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          faded.push(see('faded'));
+
+          const clip = doc.getElementById('slides').parentElement;
+          const clipping = [see('slides')];
+          for (const overflow of ['visible', 'hidden']) {
+            clip.style.overflow = overflow;
+            await new Promise((resolve) => setTimeout(resolve, 350));
+            clipping.push(see('slides'));
+          }
+          const choice = [see('choice')];
+          for (let i = 0; i < 2; i++) {
+            doc.getElementById('check').click();
+            await new Promise((resolve) => setTimeout(resolve, 350));
+            choice.push(see('choice'));
+          }
+
+          const wrapper = doc.getElementById('wrapper');
+          wrapper.classList.add('done');
+          const [hide] = wrapper.getAnimations();
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          const dismissed = [see('dismiss')];
+          hide.finish();
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          dismissed.push(see('dismiss'));
+
+          const tile = doc.getElementById('tile');
+          const svg = [see('tile')];
+          tile.setAttribute('visibility', 'hidden');
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          svg.push(see('tile'));
+
+          const scripted = doc.getElementById('scripted');
+          const slide = scripted.animate([{transform:'translateY(0)'},{transform:'translateY(-100px)'}],
+            {duration:1000,fill:'forwards'});
+          await settle(() => scripted.getBoundingClientRect().top + win.scrollY < 11990);
+          const sliding = see('scripted');
+          await slide.finished;
+          slide.cancel();
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          const returned = see('scripted');
+
+          const moving = doc.getElementById('moving');
+          moving.classList.add('lift');
+          const animations = moving.getAnimations();
+          await settle(() => moving.getBoundingClientRect().top + win.scrollY < 11990);
+          const crossing = see('moving');
+          await Promise.all(animations.map((animation) => animation.finished));
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          const lifted = see('moving');
+
+          const animated = doc.getElementById('animated');
+          const delayed = doc.getElementById('delayed');
+          delayed.classList.add('done');
+          const [pending] = delayed.getAnimations();
+          animated.classList.add('rise');
+          const [rise] = animated.getAnimations();
+          await settle(() => animated.getBoundingClientRect().top + win.scrollY < 11990);
+          const rising = see('animated');
+          await rise.finished;
+          const risen = see('animated');
+          const pendingState = pending?.playState;
+          const panel = doc.getElementById('panel');
+          const scrolled = [see('inside')];
+          for (const top of [200, 0]) {
+            panel.scrollTop = top;
+            await new Promise((resolve) => win.requestAnimationFrame(() => win.requestAnimationFrame(resolve)));
+            scrolled.push(see('inside'));
+          }
+
+          const entry = doc.getElementById('entry');
+          entry.focus({ preventScroll: true });
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          const hint = [see('hint')];
+          for (const value of ['valid', '']) {
+            entry.value = value;
+            entry.dispatchEvent(new win.InputEvent('input', { bubbles: true }));
+            await new Promise((resolve) => setTimeout(resolve, 350));
+            hint.push(see('hint'));
+          }
+
+          // Infinite scroll: the capped size does not change, so nothing is
+          // captured again. The last batch hides its button. Neither element's
+          // own transition may pass for the page hiding or showing it.
+          const layer = win.engine.contentLayer;
+          const card = doc.createElement('div');
+          card.id = 'card';
+          card.textContent = 'Added later';
+          card.style.cssText = 'height:40px;transition:all 1s';
+          doc.querySelector('article').append(card);
+          doc.getElementById('more').classList.add('done');
+          // Far enough down for both sticky elements to be stuck.
+          win.scrollTo({ top: 13000, behavior: 'instant' });
+          await settle(() => see('card') === 'visible');
+          const added = {
+            card: see('card'),
+            more: see('more'),
+            heading: see('heading'),
+            bars: ['nav', 'header', 'chat', 'help', 'home', 'corner', 'raised'].map(see),
+            slides: see('slides'),
+            hit: hit('card'),
+            kept: win.engine.contentLayer === layer,
+          };
+
+          // Hidden by a class alone, and shown again. No size changes, and what
+          // is typed below the cap keeps its focus.
+          doc.getElementById('below').focus({ preventScroll: true });
+          doc.getElementById('card').classList.add('done');
+          await settle(() => see('card') === 'hidden');
+          const restyled = [see('card')];
+          doc.getElementById('card').classList.remove('done');
+          await settle(() => see('card') === 'visible');
+          restyled.push(see('card'), doc.activeElement.id);
+
+          // The same for an inline style around what is below the cap, and then
+          // for a button that is alone in its shadow root.
+          const send = doc.querySelector('web-app').shadowRoot.querySelector('button');
+          const article = doc.querySelector('article');
+          const both = () => win.getComputedStyle(send).visibility + ' ' + see('below');
+          const toggled = [];
+          for (const [toggle, expected] of [
+            [() => (article.style.visibility = 'hidden'), 'visible hidden'],
+            [() => (article.style.visibility = ''), 'visible visible'],
+            [() => send.classList.add('done'), 'hidden visible'],
+            [() => send.classList.remove('done'), 'visible visible'],
+          ]) {
+            toggle();
+            await settle(() => both() === expected);
+            toggled.push(both());
+          }
+
+          const form = doc.querySelector('form');
+          const field = doc.createElement('input');
+          field.name = 'getAttribute';
+          field.type = 'hidden';
+          form.append(field);
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          form.classList.add('done');
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          const formHidden = see('below');
+
+          // The page dismisses its toast before the layer closes.
+          doc.getElementById('toast').style.visibility = 'hidden';
+          win.engine.dispose();
+          const inline = (id) => doc.getElementById(id).style.visibility;
+          return {
+            open,
+            added,
+            restyled,
+            toggled,
+            svg,
+            sliding,
+            returned,
+            lifted,
+            rising,
+            risen,
+            pendingState,
+            shifted,
+            turning,
+            faded,
+            clipping,
+            choice,
+            hint,
+            dismissed,
+            crossing,
+            scrolled,
+            formHidden,
+            restored: ['inherited', 'unset', 'moving'].map(inline),
+            untouched: ['turned', 'margin', 'faded'].map(inline),
+            closed: [doc.body.style.visibility, inline('below'), inline('hidden'), inline('more'), inline('card')],
+            around: [article.style.visibility, send.style.visibility],
+            over: ['chat', 'help', 'home', 'corner', 'raised', 'toast'].map(inline),
+            boxed: ['row', 'virtual', 'menu'].map(inline),
+            important: doc.getElementById('important').style.cssText,
+            heading: doc.getElementById('heading').style.cssText,
+          };
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      assert(page.open.above === "hidden", "the captured part of the page was not hidden");
+      assert(
+        page.open.dismissal === "running",
+        "capture finished the page's visibility transition",
+      );
+      assert(page.open.below === "visible", "content below the cap was hidden");
+      assert(page.open.hit, "content below the cap could not be clicked");
+      assert(page.open.hidden === "hidden", "content the page hides was revealed");
+      assert(page.open.more === "visible", "the button below the cap was hidden");
+      assert(page.open.inherited, "important stylesheet inheritance hid a button below the cap");
+      assert(page.shifted.join() === "visible,hidden", "a negative margin exposed a button");
+      assert(page.open.margin === "hidden", "a clip margin exposed a button over the copy");
+      assert(
+        page.turning.join() === "visible,hidden,visible",
+        "a horizontal move in a rotated parent exposed a button",
+      );
+      assert(page.faded.join() === "visible,hidden", "keyframes that hide a wrapper were ignored");
+      assert(page.clipping.join() === "visible,hidden,visible", "overflow changes exposed slides");
+      assert(page.hint.join() === "visible,hidden,visible", "input validity was ignored");
+      assert(page.choice.join() === "visible,hidden,visible", "checkbox visibility was ignored");
+      assert(
+        page.dismissed.join() === "visible,hidden",
+        "a dismissed wrapper left a button visible",
+      );
+      assert(page.svg.join() === "visible,hidden", "SVG visibility changes were ignored");
+      assert(
+        page.sliding === "hidden" && page.returned === "visible",
+        "scripted motion lost track of a button",
+      );
+      assert(page.crossing === "hidden", "a moving button showed over the copy mid-transition");
+      assert(page.rising === "hidden" && page.risen === "hidden", "keyframes exposed a button");
+      assert(page.pendingState === "running", "a recheck finished the page's delayed dismissal");
+      assert(page.scrolled.join() === "visible,hidden,visible", "inner scrolling exposed a button");
+      assert(page.formHidden === "hidden", "a named field prevented hiding the form");
+      assert(page.open.moving && page.lifted === "hidden", "a button crossed onto the copy");
+      assert(page.restored.join() === ",,", "the buttons kept inline visibility after close");
+      assert(page.untouched.join() === ",,", "buttons moved over the copy kept inline visibility");
+      assert(page.open.important === "visible", "a stylesheet rule hid an important inline value");
+      assert(
+        page.open.boxed.join() === "hidden,hidden,visible",
+        `two rows cut off above the cap and a menu that is not were "${page.open.boxed}"`,
+      );
+      assert(page.added.card === "visible", "content added below the cap stayed hidden");
+      assert(page.added.more === "hidden", "a button the page hid while open stayed visible");
+      assert(page.added.heading === "visible", "a sticky heading below the cap was hidden");
+      assert(
+        page.added.bars.join() === "hidden,hidden,hidden,hidden,hidden,hidden,hidden",
+        `elements that lie over the captured page were "${page.added.bars}"`,
+      );
+      assert(page.added.slides === "visible", "content clipped to below the cap was hidden");
+      assert(page.added.hit, "content added below the cap could not be clicked");
+      assert(page.added.kept, "adding content below the cap threw the capture away");
+      assert(
+        page.restyled.join() === "hidden,visible,below",
+        `hiding by class and showing again, with focus kept, gave "${page.restyled}"`,
+      );
+      assert(
+        page.toggled.join() === "visible hidden,visible visible,hidden visible,visible visible",
+        `hiding and showing the article, then a lone button, gave "${page.toggled}"`,
+      );
+      assert(page.around.join() === ",", `they came back as "${page.around}"`);
+      assert(
+        page.closed.join() === ",inherit,hidden,,",
+        `inline visibility came back as "${page.closed}"`,
+      );
+      assert(
+        page.over.join() === ",,,,,hidden",
+        `elements that lie over the captured page came back as "${page.over}"`,
+      );
+      assert(page.boxed.join() === ",,", `the rows and the menu came back as "${page.boxed}"`);
+      assert(
+        page.important === "visibility: inherit !important;",
+        `the important inline value came back as "${page.important}"`,
+      );
+      assert(
+        page.heading === "position: sticky;",
+        `the sticky heading came back as "${page.heading}"`,
+      );
+    },
+  },
+  {
+    name: "the custom element stays usable in a footer below the capture cap",
+    async run(run) {
+      await browser.cdp.send(
+        "Input.dispatchMouseEvent",
+        { type: "mouseMoved", x: 150, y: 150 },
+        browser.sessionId,
+      );
+      const page = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;inset:0;z-index:2147483647;width:800px;height:600px';
+        // A body no taller than the screen, whose overflow is the viewport's.
+        frame.srcdoc = '<!doctype html><html style="height:100%">' +
+          '<body style="margin:0;background:#fff;height:100%;overflow-x:hidden">' +
+          '<style>#help{position:fixed;top:0;display:none}footer:hover #help{display:block}</style>' +
+          '<nav style="position:fixed"><dialog id="outside">Log in</dialog></nav>' +
+          '<div id="tip" popover="manual">Tip</div>' +
+          '<style>article:hover > button { visibility:hidden }</style>' +
+          '<p style="margin:0;height:11900px">Article</p>' +
+          '<article style="padding-top:600px">' +
+          '<button id="share">Share</button>' +
+          // Its transition must not pass for the chat showing itself.
+          '<footer style="height:1000px;transition:all .15s"><button>Destroy this page</button>' +
+          '<style>#float{position:fixed;top:0;left:0;width:0;height:0}#float::before{content:"Help"}</style>' +
+          '<a id="float" href="#help"></a><button id="help">Help</button>' +
+          '<select><option id="option">English</option><option>Deutsch</option></select>' +
+          '<div id="menu" hidden><button id="item">Item</button></div>' +
+          '<rage-layer></rage-layer><dialog id="inside">Sign up</dialog>' +
+          '<p id="chat" style="position:fixed;right:0;top:0">Chat</p></footer></article></body></html>';
+        document.documentElement.append(frame);
+        try {
+          await new Promise((resolve) => (frame.onload = resolve));
+          const win = frame.contentWindow;
+          const doc = frame.contentDocument;
+          const script = doc.createElement('script');
+          script.type = 'module';
+          script.textContent = "import '/dist/element/index.js';" +
+            "await document.querySelector('rage-layer').rageLayerEngine.whenReady(); window.done = true;";
+          doc.head.append(script);
+          const deadline = performance.now() + 30000;
+          while (!win.done && performance.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          // Past the footer's transition.
+          await new Promise((resolve) => setTimeout(resolve, 300));
+
+          const see = (el) => win.getComputedStyle(el).visibility;
+          const help = doc.getElementById('help');
+          const share = doc.getElementById('share');
+          const sharing = [see(share)];
+          // A closed menu has to take focus as soon as the page opens it.
+          const item = doc.getElementById('item');
+          const controls = [see(doc.getElementById('option')), see(item)];
+          item.parentElement.hidden = false;
+          item.focus({ preventScroll: true });
+          controls.push(doc.activeElement.id);
+          item.parentElement.hidden = true;
+          win.scrollTo(0, 12500);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          const hover = [win.getComputedStyle(help).display, see(help)];
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          sharing.push(see(share));
+          win.scrollTo(0, 0);
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          sharing.push(see(share));
+          // What a click in the footer can put on top of everything. A hidden
+          // modal would leave the toolbar inert, with nothing to close.
+          const onTop = [];
+          for (const id of ['inside', 'outside', 'tip']) {
+            const box = doc.getElementById(id);
+            if (box.popover) box.showPopover();
+            else box.showModal();
+            // Past the look at the page that opening it brings about.
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            const { left, top, width, height } = box.getBoundingClientRect();
+            const hit = doc.elementFromPoint(left + width / 2, top + height / 2) === box;
+            onTop.push(see(box) + ' ' + hit);
+            if (box.popover) box.hidePopover();
+            else box.close();
+          }
+
+          const element = doc.querySelector('rage-layer');
+          const button = element.shadowRoot.querySelector('button');
+          const box = button.getBoundingClientRect();
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          const open = {
+            article: see(doc.querySelector('p')),
+            footer: see(doc.querySelector('footer')),
+            chat: see(doc.getElementById('chat')),
+            floating: win.getComputedStyle(doc.getElementById('float'), '::before').visibility,
+            toolbar: see(element),
+            button: see(button),
+            hit: button.contains(element.shadowRoot.elementFromPoint(x, y)),
+          };
+          element.remove();
+          const inline = (el) => el.style.visibility;
+          return {
+            open,
+            onTop,
+            hover,
+            sharing,
+            controls,
+            closed: [doc.body, doc.querySelector('footer'), doc.getElementById('chat'), element, help].map(inline),
+            around: ['inside', 'outside', 'tip'].map((id) => inline(doc.getElementById(id))),
+          };
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      assert(page.open.article === "hidden", "the captured part of the page was not hidden");
+      assert(page.open.footer === "visible", "the footer below the cap was hidden");
+      assert(page.open.toolbar === "visible", "the toolbar in the footer was hidden");
+      assert(page.open.button === "visible", "the toolbar's buttons were hidden");
+      assert(page.open.hit, "the toolbar's buttons could not be clicked");
+      assert(page.open.floating === "hidden", "a generated link appeared over the copy");
+      assert(page.open.chat === "hidden", "a fixed element in the footer lay under the copy");
+      assert(
+        page.onTop.join() === "visible true,visible true,visible true",
+        `two dialogs and a popover opened from below the cap were "${page.onTop}"`,
+      );
+      assert(
+        page.controls.join() === "visible,visible,item",
+        `a closed select, a closed menu and focus in it gave "${page.controls}"`,
+      );
+      assert(page.hover.join() === "block,hidden", `hovering the footer gave "${page.hover}"`);
+      assert(
+        page.sharing.join() === "visible,hidden,visible",
+        `hovering and leaving the article gave "${page.sharing}"`,
+      );
+      assert(page.closed.join() === ",,,,", `inline visibility came back as "${page.closed}"`);
+      assert(page.around.join() === ",,", `the dialogs and popover came back as "${page.around}"`);
+    },
+  },
+  {
+    name: "links with a transition stay hidden under the copy while a tall page keeps changing",
+    async run(run) {
+      const page = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;inset:0;width:400px;height:600px';
+        frame.srcdoc = '<!doctype html><html style="background:#fff"><style>' +
+          'a,button,section{transition:all .3s}</style><body style="margin:0;height:14000px">' +
+          '<a id="buy" href="#buy" style="position:absolute;top:200px">Buy</a>' +
+          // Each of these passes its own late change on to what is inside it.
+          '<section style="position:absolute;top:300px"><section><a id="nested" href="#">Nested</a>' +
+          '</section></section>' +
+          '<site-nav style="position:absolute;top:400px"><template shadowrootmode="open">' +
+          '<style>a{transition:all .3s}</style><a href="#">Home</a></template></site-nav>' +
+          '<div id="own" style="position:absolute;top:500px;transition:visibility 0s 1000s">Own</div>' +
+          '<div id="ticker" style="position:absolute;top:100px">Ticker</div>' +
+          '<button id="below" style="position:absolute;top:12500px">Below</button></body></html>';
+        document.documentElement.append(frame);
+        let timer = 0;
+        try {
+          await new Promise((resolve) => (frame.onload = resolve));
+          const win = frame.contentWindow;
+          const doc = frame.contentDocument;
+          const own = doc.getElementById('own');
+          own.getBoundingClientRect();
+          own.style.visibility = 'hidden';
+          const [dismissal] = own.getAnimations();
+          const script = doc.createElement('script');
+          script.type = 'module';
+          script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
+            "window.engine = mountRageLayer({ initialTool: null }); await engine.whenReady(); window.done = true;";
+          doc.head.append(script);
+          const deadline = performance.now() + 30000;
+          while (!win.done && performance.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          const below = doc.getElementById('below');
+          below.focus({ preventScroll: true });
+          // Past the transitions of hiding the page for the first time.
+          await new Promise((resolve) => setTimeout(resolve, 1200));
+
+          let looks = 0;
+          const enter = win.engine.capture.enterContentMode;
+          win.engine.capture.enterContentMode = function (...args) {
+            looks++;
+            return enter.apply(this, args);
+          };
+          let y = 0;
+          timer = setInterval(() => {
+            doc.getElementById('ticker').style.transform = 'translateY(' + (++y % 50) + 'px)';
+          }, 16);
+          const links = [
+            doc.getElementById('buy'),
+            doc.getElementById('nested'),
+            doc.querySelector('site-nav').shadowRoot.querySelector('a'),
+          ];
+          const exposed = new Set();
+          let steady = true;
+          const end = performance.now() + 1500;
+          while (performance.now() < end) {
+            await new Promise((resolve) => win.requestAnimationFrame(resolve));
+            for (const link of links) {
+              const box = link.getBoundingClientRect();
+              const target = link.getRootNode().elementFromPoint(box.left + 2, box.top + 2);
+              if (win.getComputedStyle(link).visibility !== 'hidden' || target === link) {
+                exposed.add(link.textContent);
+              }
+            }
+            steady &&= win.getComputedStyle(below).visibility === 'visible';
+          }
+          const result = {
+            looks,
+            exposed: [...exposed].join(),
+            steady,
+            focus: doc.activeElement.id,
+            dismissal: dismissal?.playState,
+          };
+          win.engine.dispose();
+          return { ...result, closed: doc.body.style.visibility + below.style.visibility };
+        } finally {
+          clearInterval(timer);
+          frame.remove();
+        }
+      })()`);
+      assert(page.looks > 2, `the changing page was only looked at ${page.looks} times`);
+      assert(page.exposed === "", `links showed under the copy: ${page.exposed}`);
+      assert(page.steady, "a button below the cap flickered");
+      assert(page.focus === "below", "a button below the cap lost its focus");
+      assert(page.dismissal === "running", "a recheck finished the page's own transition");
+      assert(page.closed === "", `inline visibility came back as "${page.closed}"`);
+    },
+  },
+  {
     name: "opening does not move a page whose first margin collapses through the body",
     async run(run) {
       const top = await run(`(async () => {

@@ -206,6 +206,14 @@ function installMissingGlobals() {
   globalThis.matchMedia = matchMedia;
   if (typeof globalThis.window === "object") globalThis.window.matchMedia = matchMedia;
 
+  // happy-dom looks this up on the element, where a form's named field can shadow it.
+  const { getBoundingClientRect, getClientRects } = globalThis.Element.prototype;
+  globalThis.Element.prototype.getClientRects = function () {
+    return typeof this.getBoundingClientRect === "function"
+      ? getClientRects.call(this)
+      : [getBoundingClientRect.call(this)];
+  };
+
   installComputedStyleDefaults();
 }
 
