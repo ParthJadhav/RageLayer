@@ -30,22 +30,10 @@ import {
   RAGELAYER_IGNORE_ATTR,
   resolvePageBackdrop,
 } from "./capture";
-<<<<<<< HEAD
 import { ContentLayer, snapshotMatches, staleLiveSurfaces } from "./content";
 import { documentRect, harvestElements, type PageElement } from "./elements";
-import { firstRepaint, hideLiveRoot, LiveContentSource, supportsLiveCapture } from "./live";
-import { isTransformed, type Overlay } from "./overlay";
-||||||| 3f242f7
-import { ContentLayer } from "./content";
-import { harvestElements, type PageElement } from "./elements";
-import { firstRepaint, hideLiveRoot, LiveContentSource, supportsLiveCapture } from "./live";
-import type { Overlay } from "./overlay";
-=======
-import { ContentLayer } from "./content";
-import { harvestElements, type PageElement } from "./elements";
 import { firstRepaint, hideLiveRoot, LiveContentSource, supportsLiveCapture, twinOf } from "./live";
-import type { Overlay } from "./overlay";
->>>>>>> d1ee275c9c0dce46061c9965592478dffcdf470b
+import { isTransformed, type Overlay } from "./overlay";
 import type { PerfCounterSink } from "./perf-counters";
 import { makeSelectFilter, mayCopyStyles } from "./snapshot-select";
 import { DEFAULT_SURFACE_PARAMS, type SurfaceParams } from "./surface";
@@ -216,7 +204,6 @@ function makeSnapshotFilter(root: HTMLElement) {
   };
 }
 
-<<<<<<< HEAD
 /** Elements that draw something of their own, whatever their styles say. */
 const PAINTS_ITSELF =
   /^(AUDIO|CANVAS|EMBED|IFRAME|IMG|INPUT|METER|OBJECT|PROGRESS|SELECT|TEXTAREA|VIDEO)$/;
@@ -282,8 +269,8 @@ function containsFixed(style: CSSStyleDeclaration): boolean {
 function bodyPosition(): { x: number; y: number } {
   const { x, y } = documentRect(document.body, window.scrollX, window.scrollY);
   return { x, y };
-||||||| 3f242f7
-=======
+}
+
 // Width changes can affect height through wrapping or aspect-ratio.
 const movesSiblings = (property: string) =>
   /^border(?:-[a-z]+)*-width$/.test(property) ||
@@ -417,7 +404,6 @@ function mayRestyle(
     // SVG attributes can drive CSS selectors too. Only skip path animation on the same side.
     (name !== "d" || (target as Element).localName !== "path" || crossed(target as Element))
   );
->>>>>>> d1ee275c9c0dce46061c9965592478dffcdf470b
 }
 
 export class CaptureController {
@@ -432,24 +418,6 @@ export class CaptureController {
   /** False when the host asked for `surface: false` — mount the 2D canvas raw. */
   private readonly shading: boolean;
   private root: HTMLElement | null;
-<<<<<<< HEAD
-  private previousRootVisibility: string | null = null;
-  private capturedBodyAt: Overlay["bodyAt"] = null;
-  private snapshotAt: Overlay["bodyAt"] = null;
-  /** How far the saved snapshot is from where it was taken, in device pixels. */
-  private movedBy = { x: 0, y: 0 };
-  /** The text mask as it was captured. Moves start from it, as from `originalBase`. */
-  private textMask: HTMLCanvasElement | null = null;
-  private elements: PageElement[] = [];
-  private elementSources = new WeakMap<PageElement, HTMLElement>();
-  /** Painted boxes of the capture that don't follow the body's margins. */
-  private fixedBoxes = new Map<Element, Box>();
-  private originalBase: HTMLCanvasElement | null = null;
-  /** Checkpoint canvases still reachable through undo or redo. */
-  readonly snapshots = new Set<HTMLCanvasElement>();
-||||||| 3f242f7
-  private previousRootVisibility: string | null = null;
-=======
   private previousRootVisibility: Inline | null = null;
   /**
    * What was written to show the content below the cap but nothing over the copy.
@@ -480,7 +448,19 @@ export class CaptureController {
   private moveFrame = 0;
   private animationTimer = 0;
   private restyleTimer = 0;
->>>>>>> d1ee275c9c0dce46061c9965592478dffcdf470b
+  private capturedBodyAt: Overlay["bodyAt"] = null;
+  private snapshotAt: Overlay["bodyAt"] = null;
+  /** How far the saved snapshot is from where it was taken, in device pixels. */
+  private movedBy = { x: 0, y: 0 };
+  /** The text mask as it was captured. Moves start from it, as from `originalBase`. */
+  private textMask: HTMLCanvasElement | null = null;
+  private elements: PageElement[] = [];
+  private elementSources = new WeakMap<PageElement, HTMLElement>();
+  /** Painted boxes of the capture that don't follow the body's margins. */
+  private fixedBoxes = new Map<Element, Box>();
+  private originalBase: HTMLCanvasElement | null = null;
+  /** Checkpoint canvases still reachable through undo or redo. */
+  readonly snapshots = new Set<HTMLCanvasElement>();
   private capturing = false;
   private refreshing = false;
   private refreshTimer = 0;
@@ -757,7 +737,8 @@ export class CaptureController {
     if (this.disposed || !this.layer) return;
     const next = this.host.docSize();
     if (this.layer.width === next.width && this.layer.height === next.height) {
-<<<<<<< HEAD
+      // The capped size also hides growth below the cap (infinite scroll).
+      this.lookAgain();
       if (!this.bodyMoved()) return;
       // A live refresh can move the page without losing the existing wounds.
       if (this.layer.live) {
@@ -776,12 +757,6 @@ export class CaptureController {
         this.capturedBodyAt = bodyAt;
         return;
       }
-||||||| 3f242f7
-    if (this.layer.width === next.width && this.layer.height === next.height) return;
-=======
-      // The capped size also hides growth below the cap (infinite scroll).
-      return this.lookAgain();
->>>>>>> d1ee275c9c0dce46061c9965592478dffcdf470b
     }
     clearTimeout(this.refreshTimer);
     this.exitContentMode();
@@ -789,7 +764,6 @@ export class CaptureController {
     void this.capture();
   }
 
-<<<<<<< HEAD
   /** Move pristine pixels in the snapshot and its undo entries. Wounds and
    * marks differ from the pristine base and stay in document coordinates. */
   private moveSnapshot(dx: number, dy: number) {
@@ -1007,8 +981,7 @@ export class CaptureController {
     this.originalBase.width = this.originalBase.height = 0;
     this.originalBase = null;
   }
-||||||| 3f242f7
-=======
+
   /** Wait at least 250 ms between checks, as each walks the whole page. */
   private lookAgainSoon = () => {
     this.restyleTimer ||= window.setTimeout(this.lookAgain, 250);
@@ -1127,7 +1100,6 @@ export class CaptureController {
     this.exitContentMode();
     this.enterContentMode(true);
   };
->>>>>>> d1ee275c9c0dce46061c9965592478dffcdf470b
 
   dispose() {
     this.releaseOriginalBase();

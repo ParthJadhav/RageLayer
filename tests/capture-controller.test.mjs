@@ -2749,6 +2749,41 @@ describe("content below the capture cap", () => {
     expect(added.style.visibility).toBe("");
   });
 
+  test.each(["snapshot", "live"])(
+    "shows up when the page grows as its positioned body moves, damage kept (%s)",
+    (mode) => {
+      const { controller, overlay, events } = makeTallController();
+      const refreshes = [];
+      controller.refresh = async () => refreshes.push(visibilityOf(document.body));
+      overlay.bodyAt = { x: 0, y: 0 };
+      controller.capturedBodyAt = controller.snapshotAt = overlay.bodyAt;
+      const layer = controller.content;
+      layer.live = mode === "live";
+      layer.markSurface(10, 10, 10);
+      controller.enterContentMode();
+
+      const added = addBlock(BELOW);
+      const raised = addBlock(BELOW + 200);
+      overlay.bodyAt = { x: 40, y: 0 };
+      controller.recaptureAfterReflow();
+      expect(visibilityOf(added)).toBe("visible");
+      expect(visibilityOf(raised)).toBe("visible");
+      // The body can carry content back over the copy as well.
+      stubRect(raised, { x: 0, y: 200, width: WIDTH, height: 100 });
+      overlay.bodyAt = { x: 80, y: 0 };
+      controller.recaptureAfterReflow();
+      expect(visibilityOf(raised)).toBe("hidden");
+
+      expect(controller.content).toBe(layer);
+      expect(layer.damaged).toBe(true);
+      expect(events.statuses).toHaveLength(0);
+      // The live copy is taken with the page hidden again.
+      expect(refreshes).toEqual(mode === "live" ? ["hidden", "hidden"] : []);
+      controller.dispose();
+      expect(added.style.visibility).toBe("");
+    },
+  );
+
   test("shows up when a transition is still holding it hidden", () => {
     const { controller } = makeTallController();
     controller.enterContentMode();

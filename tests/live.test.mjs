@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 import {
   afterAll,
   afterEach,
@@ -9,17 +8,8 @@ import {
   spyOn,
   test,
 } from "bun:test";
-||||||| 3f242f7
-import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { LiveContentSource, mutationTouchesCapture } from "../src/live.ts";
-import "./support/dom.mjs";
-=======
-import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { LiveContentSource, mutationTouchesCapture, twinOf } from "../src/live.ts";
-import "./support/dom.mjs";
->>>>>>> d1ee275c9c0dce46061c9965592478dffcdf470b
 import { RageLayerEngine } from "../src/engine.ts";
-import { LiveContentSource, mutationTouchesCapture } from "../src/live.ts";
+import { LiveContentSource, mutationTouchesCapture, twinOf } from "../src/live.ts";
 import { flushResizeObservers, resetScroll, setViewport, stubRect } from "./support/dom.mjs";
 
 /**
