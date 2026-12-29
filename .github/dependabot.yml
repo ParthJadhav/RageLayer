@@ -8,10 +8,17 @@ updates:
       github-actions:
         patterns:
           - "*"
-  - package-ecosystem: npm
+  - package-ecosystem: bun
     directory: /
     schedule:
       interval: monthly
+    # Both are pinned in devDependencies and again in package.json `overrides`.
+    # Dependabot's bun updater doesn't edit top-level overrides, so its pull
+    # requests would move one pin and not the other. Move these two by hand.
+    ignore:
+      - dependency-name: vite
+      - dependency-name: vue
     groups:
       dev-dependencies:
-        dependency-type: development
+        patterns:
+          - "*"

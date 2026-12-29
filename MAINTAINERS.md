@@ -29,8 +29,9 @@ for private reports and coordinate advisories before public disclosure.
 
 `vite` is pinned exactly, and force-resolved through `overrides`, because VitePress still declares
 `vite@^5` while the documentation build needs a newer one; without the override the two disagree and
-`bun run docs:build` fails. Dependabot will keep proposing bumps — accept one only after
-`bun run docs:build` passes with it, and move the pin and the override together.
+`bun run docs:build` fails. `vue` is pinned and overridden the same way. Dependabot is set to skip
+both, because it would move the pin and not the override. Bump them by hand: move the pin and the
+override together, and keep the change only if `bun run docs:build` passes.
 
 ## Releases
 
