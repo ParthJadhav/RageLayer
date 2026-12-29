@@ -95,29 +95,20 @@ function kebab(prop: string) {
 }
 
 /**
- * Child-index path from `root` down to `el`, or null if `el` isn't a
- * descendant. Indices are into `childNodes` (not `children`) so the path stays
- * valid for a `cloneNode(true)` twin, which preserves text nodes and comments.
+ * The counterpart of `el` in `clone`, a `cloneNode(true)` of `root`, or null if
+ * `el` isn't `root` or a descendant. Found by index in `childNodes` (not
+ * `children`), as the clone preserves text nodes and comments.
  */
-function pathTo(root: Node, el: Node): number[] | null {
-  const path: number[] = [];
-  let node: Node | null = el;
-  while (node && node !== root) {
-    const parent: Node | null = node.parentNode;
-    if (!parent) return null;
-    path.push(Array.prototype.indexOf.call(parent.childNodes, node));
-    node = parent;
-  }
-  return node === root ? path.reverse() : null;
-}
-
-function nodeAt(root: Node, path: number[]): Node | null {
-  let node: Node | null = root;
-  for (const i of path) {
-    node = node?.childNodes[i] ?? null;
-    if (!node) return null;
-  }
-  return node;
+export function twinOf(root: Node, clone: Node, el: Node): Node | null {
+  if (el === root) return clone;
+  // Named form fields can shadow both links, even pointing back into the form.
+  const parent = Reflect.get(Node.prototype, "parentNode", el);
+  if (!parent) return null;
+  const twin = twinOf(root, clone, parent);
+  if (!twin) return null;
+  const children = Reflect.get(Node.prototype, "childNodes", parent);
+  const index = Array.prototype.indexOf.call(children, el);
+  return Reflect.get(Node.prototype, "childNodes", twin)[index] ?? null;
 }
 
 /**
@@ -141,9 +132,7 @@ function freezeAnimations(root: HTMLElement, clone: HTMLElement) {
     if (!(effect instanceof KeyframeEffect)) continue;
     const target = effect.target;
     if (!target || target === root || !(target instanceof Element)) continue;
-    const path = pathTo(root, target);
-    if (!path) continue;
-    const twin = nodeAt(clone, path);
+    const twin = twinOf(root, clone, target);
     if (!(twin instanceof HTMLElement)) continue;
 
     const props = new Set<string>();
@@ -212,9 +201,7 @@ function syncAnimationClocks(root: HTMLElement, clone: HTMLElement) {
   const byTwin = animationsByTarget(clone, "clone");
 
   for (const [target, list] of byTarget) {
-    const path = target === root ? [] : pathTo(root, target);
-    if (!path) continue;
-    const twin = path.length === 0 ? clone : nodeAt(clone, path);
+    const twin = twinOf(root, clone, target);
     if (!(twin instanceof Element)) continue;
     let twins: Animation[];
     try {
@@ -278,6 +265,8 @@ export interface LiveCaptureOptions {
   /** Where the overlay has a positioned <body>, if it was moved off its corner. */
   bodyAt?: { x: number; y: number } | null;
   filter: (node: HTMLElement) => boolean;
+  /** Take RageLayer's own changes to the page back out of the fresh clone. */
+  restore?: (clone: HTMLElement) => void;
 }
 
 /**
@@ -358,6 +347,7 @@ export class LiveContentSource {
     // mark it stale rather than slip through unseen.
     this.watchForMutations(root, options.filter);
     const clone = root.cloneNode(true) as HTMLElement;
+    options.restore?.(clone);
     // A mirror that will stay mounted keeps its animations running and merely
     // syncs their clocks (below, once the cascade has built them); a mirror
     // that is redrawn by re-cloning has to be pinned to the current frame

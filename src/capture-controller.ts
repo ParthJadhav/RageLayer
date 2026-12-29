@@ -32,7 +32,7 @@ import {
 } from "./capture";
 import { ContentLayer, snapshotMatches, staleLiveSurfaces } from "./content";
 import { documentRect, harvestElements, type PageElement } from "./elements";
-import { firstRepaint, hideLiveRoot, LiveContentSource, supportsLiveCapture } from "./live";
+import { firstRepaint, hideLiveRoot, LiveContentSource, supportsLiveCapture, twinOf } from "./live";
 import { isTransformed, type Overlay } from "./overlay";
 import type { PerfCounterSink } from "./perf-counters";
 import { makeSelectFilter, mayCopyStyles } from "./snapshot-select";
@@ -271,6 +271,141 @@ function bodyPosition(): { x: number; y: number } {
   return { x, y };
 }
 
+// Width changes can affect height through wrapping or aspect-ratio.
+const movesSiblings = (property: string) =>
+  /^border(?:-[a-z]+)*-width$/.test(property) ||
+  /^(line-height|font-size|letter-spacing|word-spacing)$/.test(property) ||
+  /^(?:(?:min-|max-)?(?:height|width|block-size|inline-size)|(?:row-|column-)?gap|(?:margin|padding|flex|grid)[-\w]*)$/.test(
+    property,
+  );
+
+const movesVertically = (property: string) =>
+  movesSiblings(property) ||
+  /^(transform|translate|scale|rotate|top|bottom|inset[-\w]*)$/.test(property);
+
+// Web Animations exposes CSS properties such as row-gap as rowGap.
+function keyframeProperties(effect: KeyframeEffect) {
+  return effect
+    .getKeyframes()
+    .flatMap(Object.keys)
+    .map((key) => key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`));
+}
+
+function movesProperty(animation: Animation, matches: (property: string) => boolean): boolean {
+  if ("transitionProperty" in animation)
+    return matches((animation as CSSTransition).transitionProperty);
+  // A forwards fill still appears in getAnimations() after motion stops.
+  if (animation.playState !== "running") return false;
+  const effect = animation.effect as KeyframeEffect | null;
+  return effect !== null && keyframeProperties(effect).some(matches);
+}
+
+const isMoving = (animation: Animation) => movesProperty(animation, movesVertically);
+
+/**
+ * `el[key]` as the element's own type defines it. A form's named fields shadow
+ * its built-ins: with `<input name="children">`, `form.children` is that input.
+ */
+function builtIn<T extends Node, K extends keyof T>(el: T, key: K): T[K] {
+  return el instanceof HTMLFormElement && typeof el[key] !== "function"
+    ? Reflect.get(Object.getPrototypeOf(el), key, el)
+    : el[key];
+}
+
+// A custom element can define an unrelated getAnimations, and a form field
+// can shadow it. Ask the browser directly in both cases.
+function animationsOf(el: Element, options?: GetAnimationsOptions) {
+  if (el instanceof HTMLFormElement || el.localName.includes("-") || el.hasAttribute("is"))
+    return Element.prototype.getAnimations.call(el, options);
+  return el.getAnimations(options);
+}
+
+function laidOutChildren(el: Element, shadow = builtIn(el, "shadowRoot")) {
+  const slot = el instanceof HTMLSlotElement ? el.assignedElements() : [];
+  if (slot.length) return slot;
+  // A custom element can expose its own unrelated children getter.
+  return shadow
+    ? shadow.children
+    : (Reflect.get(Element.prototype, "children", el) as HTMLCollection);
+}
+
+/** An inline value and its priority, as `setProperty` takes them. */
+type Inline = [value: string, priority: string];
+
+function inline(style: CSSStyleDeclaration, property: string): Inline {
+  return [style.getPropertyValue(property), style.getPropertyPriority(property)];
+}
+
+/** Inline visibility written over the page's own while in content mode. */
+interface VisibilityEdit {
+  el: HTMLElement;
+  /** From the root down to the element, as they are laid out. */
+  path: Element[];
+  written: Inline;
+  own: Inline;
+}
+
+/** Undo an edit on `el`, unless the page has written a value of its own since. */
+function undoEdit({ written, own }: VisibilityEdit, el: Node | null) {
+  const style = el && builtIn(el as HTMLElement, "style");
+  if (style && `${inline(style, "visibility")}` === `${written}`) {
+    style.setProperty("visibility", ...own);
+  }
+}
+
+// Layout changes can move controls across the cap without resizing the page.
+// Paint-only changes don't move boxes across the cap.
+const capStyles = (css: string | null) =>
+  (css ?? "")
+    .split(";")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry && !/^(?:opacity|backface-visibility)\s*:/i.test(entry));
+
+const isHorizontal = (entry: string) => /^transform\s*:\s*translateX\([^)]*\)$/i.test(entry);
+
+type CapBox = { below: boolean; width: number; height: number };
+
+function mayRestyle(
+  { type, target, attributeName: name, oldValue, addedNodes, removedNodes }: MutationRecord,
+  crossed: (el: Element) => boolean,
+  boxes: WeakMap<Element, CapBox>,
+): boolean {
+  // Counter ticks can replace text nodes or edit them in place. Rewrapping
+  // can move a sibling across the cap even inside a fixed-height section.
+  if (type === "characterData" || type === "childList") {
+    const container = target instanceof Element ? target : target.parentElement;
+    if (
+      container?.closest(`[${RAGELAYER_IGNORE_ATTR}]`) &&
+      [...addedNodes, ...removedNodes].every((node) => node.nodeType === Node.TEXT_NODE)
+    ) {
+      const rect = builtIn(container, "getBoundingClientRect").call(container);
+      const previous = boxes.get(container);
+      // A fixed-size container can still reflow its own children.
+      return (
+        previous?.width !== rect.width || previous.height !== rect.height || crossed(container)
+      );
+    }
+  }
+  // Appending a section can grow scrollable overflow without resizing either root box.
+  // Rechecking after a live mirror replacement would invalidate that mirror again.
+  if (!name) return !(target instanceof HTMLCanvasElement);
+  const value = Element.prototype.getAttribute.call(target, name);
+  if (name === "style") {
+    const next = capStyles(value);
+    const previous = capStyles(oldValue);
+    if (`${next}` === `${previous}`) return false;
+    // A horizontal transform moves boxes vertically inside a rotated parent, and
+    // is a containing block for absolute children. Mostly it does neither, so measure.
+    const others = (entries: string[]) => `${entries.filter((entry) => !isHorizontal(entry))}`;
+    return others(next) !== others(previous) || crossed(target as Element);
+  }
+  return (
+    value !== oldValue &&
+    // SVG attributes can drive CSS selectors too. Only skip path animation on the same side.
+    (name !== "d" || (target as Element).localName !== "path" || crossed(target as Element))
+  );
+}
+
 export class CaptureController {
   /** Non-null once a capture has been attempted; `ready` once one succeeded. */
   private layer: ContentLayer | null = null;
@@ -283,7 +418,36 @@ export class CaptureController {
   /** False when the host asked for `surface: false` — mount the 2D canvas raw. */
   private readonly shading: boolean;
   private root: HTMLElement | null;
-  private previousRootVisibility: string | null = null;
+  private previousRootVisibility: Inline | null = null;
+  /**
+   * What was written to show the content below the cap but nothing over the copy.
+   * Non-null only in content mode on a page that is cut off at the cap.
+   */
+  private belowCap: VisibilityEdit[] | null = null;
+  /**
+   * Inline visibility outranks the page's stylesheets and what is inherited, so
+   * when the page changes either, what it hides has to be looked up again.
+   */
+  private readonly restyles = new MutationObserver((records) => {
+    if (
+      records.some(
+        (record) =>
+          !this.host.overlay.container.contains(record.target) &&
+          mayRestyle(record, (el) => this.crossed(el), this.boxes),
+      )
+    )
+      this.lookAgainSoon();
+  });
+  /** Stops listening for popovers and transitions on disposal. */
+  private readonly toggles = new AbortController();
+  private readonly pageTransitions = new WeakSet<Animation>();
+  /** What the last look at the page went into. Its animations are listed apart. */
+  private shadows: ShadowRoot[] = [];
+  private readonly boxes = new WeakMap<Element, CapBox>();
+  private readonly moving = new Map<Element, Element>();
+  private moveFrame = 0;
+  private animationTimer = 0;
+  private restyleTimer = 0;
   private capturedBodyAt: Overlay["bodyAt"] = null;
   private snapshotAt: Overlay["bodyAt"] = null;
   /** How far the saved snapshot is from where it was taken, in device pixels. */
@@ -479,6 +643,12 @@ export class CaptureController {
           backdrop: resolvePageBackdrop(this.root),
           bodyAt,
           filter: this.settings.filter,
+          // Give the clone the page's own visibility back, so it draws as the page would.
+          restore: (clone) => {
+            for (const edit of this.belowCap ?? []) {
+              undoEdit(edit, twinOf(this.root!, clone, edit.el));
+            }
+          },
         }));
       this.initialLayout = undefined;
       if (this.disposed || this.bodyMoved(bodyAt)) return;
@@ -526,8 +696,18 @@ export class CaptureController {
    */
   exitContentMode() {
     if (this.root && this.previousRootVisibility !== null) {
-      this.root.style.visibility = this.previousRootVisibility;
+      this.root.style.setProperty("visibility", ...this.previousRootVisibility);
       this.previousRootVisibility = null;
+      for (const edit of this.belowCap ?? []) undoEdit(edit, edit.el);
+      this.belowCap = null;
+      window.cancelAnimationFrame(this.moveFrame);
+      this.moveFrame = 0;
+      this.moving.clear();
+      window.clearInterval(this.animationTimer);
+      this.animationTimer = 0;
+      this.restyles.disconnect();
+      clearTimeout(this.restyleTimer);
+      this.restyleTimer = 0;
     }
     this.host.overlay.showVoid(false);
   }
@@ -557,6 +737,8 @@ export class CaptureController {
     if (this.disposed || !this.layer) return;
     const next = this.host.docSize();
     if (this.layer.width === next.width && this.layer.height === next.height) {
+      // The capped size also hides growth below the cap (infinite scroll).
+      this.lookAgain();
       if (!this.bodyMoved()) return;
       // A live refresh can move the page without losing the existing wounds.
       if (this.layer.live) {
@@ -800,6 +982,125 @@ export class CaptureController {
     this.originalBase = null;
   }
 
+  /** Wait at least 250 ms between checks, as each walks the whole page. */
+  private lookAgainSoon = () => {
+    this.restyleTimer ||= window.setTimeout(this.lookAgain, 250);
+  };
+
+  private onPageEvent = (event: Event) => {
+    // Loads from a freshly mounted mirror must not invalidate that same mirror.
+    if (
+      this.liveSource &&
+      event
+        .composedPath()
+        .some(
+          (node) => node instanceof HTMLCanvasElement && node.hasAttribute(RAGELAYER_IGNORE_ATTR),
+        )
+    )
+      return;
+    this.lookAgainSoon();
+  };
+
+  // Inner scrolling and transitions can cross the boundary without changing
+  // layout. Only redo the page walk when a box in the moving subtree crosses.
+  private crossed(el: Element): boolean {
+    const below = this.boxes.get(el)?.below;
+    if (below === undefined) return false;
+    const rect = builtIn(el, "getBoundingClientRect").call(el);
+    const nowBelow = rect.top >= MAX_CAPTURE_HEIGHT - window.scrollY;
+    if (below !== nowBelow) return true;
+    for (const child of laidOutChildren(el)) {
+      if (this.crossed(child)) return true;
+    }
+    return false;
+  }
+
+  private onScroll = ({ target }: Event) => {
+    if (this.belowCap && target instanceof Element && this.crossed(target)) this.lookAgain();
+  };
+
+  private trackMove(el: Element, layout: boolean) {
+    // Layout changes can propagate through any number of auto-sized ancestors.
+    // Transforms only move the target and its descendants.
+    const scope = (layout && this.root) || this.moving.get(el) || el;
+    this.moving.set(el, scope);
+    this.moveFrame ||= window.requestAnimationFrame(this.checkMoves);
+    return scope;
+  }
+
+  private checkMoves = () => {
+    this.moveFrame = 0;
+    let checkedRoot = false;
+    for (const [el, scope] of this.moving) {
+      if (!checkedRoot && this.crossed(scope)) return this.lookAgain();
+      if (scope === this.root) checkedRoot = true;
+      const animations = animationsOf(el);
+      if (!animations.some(isMoving)) this.moving.delete(el);
+    }
+    if (this.moving.size) this.moveFrame = window.requestAnimationFrame(this.checkMoves);
+  };
+
+  private onAnimation = ({ target }: Event) => {
+    if (!this.belowCap || !(target instanceof Element)) return;
+    for (const animation of animationsOf(target)) {
+      if (isMoving(animation)) this.trackMove(target, movesProperty(animation, movesSiblings));
+    }
+  };
+
+  private onMove = (event: Event) => {
+    if (!this.belowCap || !movesVertically((event as TransitionEvent).propertyName)) return;
+    if (event.type === "transitionstart" && event.target instanceof Element)
+      this.trackMove(event.target, movesSiblings((event as TransitionEvent).propertyName));
+    else this.lookAgainSoon();
+  };
+
+  private animationsIn(root: Element) {
+    return [
+      ...animationsOf(root, { subtree: true }),
+      ...this.shadows.flatMap((shadow) => shadow.getAnimations?.() ?? []),
+    ];
+  }
+
+  /**
+   * Restoring and hiding the root makes everything with `transition: all` show for a
+   * while longer. Looks can follow each other faster than that, which would leave the
+   * page's controls clickable under the copy.
+   */
+  private settleVisibility(root: Element) {
+    const settled = new Set<Animation>();
+    let before: number;
+    do {
+      before = settled.size;
+      for (const animation of this.animationsIn(root)) {
+        if (
+          (animation as CSSTransition).transitionProperty === "visibility" &&
+          !this.pageTransitions.has(animation) &&
+          !settled.has(animation)
+        ) {
+          settled.add(animation);
+          animation.finish();
+        }
+      }
+      // What inherits from a settled element can only now start its own transition.
+    } while (settled.size > before);
+  }
+
+  /** Look again for content to keep visible below the cap. The capture itself still stands. */
+  private lookAgain = () => {
+    // Also with nothing to look for, as during a capture, or no later look would be set.
+    clearTimeout(this.restyleTimer);
+    this.restyleTimer = 0;
+    if (!this.belowCap || !this.root) return;
+    // Snapshot before undoing our edits. The page can start a delayed dismissal
+    // at any time, and restoring visibility can itself start new transitions.
+    for (const animation of this.animationsIn(this.root)) {
+      if ((animation as CSSTransition).transitionProperty === "visibility")
+        this.pageTransitions.add(animation);
+    }
+    this.exitContentMode();
+    this.enterContentMode(true);
+  };
+
   dispose() {
     this.releaseOriginalBase();
     this.textMask = null;
@@ -808,6 +1109,7 @@ export class CaptureController {
     clearTimeout(this.refreshTimer);
     this.refreshTimer = 0;
     this.exitContentMode();
+    this.toggles.abort();
     this.layer?.dispose();
     this.layer = null;
     this.liveSource?.dispose();
@@ -925,17 +1227,261 @@ export class CaptureController {
   }
 
   /** Hide the real DOM but keep its layout (scrollbars, page height). Safe to repeat. */
-  enterContentMode() {
+  enterContentMode(rechecking = false) {
     if (!this.root || !this.layer?.ready) return;
-    if (this.previousRootVisibility === null) {
-      this.previousRootVisibility = this.root.style.visibility;
-    }
     // Our own container un-hides itself — visibility, unlike display, can be
-    // re-enabled on descendants.
-    if (this.liveSource?.canRepaint && this.initialLayout) this.liveSource[hideLiveRoot](this.root);
-    else this.root.style.visibility = "hidden";
+    // re-enabled on descendants. Done first, so as not to be taken for the page's doing.
     this.host.overlay.container.style.visibility = "visible";
     this.host.overlay.showVoid(true);
+    const entering = this.previousRootVisibility === null;
+    if (entering) this.previousRootVisibility = inline(this.root.style, "visibility");
+    try {
+      if (entering && this.layer.height >= MAX_CAPTURE_HEIGHT)
+        this.keepBelowCap(this.root, rechecking);
+      else this.hideRoot(this.root);
+    } catch (error) {
+      this.exitContentMode();
+      throw error;
+    }
+  }
+
+  private hideRoot(root: HTMLElement) {
+    if (this.liveSource?.canRepaint && this.initialLayout) this.liveSource[hideLiveRoot](root);
+    else root.style.visibility = "hidden";
+  }
+
+  /**
+   * Hide the root, but not the topmost visible elements that start below the capture
+   * cap. The copy does not reach them, so hiding them would leave nothing in their
+   * place. Fixed elements stay hidden, inside those too: they follow the viewport, so
+   * they would lie under the copy and take the clicks that pass through it. So do
+   * those placed or moved above the cap, unless they are clipped there, and what
+   * a box ending above the cap cuts off: scrolling in it brings that under the copy.
+   * What is in the browser's top layer is over the copy, so that is kept wherever it
+   * is in the page. Hidden, an open modal would still make everything else inert.
+   * Only on entry: a repeat must not undo what the page has changed since.
+   */
+  private keepBelowCap(root: HTMLElement, rechecking: boolean) {
+    // Only settle visibility transitions caused by hiding or restoring the root.
+    // Remember transitions already running on entry across subsequent checks.
+    const settledStyle = (el: Element, entering = false) => {
+      for (const animation of animationsOf(el)) {
+        const property = (animation as CSSTransition).transitionProperty;
+        if (isMoving(animation)) this.trackMove(el, movesProperty(animation, movesSiblings));
+        if (property !== "visibility") continue;
+        if (entering) this.pageTransitions.add(animation);
+        if (this.pageTransitions.has(animation)) {
+          // The final inherited visibility can change without another mutation.
+          // Listen only to the page's transitions so our edits cannot trigger a loop.
+          animation.addEventListener?.("finish", this.lookAgainSoon, {
+            once: true,
+            signal: this.toggles.signal,
+          });
+        } else animation.finish();
+      }
+      return getComputedStyle(el);
+    };
+    const cap = MAX_CAPTURE_HEIGHT - window.scrollY;
+    const found: VisibilityEdit[] = [];
+    const path: Element[] = [];
+    this.shadows = [];
+    // `clipAt` is where in `path` the outermost box is that settles which side
+    // of the cap its content is on, by cutting off what sticks out of it: a kept one,
+    // or one that ends above the cap.
+    const visit = (el: HTMLElement, kept: boolean, clipAt: number) => {
+      if (el === this.host.overlay.container) return;
+      const css = settledStyle(el, !rechecking);
+      const measure = builtIn(el, "getBoundingClientRect");
+      const rect = measure.call(el);
+      this.boxes.set(el, { below: rect.top >= cap, width: rect.width, height: rect.height });
+      // Plain XML nodes have no inline style, so only what is inside them can be kept.
+      const style: CSSStyleDeclaration | undefined = builtIn(el, "style");
+      // :is ignores top-layer selectors that this browser does not support.
+      const onTop =
+        el !== root &&
+        Element.prototype.matches.call(el, ":is(:modal, :fullscreen, :popover-open)");
+      // Sticky cannot leave its parent, so inside a kept element it is below the cap as well.
+      let floats =
+        !onTop &&
+        css.display !== "contents" &&
+        (css.position === "fixed" || (css.position === "sticky" && !kept));
+      if (floats && css.position === "sticky" && css.bottom === "auto" && style) {
+        // Only sticks downwards, so scrolling cannot carry it over the copy from a place
+        // below the cap. Its rect says where it is stuck, so that is measured without.
+        const own = inline(style, "position");
+        style.setProperty("position", "static", "important");
+        floats = measure.call(el).top < cap;
+        style.setProperty("position", ...own);
+      }
+      // An absolute one may be placed against something outside of what clips here.
+      let clipped = path.length - 1 >= clipAt;
+      if (clipped && css.position === "absolute") {
+        const holder = builtIn(el, "offsetParent");
+        if (holder) clipped = path.indexOf(holder) >= clipAt;
+        else if (el instanceof SVGElement && clipAt >= 0) {
+          // SVG has no offsetParent. A static overflow box alone cannot
+          // clip an SVG positioned against the page.
+          clipped = path.slice(clipAt).some((ancestor) => {
+            const { position, transform } = getComputedStyle(ancestor);
+            return (position && position !== "static") || (transform && transform !== "none");
+          });
+        }
+      }
+      // What is not rendered, like the options of a closed select, measures as all zero.
+      // That is no place on the page, so it stays with what is around it.
+      const placed = rect.width || rect.height || builtIn(el, "getClientRects").call(el).length > 0;
+      const below = placed ? rect.top >= cap : kept;
+      const keep = onTop || (!floats && (clipped ? kept && clipAt >= 0 : below));
+      // A modal can be an empty box around fixed content. A fixed control can
+      // gain a box on :hover without any mutation or resize to trigger a recheck.
+      const dormantFixed = css.position === "fixed" && css.display === "none";
+      if (
+        style &&
+        keep !== kept &&
+        css.visibility === "visible" &&
+        // Even a zero-height box can paint overflowing text. Element children
+        // are measured separately below.
+        (onTop ||
+          dormantFixed ||
+          rect.width * rect.height > 0 ||
+          // Generated content can paint outside an empty box.
+          ["::before", "::after"].some((pseudo) => {
+            const { content } = getComputedStyle(el, pseudo);
+            return content && content !== "none" && content !== "normal";
+          }) ||
+          (css.display !== "contents" &&
+            css.display !== "none" &&
+            Array.from(builtIn(el, "childNodes")).some(
+              (child) => child.nodeType === Node.TEXT_NODE && child.textContent?.trim(),
+            )))
+      ) {
+        const own = inline(style, "visibility");
+        // Keep the page's priority where possible so later priority changes are detectable.
+        const written: Inline = keep ? ["visible", own[1]] : ["hidden", "important"];
+        found.push({ el, path: [...path, el], written, own });
+        kept = keep;
+      }
+      if (onTop) return;
+      // Follow the laid-out children, including slotted content in web components.
+      const shadow = builtIn(el, "shadowRoot");
+      if (shadow) this.shadows.push(shadow);
+      // The overflow of <html> and <body> is the viewport's, so they cut nothing off.
+      const clips =
+        css.overflowY !== "visible" &&
+        css.display !== "contents" &&
+        // Ordinary inline boxes do not clip overflow, even with overflow: hidden.
+        !(el instanceof HTMLElement && css.display === "inline") &&
+        !Node.prototype.contains.call(el, document.body) &&
+        // With a clip margin, content still shows some way outside of the box.
+        !(css.overflowY === "clip" && /[1-9]/.test(css.overflowClipMargin)) &&
+        (kept || rect.bottom <= cap);
+      // Of what floats, only what is on top can be kept: -1 has all the rest cut off. It
+      // may still show, in a kept element: a wrapper with no area is not hidden itself.
+      const clip = floats ? -1 : clipped ? clipAt : clips ? path.length : Infinity;
+      path.push(el);
+      for (const child of laidOutChildren(el, shadow)) visit(child as HTMLElement, kept, clip);
+      path.pop();
+    };
+    // Before hiding the root, while the page's own hiding can be told apart.
+    visit(root, false, Infinity);
+    this.hideRoot(root);
+    // A fixed element that still shows does so by itself, as our own toolbar has
+    // to. Read from the root down: a transition on an ancestor is inherited.
+    this.belowCap = found.filter(
+      ({ path, written }) =>
+        written[0] === "visible" ||
+        path.map((el) => settledStyle(el)).pop()!.visibility !== "visible",
+    );
+    for (const { el, written } of this.belowCap) {
+      builtIn(el, "style").setProperty("visibility", ...written);
+    }
+    // A stylesheet's inherit or unset !important can still inherit the hidden root.
+    // Batch the reads before raising priority only where the normal override lost.
+    const inherited = this.belowCap.filter(
+      ({ el, written }) =>
+        written[0] === "visible" && !written[1] && settledStyle(el).visibility === "hidden",
+    );
+    for (const { el, written } of inherited) {
+      written[1] = "important";
+      builtIn(el, "style").setProperty("visibility", ...written);
+    }
+    if (rechecking) this.settleVisibility(root);
+    const edited = new Set<Element>(this.belowCap.map(({ el }) => el));
+    const holdsBelow = (el: Element): boolean =>
+      Array.from(laidOutChildren(el)).some(
+        (child) => edited.has(child) || this.boxes.get(child)?.below || holdsBelow(child),
+      );
+    // Element.animate() has no start event. Discover scripted motion without
+    // walking the page, then use the same frame checks as for CSS animations.
+    // Check the previous targets once more when a fill is cancelled or removed.
+    let previous = new Set<Element>();
+    let visibility: Map<Animation, string> | undefined;
+    const checkAnimations = () => {
+      const nextVisibility = new Map<Animation, string>();
+      const current = new Set<Element>();
+      for (const animation of this.animationsIn(root)) {
+        if ("transitionProperty" in animation) continue;
+        const effect = animation.effect as KeyframeEffect | null;
+        const target = effect?.target;
+        if (!target || !this.boxes.has(target)) continue;
+        const keys = keyframeProperties(effect);
+        // Keyframes, in a stylesheet too, can hide or show the controls inside their
+        // target without moving any boxes. Go by how far they are: under the hidden
+        // root, a missing first or last keyframe reads as hidden. Remember filled
+        // animations too, until the page cancels them.
+        if (keys.includes("visibility") && !effect.pseudoElement) {
+          const progress = effect.getComputedTiming?.().progress ?? 0;
+          const passed = effect
+            .getKeyframes()
+            .filter((frame) => "visibility" in frame && frame.computedOffset < progress);
+          nextVisibility.set(
+            animation,
+            `${animation.playState} ${holdsBelow(target) && passed.length}`,
+          );
+        }
+        // CSS motion announces itself with animationstart.
+        if ("animationName" in animation || !keys.some(movesVertically)) continue;
+        const layout = keys.some(movesSiblings);
+        current.add(this.trackMove(target, layout));
+      }
+      if (visibility) {
+        if (visibility.size !== nextVisibility.size) return this.lookAgain();
+        for (const [animation, value] of nextVisibility) {
+          if (visibility.get(animation) !== value) return this.lookAgain();
+        }
+      }
+      visibility = nextVisibility;
+      for (const scope of previous) {
+        if (!current.has(scope) && this.crossed(scope)) return this.lookAgain();
+      }
+      previous = current;
+    };
+    checkAnimations();
+    this.animationTimer = window.setInterval(checkAnimations, 200);
+    // All that is looked into is watched, also with nothing to show: that may change.
+    // Adding a listener again is ignored, so those stay on until dispose.
+    for (const scope of [document, root.getRootNode(), ...this.shadows]) {
+      this.restyles.observe(scope, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributeOldValue: true,
+      });
+      const options = { capture: true, signal: this.toggles.signal };
+      scope.addEventListener("load", this.onPageEvent, options);
+      scope.addEventListener("toggle", this.onPageEvent, options);
+      scope.addEventListener("input", this.onPageEvent, options);
+      scope.addEventListener("change", this.onPageEvent, options);
+      scope.addEventListener("focus", this.onPageEvent, options);
+      scope.addEventListener("blur", this.onPageEvent, options);
+      scope.addEventListener("mouseover", this.onPageEvent, options);
+      scope.addEventListener("mouseout", this.onPageEvent, options);
+      scope.addEventListener("scroll", this.onScroll, options);
+      scope.addEventListener("animationstart", this.onAnimation, options);
+      scope.addEventListener("transitionstart", this.onMove, options);
+      scope.addEventListener("transitionend", this.onMove, options);
+      scope.addEventListener("transitioncancel", this.onMove, options);
+    }
   }
 
   private scheduleRefresh() {
