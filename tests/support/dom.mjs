@@ -174,6 +174,23 @@ function installMissingGlobals() {
     }
   };
 
+  // The same goes for IntersectionObserver, see `flushIntersectionObservers`.
+  globalThis.IntersectionObserver = class IntersectionObserver {
+    constructor(callback, options) {
+      this.callback = callback;
+      this.options = options;
+      this.targets = new Set();
+      intersectionObservers.add(this);
+    }
+    observe(target) {
+      this.targets.add(target);
+    }
+    disconnect() {
+      this.targets.clear();
+      intersectionObservers.delete(this);
+    }
+  };
+
   // Likewise for media queries: happy-dom answers from a fixed viewport, and
   // `prefers-reduced-motion` is a user preference tests need to set directly.
   const matchMedia = (query) => ({
@@ -234,6 +251,7 @@ function installComputedStyleDefaults() {
 }
 
 const observers = new Set();
+const intersectionObservers = new Set();
 const mediaMatches = new Map();
 
 /** Force a media query result, e.g. `prefers-reduced-motion`. */
@@ -277,6 +295,14 @@ export function flushResizeObservers() {
       target,
       contentRect: target.getBoundingClientRect?.() ?? { width: 0, height: 0 },
     }));
+    if (entries.length > 0) observer.callback(entries, observer);
+  }
+}
+
+/** Fire every live IntersectionObserver, as a browser would once something is clipped or moves. */
+export function flushIntersectionObservers() {
+  for (const observer of intersectionObservers) {
+    const entries = [...observer.targets].map((target) => ({ target }));
     if (entries.length > 0) observer.callback(entries, observer);
   }
 }

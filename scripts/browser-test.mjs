@@ -2577,6 +2577,747 @@ const checks = [
     },
   },
   {
+    name: "a positioned body does not shift or clip the copy",
+    async run(run) {
+      const pages = await run(`(async () => {
+        const open = async (body, options = '', move = false, contents = '', tag = 'div') => {
+          const frame = document.createElement('iframe');
+          frame.style.cssText = 'position:fixed;top:0;left:0;border:0;width:800px;height:400px';
+          frame.srcdoc = '<!doctype html><html style="background:#fff"><head><style>' +
+            'body{position:relative;' + body + '}</style></head><body>' +
+            '<div id="mark" style="height:40px;background:#f00"></div>' +
+            '<div style="height:1000px"></div>' +
+            (move === 'transparent' ? '<' + tag + ' style="position:fixed;left:200px;top:0;width:100px;height:40px">' + contents + '</' + tag + '>' : '') +
+            '</body></html>';
+          document.documentElement.append(frame);
+          try {
+            await new Promise((resolve) => (frame.onload = resolve));
+            const view = frame.contentWindow;
+            const doc = frame.contentDocument;
+            const root = doc.documentElement;
+            view.scrollTo(0, 10);
+            // Left, right, top and bottom in the document.
+            const edges = (el) => {
+              const { left, right, top, bottom } = el.getBoundingClientRect();
+              return [left + view.scrollX, right + view.scrollX, top + view.scrollY, bottom + view.scrollY];
+            };
+            let real = edges(doc.querySelector('#mark'));
+            const size = [root.scrollWidth, root.scrollHeight];
+            const script = doc.createElement('script');
+            script.type = 'module';
+            script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
+              "window.engine = mountRageLayer({ initialTool: null," + options + " }); await engine.whenReady(); window.done = true;";
+            doc.head.append(script);
+            const deadline = performance.now() + 30000;
+            while (!view.done && performance.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            if (move === 'class') {
+              // Nothing is resized: only the class says that the body moved.
+              doc.body.className = 'menu';
+              await new Promise((resolve) => setTimeout(resolve, 1000));
+              await view.engine.whenReady();
+              real = edges(doc.querySelector('#mark'));
+            } else if (move) {
+              if (move === 'checkpoint' || move === 'fixed' || move === 'transparent') view.engine.checkpoint();
+              doc.body.style.position = 'relative';
+              doc.body.style.marginLeft = move === 'fixed' ? '0' : '100px';
+              real = edges(doc.querySelector('#mark'));
+              view.dispatchEvent(new Event('resize'));
+              await new Promise((resolve) => setTimeout(resolve, 500));
+              await view.engine.whenReady();
+            }
+            const { container, contentLayer } = view.engine;
+            const overlay = edges(container);
+            const canvas = edges(contentLayer.canvas);
+            const { dpr } = contentLayer;
+            const { data, width } = contentLayer.ctx.getImageData(0, 0, 800 * dpr, 100 * dpr);
+            const xs = [];
+            const ys = [];
+            for (let i = 0; i < data.length; i += 4) {
+              if (data[i] < 240 || data[i + 1] > 20) continue;
+              xs.push((i / 4) % width);
+              ys.push(Math.floor(i / 4 / width));
+            }
+            const least = (list) => list.reduce((a, b) => Math.min(a, b), Infinity) / dpr;
+            const most = (list) => (list.reduce((a, b) => Math.max(a, b), -Infinity) + 1) / dpr;
+            // As shown: moved along with the overlay, and cut off where it ends.
+            const copy = [
+              canvas[0] + least(xs),
+              Math.min(overlay[1], canvas[0] + most(xs)),
+              canvas[2] + least(ys),
+              canvas[2] + most(ys),
+            ];
+            const mode = view.engine.captureStatus;
+            const result = { mode, real, copy, overlay, size, open: [root.scrollWidth, root.scrollHeight] };
+            if (move === 'transparent') {
+              contentLayer.punch(330, 20, 10);
+              const undo = view.engine.undo();
+              const green = (x) => contentLayer.ctx.getImageData(x * dpr, 20 * dpr, 1, 1).data[1];
+              result.restored = [undo, green(230), green(330)];
+            } else if (move && move !== 'class') {
+              const { engine } = view;
+              engine.checkpoint();
+              contentLayer.punch(250, 20, 12);
+              doc.body.style.marginLeft = '0';
+              view.dispatchEvent(new Event('resize'));
+              await new Promise((resolve) => setTimeout(resolve, 500));
+              await engine.whenReady();
+              const alpha = () => engine.contentLayer.ctx.getImageData(250 * dpr, 20 * dpr, 1, 1).data[3];
+              result.history = [alpha(), engine.undo(), alpha(), engine.redo(), alpha()];
+            }
+            view.engine.dispose();
+            return result;
+          } finally {
+            frame.remove();
+          }
+        };
+        // The first thing in the body has a margin, which collapses through it.
+        const headed = '#mark{margin-top:21px}';
+        const snapshot = "captureMode: 'snapshot'";
+        const pages = {
+          centred: 'max-width:500px;margin:0 auto',
+          'wider than the window': 'min-width:1200px;margin:0}#mark{width:400px}x{',
+          'default margin': 'margin:8px',
+          'percentage margins': 'max-width:400px;margin:5% 10%;padding:0 5%',
+          'heading below a margin': 'max-width:500px;margin:40px auto}' + headed + 'x{',
+          'heading, hiding its overflow': 'margin:0;overflow-x:hidden}' + headed + 'x{',
+          fixed: 'position:fixed;inset:0;margin:0',
+          'bar across the window': 'max-width:500px;margin:0 auto}#mark{position:fixed;left:0;right:0}x{',
+          'heading, in a flex container': 'flex:1;margin:8px}html{display:flex}' + headed + 'x{',
+          'moved right and down': 'width:500px;margin:0;left:150px;top:30px',
+          'moved by its right edge': 'width:500px;margin:0 20px;right:-150px',
+          'moved left': 'width:500px;margin:0;padding-left:100px;left:-50px',
+          'heading, moved down': 'width:500px;margin:0;top:30px}' + headed + 'x{',
+          'heading, moved up': 'width:500px;margin:0;top:-20px}' + headed + 'x{',
+          'moved right and down, in a flex container': 'width:500px;margin:8px;left:100px;top:30px}html{display:flex}x{',
+          'absolute, moved right and down': 'position:absolute;width:500px;margin:8px;left:100px;top:30px',
+          'picture behind the page': 'margin:0}html{background:linear-gradient(#fff,#fff)!important}' +
+            '#mark{position:absolute;left:0;right:0;z-index:-1}x{',
+        };
+        const results = {};
+        for (const [name, body] of Object.entries(pages)) {
+          results[name] = await open(body);
+          results[name + ', snapshot'] = await open(body, snapshot);
+        }
+        for (const [name, css] of Object.entries({
+          'at once': '',
+          'with a transition': 'body{left:0;transition:left .3s}',
+          // Outside the window until the body makes room for it.
+          'with a menu beside it': '#mark{position:absolute;left:-250px;width:250px}',
+        })) {
+          results['slid after opening, ' + name] = await open(
+            'width:500px;margin:0;overflow-x:hidden}' + css + 'body.menu{left:250px}x{', snapshot, 'class'
+          );
+        }
+        results['moved after snapshot'] = await open('width:500px;margin:0', snapshot + ',history:true', true);
+        results['moved after static checkpoint'] = await open('position:static;width:500px;margin:0', snapshot + ',history:true', 'checkpoint');
+        results['moved after checkpoint with fixed marker'] = await open(
+          'width:500px;margin:0 0 0 100px}#mark{position:fixed;left:150px;top:10px;width:60px}x{',
+          snapshot + ',history:true', 'fixed'
+        );
+        results['moved after checkpoint'] = await open('width:500px;margin:0', snapshot + ',history:true', 'checkpoint');
+        for (const contents of ['', '<span></span>']) {
+          results['behind a transparent fixed overlay' + contents] = await open(
+            'width:500px;margin:0}#mark{margin-left:220px;width:20px}x{',
+            snapshot + ',history:true', 'transparent', contents
+          );
+        }
+        for (const tag of ['header', 'nav', 'section']) {
+          results['behind a transparent fixed overlay, ' + tag] = await open(
+            'width:500px;margin:0}#mark{margin-left:220px;width:20px}x{',
+            snapshot + ',history:true', 'transparent', '', tag
+          );
+        }
+        return results;
+      })()`);
+      for (const [name, page] of Object.entries(pages)) {
+        const detail = `${name}: ${JSON.stringify(page)}`;
+        assert(
+          page.overlay.join() === [0, page.size[0], 0, page.size[1]].join(),
+          `the overlay does not cover the document, ${detail}`,
+        );
+        if (name.startsWith("moved after")) {
+          assert(page.history.join() === "0,true,255,true,0", `damage or history lost, ${detail}`);
+        }
+        if (name.startsWith("behind a transparent fixed overlay")) {
+          assert(page.restored.join() === "true,255,0", `undo misplaced the marker, ${detail}`);
+        }
+        // A snapshot ends at the body's edges and paints its background over what
+        // is behind the page. Live mode has fixed content where it is in a page
+        // that is not scrolled.
+        const bar = name.startsWith("bar across the window");
+        const behind = name.startsWith("picture behind the page");
+        const compared = page.mode !== "live" && (bar || behind) ? 0 : bar ? 2 : 4;
+        assert(
+          page.copy.slice(0, compared).every((edge, i) => Math.abs(edge - page.real[i]) <= 1),
+          `the copy is not where the page is, ${detail}`,
+        );
+        assert(page.open.join() === page.size.join(), `opening resized the document, ${detail}`);
+      }
+    },
+  },
+  {
+    name: "a page that styles every div shows its copy, and keeps it whole when the body moves",
+    async run(run) {
+      // On screen, as the page's own styles could paint something over the copy.
+      const reds = async () => {
+        const { data } = await browser.cdp.send(
+          "Page.captureScreenshot",
+          { clip: { x: 0, y: 0, width: 800, height: 400, scale: 1 } },
+          browser.sessionId,
+        );
+        return run(`(async () => {
+          const image = new Image();
+          image.src = 'data:image/png;base64,${data}';
+          await image.decode();
+          const canvas = Object.assign(document.createElement('canvas'), { width: 800, height: 400 });
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(image, 0, 0, 800, 400);
+          return [50, 550].map((x) => {
+            const [r, g, b] = ctx.getImageData(x, 200, 1, 1).data;
+            return r > 180 && g < 90 && b < 90;
+          });
+        })()`);
+      };
+      try {
+        await run(`(async () => {
+          const frame = document.createElement('iframe');
+          frame.id = 'styled';
+          frame.style.cssText =
+            'position:fixed;top:0;left:0;border:0;width:800px;height:400px;z-index:2147483647';
+          frame.srcdoc = '<!doctype html><style>body{position:relative;width:500px;margin:0}' +
+            'div{background:#fff}#mark{height:1000px;background:#f00}' +
+            '#closed{position:fixed;inset:0;background:rgba(0,0,0,.5);visibility:hidden}</style>' +
+            '<div id="mark"></div><div id="closed">Closed</div><script type="module">' +
+            "import { mountRageLayer } from '/dist/index.js';" +
+            "window.engine = mountRageLayer({ initialTool: null, captureMode: 'snapshot', history: true });" +
+            '</scr' + 'ipt>';
+          document.documentElement.append(frame);
+          await new Promise((resolve) => (frame.onload = resolve));
+        })()`);
+        const view = "document.querySelector('#styled').contentWindow";
+        await until(run, `${view}.engine?.captureStatus === 'snapshot'`, "the snapshot");
+        await run("__dd.frames(3)");
+        const opened = await reds();
+        assert(opened.join() === "true,false", `the copy is not on screen: ${opened}`);
+
+        await run(`(async () => {
+          const view = ${view};
+          view.engine.checkpoint();
+          view.document.body.style.marginLeft = '100px';
+          view.dispatchEvent(new Event('resize'));
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          await __dd.frames(3);
+        })()`);
+        const moved = await reds();
+        assert(moved.join() === "false,true", `the copy did not move with the body: ${moved}`);
+      } finally {
+        await run(`(() => {
+          const frame = document.querySelector('#styled');
+          frame?.contentWindow.engine?.dispose();
+          frame?.remove();
+        })()`);
+      }
+    },
+  },
+  {
+    name: "a saved copy follows the body through position changes, and fixed menus stay",
+    async run(run) {
+      const states = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;top:0;left:0;border:0;width:800px;height:400px';
+        frame.srcdoc = '<!doctype html><html style="background:#fff"><style>' +
+          'body{width:500px;margin:0 0 0 100px;font:20px/40px sans-serif}' +
+          'body.placed{position:relative}body.shifted{position:relative;left:100px}body.static{margin-left:20px}' +
+          '#mark{height:40px;width:60px;margin-top:300px;background:#f00}' +
+          'nav{position:fixed;left:300px;top:0;width:200px;height:40px;background:#00f}' +
+          '#menu{position:absolute;left:20px;top:30px;width:100px;height:90px;background:#f0f}' +
+          '#wrapper{transform:translateZ(0);height:20px}' +
+          '#local{position:fixed;left:0;top:200px;width:60px;height:40px;background:#0ff}' +
+          '</style><body><nav><div id="menu"></div></nav><div id="wrapper"><div id="local"></div></div>' +
+          '<div id="mark"></div><p id="text">Text</p><div style="height:1000px"></div></body></html>';
+        document.documentElement.append(frame);
+        try {
+          await new Promise((resolve) => (frame.onload = resolve));
+          const view = frame.contentWindow;
+          const doc = frame.contentDocument;
+          const script = doc.createElement('script');
+          script.type = 'module';
+          script.textContent = "import { mountRageLayer } from '/dist/index.js';" +
+            "window.engine = mountRageLayer({ initialTool: null, captureMode: 'snapshot', history: true });" +
+            "await engine.whenReady(); window.done = true;";
+          doc.head.append(script);
+          const deadline = performance.now() + 30000;
+          while (!view.done && performance.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          const { engine } = view;
+          engine.checkpoint();
+          const states = {};
+          // No resize event: only the class says that anything changed.
+          for (const name of ['', 'placed', 'shifted', 'static']) {
+            doc.body.className = name;
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            const { contentLayer, container } = engine;
+            const { dpr, ctx, renderer } = contentLayer;
+            const mask = renderer.textMask;
+            const at = (selector, dx, dy) => {
+              const { left, top } = doc.querySelector(selector).getBoundingClientRect();
+              const { data } = ctx.getImageData((left + dx) * dpr, (top + dy) * dpr, 1, 1);
+              const [r, g, b] = Array.from(data, (value) => (value > 200 ? 1 : value < 60 ? 0 : 'x'));
+              const name = [r, g, b].join('');
+              return { 100: 'red', '001': 'blue', 101: 'magenta', '011': 'cyan', 111: 'white' }[name] ?? name;
+            };
+            const { left, top } = doc.querySelector('#text').getBoundingClientRect();
+            const box = container.getBoundingClientRect();
+            const points = {
+              mark: at('#mark', 30, 20), beforeMark: at('#mark', -20, 20), afterMark: at('#mark', 80, 20),
+              nav: at('nav', 10, 20), menu: at('#menu', 50, 5), overflow: at('#menu', 50, 60),
+              ghost: at('nav', 220, 20), local: at('#local', 30, 20), afterLocal: at('#local', 80, 20),
+            };
+            states[name || 'opened'] = {
+              points,
+              overlay: [box.left, box.top, box.width],
+              window: doc.documentElement.clientWidth,
+              // Only where the page is shaded, which not every browser is.
+              text: mask && [10, -20].map((dx) =>
+                mask.getContext('2d').getImageData((left + dx) / 4, (top + 20) / 4, 1, 1).data[3]),
+            };
+          }
+          engine.dispose();
+          return states;
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      for (const [name, { points, overlay, window, text }] of Object.entries(states)) {
+        const detail = `${name}: ${JSON.stringify({ points, overlay, window, text })}`;
+        const expected = {
+          mark: "red",
+          beforeMark: "white",
+          afterMark: "white",
+          nav: "blue",
+          menu: "magenta",
+          overflow: "magenta",
+          ghost: "white",
+          local: "cyan",
+          afterLocal: "white",
+        };
+        for (const [point, color] of Object.entries(expected)) {
+          assert(points[point] === color, `${point} is ${points[point]}, ${detail}`);
+        }
+        assert(overlay.join() === [0, 0, window].join(), `the overlay moved, ${detail}`);
+        assert(!text || text.join() === "255,0", `the text mask is elsewhere, ${detail}`);
+      }
+    },
+  },
+  {
+    name: "a body that scrolls itself gets no scrollbar from the overlay",
+    async run(run) {
+      const pages = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;top:0;left:0;border:0;width:800px;height:400px';
+        const pages = {};
+        try {
+          // <html> sets an overflow too, or the body has containment, so the
+          // body keeps its own.
+          for (const [name, body] of Object.entries({
+            'full width': 'margin:0;height:100%;overflow:auto',
+            centred: 'max-width:500px;margin:0 auto;height:100%;overflow:auto',
+            'scrolls after opening': 'width:500px;margin:0 auto;height:100%;overflow:auto',
+            'without resize': 'width:500px;margin:0 auto;height:100%;overflow:auto',
+            'sideways only': 'max-width:500px;margin:0 auto;overflow-x:auto',
+            contained: 'max-width:500px;margin:0 auto;height:100vh;overflow:auto;contain:content}' +
+              'html{overflow:visible}x{',
+          })) {
+            const loaded = new Promise((resolve) => (frame.onload = resolve));
+            // A scrollbar that takes up space on every platform.
+            frame.srcdoc = '<!doctype html><style>html{height:100%;overflow:hidden}' +
+              'body::-webkit-scrollbar{width:15px;height:15px}' +
+              'body{position:relative;' + body + '}</style><div style="height:1000px"></div>';
+            if (!frame.isConnected) document.documentElement.append(frame);
+            await loaded;
+            const view = frame.contentWindow;
+            const doc = frame.contentDocument;
+            const size = () => [doc.documentElement, doc.body].flatMap((el) =>
+              [el.clientWidth, el.clientHeight, el.scrollWidth, el.scrollHeight]);
+            const withoutResize = name === 'without resize';
+            const switchScroll = withoutResize || name === 'scrolls after opening';
+            if (switchScroll) doc.body.firstElementChild.style.height = '40px';
+            const page = size();
+            if (switchScroll) {
+              if (!withoutResize) doc.documentElement.style.overflow = 'visible';
+              doc.body.style.overflow = 'visible';
+            }
+            const script = doc.createElement('script');
+            script.type = 'module';
+            script.textContent = "import { RageLayerEngine } from '/dist/index.js';" +
+              "window.engine = new RageLayerEngine({ captureContent: false });";
+            doc.head.append(script);
+            const deadline = performance.now() + 30000;
+            while (!view.engine && performance.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            if (switchScroll) {
+              // Let the initial ResizeObserver delivery settle before switching.
+              if (withoutResize) await new Promise((resolve) => setTimeout(resolve, 450));
+              else doc.documentElement.style.overflow = '';
+              doc.body.style.overflow = '';
+              if (withoutResize) await new Promise((resolve) => view.requestAnimationFrame(resolve));
+              else view.dispatchEvent(new Event('resize'));
+            }
+            const open = size();
+            view.dispatchEvent(new Event('resize'));
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            const resized = size();
+            doc.body.scrollTo(100, 0);
+            pages[name] = { page, open, resized, scrolled: doc.body.scrollLeft };
+            view.engine.dispose();
+          }
+          return pages;
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      for (const [name, { page, open, resized, scrolled }] of Object.entries(pages)) {
+        const detail = `${name}: ${JSON.stringify({ page, open, resized, scrolled })}`;
+        assert(open.join() === page.join(), `opening resized the page, ${detail}`);
+        assert(resized.join() === page.join(), `a resize added a scrollbar, ${detail}`);
+        assert(scrolled === 0, `the body now scrolls sideways, ${detail}`);
+      }
+    },
+  },
+  {
+    name: "body attributes change placement without a resize or horizontal scrolling",
+    async run(run) {
+      const states = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;top:0;left:0;border:0;width:1000px;height:400px';
+        frame.srcdoc = '<!doctype html><style>html{height:100%;overflow:hidden}' +
+          'body{position:relative;width:500px;height:100%;margin:0}body:focus-within,body[data-scroll],body:has(input:checked,details[open],.scroll){overflow:auto}' +
+          '</style><body><div id="child"></div><details><summary>More</summary>Short</details><form><input type="checkbox" checked></form>' +
+          '<script type="module">document.querySelector("input").checked = false;import { RageLayerEngine } from "/dist/index.js";' +
+          'window.engine = new RageLayerEngine({captureContent:false});</script>';
+        try {
+          const loaded = new Promise((resolve) => (frame.onload = resolve));
+          document.documentElement.append(frame);
+          await loaded;
+          const view = frame.contentWindow;
+          const { body, documentElement: root } = frame.contentDocument;
+          const read = async () => {
+            // Silent changes are only noticed once the browser has laid them out.
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            await new Promise((resolve) => view.requestAnimationFrame(resolve));
+            const { left, width } = view.engine.container.getBoundingClientRect();
+            return [left, width, root.scrollWidth, body.scrollWidth];
+          };
+          await new Promise((resolve) => setTimeout(resolve, 450));
+          body.style.marginLeft = '100px';
+          const moved = await read();
+          body.style.marginLeft = '0';
+          await read();
+          body.style.transformOrigin = '0 0';
+          body.style.transform = 'scaleX(2)';
+          const scaled = await read();
+          body.style.transform = 'none';
+          const unscaled = await read();
+          body.setAttribute('data-scroll', '');
+          const scrolling = await read();
+          body.removeAttribute('data-scroll');
+          const restored = await read();
+          const checkbox = body.querySelector('input');
+          checkbox.checked = true;
+          const silent = await read();
+          checkbox.checked = false;
+          const cleared = await read();
+          const own = Object.keys(checkbox);
+          body.querySelector('form').reset();
+          const formReset = await read();
+          checkbox.checked = false;
+          const formCleared = await read();
+          checkbox.focus();
+          const focused = await read();
+          checkbox.blur();
+          const blurred = await read();
+          checkbox.click();
+          const checked = await read();
+          checkbox.click();
+          const unchecked = await read();
+          const details = body.querySelector('details');
+          const toggle = async () => {
+            const toggled = new Promise(resolve => details.addEventListener('toggle', resolve, { once: true }));
+            details.open = !details.open;
+            await toggled;
+            return read();
+          };
+          const opened = await toggle();
+          const closed = await toggle();
+          const child = body.querySelector('#child');
+          child.className = 'scroll';
+          const nested = await read();
+          child.className = '';
+          const reset = await read();
+          frame.contentDocument.querySelector('style').textContent =
+            'html{height:100%}html:has(input:checked){overflow:hidden}' +
+            'body{position:relative;width:500px;height:100%;margin:0;overflow:auto}';
+          await new Promise((resolve) => setTimeout(resolve, 450));
+          checkbox.checked = true;
+          const rootHidden = await read();
+          checkbox.checked = false;
+          const rootVisible = await read();
+          // The inline transform above would win over the one in the style sheet.
+          body.removeAttribute('style');
+          frame.contentDocument.querySelector('style').textContent =
+            'body{position:relative;width:500px;margin:0}body:has(input:checked){transform:translateX(100px)}';
+          await new Promise((resolve) => setTimeout(resolve, 450));
+          checkbox.checked = true;
+          const translated = await read();
+          checkbox.checked = false;
+          const untranslated = await read();
+          frame.contentDocument.querySelector('style').textContent =
+            'body{position:relative;width:500px;margin:0}body:has(input:checked){margin-left:100px}';
+          await new Promise((resolve) => setTimeout(resolve, 450));
+          checkbox.checked = true;
+          const shifted = await read();
+          view.engine.dispose();
+          return { shifted, own, formReset, formCleared, translated, untranslated, rootHidden, rootVisible, silent, cleared, focused, blurred, nested, reset, opened, closed, moved, scrolling, restored, checked, unchecked, scaled, unscaled };
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      const detail = JSON.stringify(states);
+      assert(
+        states.translated.join() === "100,500,1000,500",
+        `a silent transform added a scrollbar, ${detail}`,
+      );
+      assert(
+        states.untranslated.join() === "0,1000,1000,1000",
+        `placement did not recover, ${detail}`,
+      );
+      assert(
+        states.rootHidden.join() === "0,500,1000,500",
+        `root overflow added a scrollbar, ${detail}`,
+      );
+      assert(states.rootVisible.join() === "0,1000,1000,1000", `root kept it narrow, ${detail}`);
+      assert(states.focused.join() === "0,500,1000,500", `focus added a scrollbar, ${detail}`);
+      assert(states.blurred.join() === "0,1000,1000,1000", `blur kept it narrow, ${detail}`);
+      assert(states.nested.join() === "0,500,1000,500", `child added a scrollbar, ${detail}`);
+      assert(states.reset.join() === "0,1000,1000,1000", `overlay stayed narrow, ${detail}`);
+      assert(states.moved.join() === "0,1000,1000,900", `margin shifted the overlay, ${detail}`);
+      assert(states.scrolling.join() === "0,500,1000,500", `body gained a scrollbar, ${detail}`);
+      assert(
+        states.scaled[1] === 1000 && states.scaled[2] === 1000,
+        `scale widened page, ${detail}`,
+      );
+      assert(states.unscaled[1] === 1000, `overlay stayed narrow after scaling, ${detail}`);
+      assert(
+        states.opened.join() === "0,500,1000,500",
+        `opening details added a scrollbar, ${detail}`,
+      );
+      assert(
+        states.closed.join() === "0,1000,1000,1000",
+        `closing details kept it narrow, ${detail}`,
+      );
+      assert(
+        states.silent.join() === "0,500,1000,500",
+        `setting checked added a scrollbar, ${detail}`,
+      );
+      assert(
+        states.cleared.join() === "0,1000,1000,1000",
+        `clearing checked left clipping, ${detail}`,
+      );
+      assert(
+        states.formReset.join() === "0,500,1000,500",
+        `resetting the form added a scrollbar, ${detail}`,
+      );
+      assert(
+        states.formCleared.join() === "0,1000,1000,1000",
+        `clearing it again left clipping, ${detail}`,
+      );
+      assert(
+        states.shifted.slice(0, 3).join() === "0,1000,1000",
+        `a silent margin shifted the overlay, ${detail}`,
+      );
+      assert(states.own.length === 0, `the page's checkbox was changed, ${detail}`);
+      assert(states.checked.join() === "0,500,1000,500", `checking added a scrollbar, ${detail}`);
+      assert(
+        states.unchecked.join() === "0,1000,1000,1000",
+        `unchecking kept it narrow, ${detail}`,
+      );
+      assert(states.restored.join() === "0,1000,1000,1000", `overlay stayed narrow, ${detail}`);
+    },
+  },
+  {
+    name: "a body that animates in ends up under the overlay",
+    async run(run) {
+      const pages = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'position:fixed;top:0;left:0;border:0;width:800px;height:400px';
+        const pages = {};
+        try {
+          for (const [name, body] of Object.entries({
+            'sliding up': 'margin:0;animation:in 60s}@keyframes in{from{bottom:-300px;opacity:0}to{bottom:0;opacity:1}',
+            'with a transition': 'margin:0;top:0;transition:top 60s}@starting-style{body{top:300px}',
+            'with <html>': 'margin:0}html{animation:in 60s}@keyframes in{from{transform:translateY(300px)}',
+            'centred, sliding up': 'max-width:500px;margin:0 auto;animation:in 60s}@keyframes in{from{bottom:-300px}',
+            'fading in': 'max-width:500px;margin:0 auto;animation:in 60s}@keyframes in{from{opacity:0}',
+          })) {
+            const loaded = new Promise((resolve) => (frame.onload = resolve));
+            // A scrollbar that takes up space on every platform.
+            frame.srcdoc = '<!doctype html><style>html::-webkit-scrollbar{width:15px;height:15px}' +
+              'body{position:relative;' + body + '}</style><div style="height:1000px"></div>';
+            if (!frame.isConnected) document.documentElement.append(frame);
+            await loaded;
+            const view = frame.contentWindow;
+            const doc = frame.contentDocument;
+            const running = doc.getAnimations().length;
+            const script = doc.createElement('script');
+            script.type = 'module';
+            script.textContent = "import { RageLayerEngine } from '/dist/index.js';" +
+              "window.engine = new RageLayerEngine({ captureContent: false });";
+            doc.head.append(script);
+            const deadline = performance.now() + 30000;
+            while (!view.engine && performance.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            // The first resize observation places it again while the body moves.
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            for (const animation of doc.getAnimations()) animation.finish();
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            const { left, top, width } = view.engine.container.getBoundingClientRect();
+            const full = doc.documentElement.clientWidth;
+            pages[name] = { running, left, top, width, full };
+            // And once more for a body that slides while the overlay is open.
+            await doc.body.animate({ left: ['0px', '50px'] }, { duration: 300, fill: 'forwards' }).finished;
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            const slid = view.engine.container.getBoundingClientRect();
+            pages[name + ', then sideways'] = {
+              running, left: slid.left, top: slid.top, width: slid.width, full,
+            };
+            view.engine.dispose();
+          }
+          return pages;
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      for (const [name, { running, left, top, width, full }] of Object.entries(pages)) {
+        const detail = `${name}: ${JSON.stringify({ running, left, top, width, full })}`;
+        assert(running === 1, `the page has no animation to test with, ${detail}`);
+        assert(
+          left === 0 && top === 0 && width === full,
+          `the overlay does not cover the page once it is in place, ${detail}`,
+        );
+      }
+    },
+  },
+  {
+    name: "a zoomed window gets no scrollbar from the overlay",
+    async run(run) {
+      const pages = await run(`(async () => {
+        const frame = document.createElement('iframe');
+        // 1000 screen pixels at 150%: 666.67px, which clientWidth calls 667.
+        frame.style.cssText = 'position:fixed;top:0;left:0;border:0;height:400px';
+        const pages = {};
+        try {
+          for (const [name, body] of Object.entries({
+            static: 'margin:8px',
+            positioned: 'position:relative;margin:8px',
+            negative: 'position:relative;margin:0 0 0 -20px',
+            centred: 'position:relative;max-width:500px;margin:0 auto',
+            bodyZoom: 'position:relative;margin:0;width:400px;zoom:2',
+            verticalAfterOpen: 'position:relative;margin:0;top:-100px;height:400px',
+            scaledAfterOpen: 'position:relative;margin:0;width:500px;transform-origin:0 0',
+            negativeAfterOpen: 'position:relative;margin:0 0 0 -100px;width:1000px',
+            delayedAfterOpen: 'position:relative;margin:0;width:500px',
+            marginAfterOpen: 'position:relative;margin:0;width:500px',
+            translatedAfterOpen: 'position:relative;margin:0;width:500px',
+            scaledRoot: 'position:relative;margin:0}html{width:50%;transform:scaleX(2);transform-origin:0 0',
+          })) {
+            const loaded = new Promise((resolve) => (frame.onload = resolve));
+            const fullSize = name === 'bodyZoom' || name === 'scaledRoot' || name.endsWith('AfterOpen');
+            frame.style.width = fullSize ? '1000px' : '666.6667px';
+            frame.style.zoom = fullSize ? '1' : '1.5';
+            frame.srcdoc = '<!doctype html><style>body{' + body + '}</style><div style="height:300px"></div>';
+            if (!frame.isConnected) document.documentElement.append(frame);
+            await loaded;
+            const root = frame.contentDocument.documentElement;
+            const size = () => [root.clientWidth, root.clientHeight, root.scrollWidth, root.scrollHeight];
+            const page = size();
+            const script = frame.contentDocument.createElement('script');
+            script.type = 'module';
+            script.textContent = "import { RageLayerEngine } from '/dist/index.js';" +
+              "window.engine = new RageLayerEngine({ captureContent: false });";
+            frame.contentDocument.head.append(script);
+            const deadline = performance.now() + 30000;
+            while (!frame.contentWindow.engine && performance.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            const { engine } = frame.contentWindow;
+            if (name === 'verticalAfterOpen') {
+              frame.contentDocument.body.style.transform = 'translateY(100px)';
+              frame.contentWindow.dispatchEvent(new Event('resize'));
+            } else if (name === 'delayedAfterOpen') {
+              const motion = frame.contentDocument.body.animate(
+                { marginLeft: ['0px', '100px'] }, { delay: 1000, duration: 1000 },
+              );
+              motion.pause();
+              motion.currentTime = 500;
+              frame.contentWindow.dispatchEvent(new Event('resize'));
+              motion.currentTime = 1500;
+            } else if (name === 'marginAfterOpen') {
+              const motion = frame.contentDocument.body.animate(
+                { marginLeft: ['0px', '100px'] }, 1000,
+              );
+              motion.pause();
+              motion.currentTime = 500;
+              frame.contentWindow.dispatchEvent(new Event('resize'));
+            } else if (name.endsWith('AfterOpen')) {
+              frame.contentDocument.body.style.transform =
+                name === 'scaledAfterOpen' ? 'scaleX(2)' : 'translateX(100px)';
+              frame.contentWindow.dispatchEvent(new Event('resize'));
+            }
+            const { left, width } = engine.container.getBoundingClientRect();
+            const open = size();
+            frame.contentWindow.scrollTo(100, 0);
+            pages[name] = { page, open, left, width, scrolled: frame.contentWindow.scrollX };
+            engine.dispose();
+          }
+          return pages;
+        } finally {
+          frame.remove();
+        }
+      })()`);
+      for (const [name, { page, open, left, width, scrolled }] of Object.entries(pages)) {
+        const detail = `${name}: ${JSON.stringify({ page, open, left, width, scrolled })}`;
+        if (name === "bodyZoom") {
+          assert(
+            width === 800 && scrolled === 0,
+            `the zoomed body now scrolls sideways, ${detail}`,
+          );
+          continue;
+        }
+        assert(open.join() === page.join(), `opening resized the document, ${detail}`);
+        assert(scrolled === 0, `the page now scrolls sideways, ${detail}`);
+        if (name === "marginAfterOpen" || name === "delayedAfterOpen") {
+          assert(left === 50 && width === 500, `expected the moving body's bounds, ${detail}`);
+          continue;
+        }
+        if (name === "translatedAfterOpen") {
+          assert(left === 100 && width === 500, `expected the body's own bounds, ${detail}`);
+          continue;
+        }
+        const fullWidth =
+          name.startsWith("scaled") || name === "negativeAfterOpen" || name === "verticalAfterOpen";
+        assert(
+          Math.abs(left) < 0.05 && Math.abs(width - (fullWidth ? 1000 : 666.6667)) < 0.05,
+          `the overlay does not cover the window, ${detail}`,
+        );
+      }
+    },
+  },
+  {
     name: "disposing puts the real page back and leaves nothing behind",
     async run(run) {
       await run("__dd.engine.dispose()");

@@ -61,7 +61,7 @@ const SKIP = new Set([
   "HR",
 ]);
 
-function documentRect(el: Element, scrollX: number, scrollY: number) {
+export function documentRect(el: Element, scrollX: number, scrollY: number) {
   const r = el.getBoundingClientRect();
   return { x: r.left + scrollX, y: r.top + scrollY, w: r.width, h: r.height };
 }
@@ -73,6 +73,7 @@ function documentRect(el: Element, scrollX: number, scrollY: number) {
 export function harvestElements(
   root: HTMLElement,
   filter: (node: HTMLElement) => boolean,
+  sources?: WeakMap<PageElement, HTMLElement>,
 ): PageElement[] {
   const scrollX = window.scrollX;
   const scrollY = window.scrollY;
@@ -138,7 +139,9 @@ export function harvestElements(
       (bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)") ||
       style.borderTopWidth !== "0px" ||
       style.boxShadow !== "none";
-    out.push({ ...rect, solid, taken: false });
+    const element = { ...rect, solid, taken: false };
+    sources?.set(element, el);
+    out.push(element);
   }
   // Over the cap, keep the biggest rather than the first: truncating in DOM
   // order would leave everything below the fold undemolishable on a long page.

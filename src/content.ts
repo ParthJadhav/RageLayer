@@ -24,6 +24,7 @@
  */
 
 import {
+  copiedBodyDisplay,
   defaultCaptureFilter,
   type PageBackdrop,
   pickPixelRatio,
@@ -49,6 +50,13 @@ function releaseCanvas(canvas: HTMLCanvasElement | null | undefined) {
   canvas.width = 0;
   canvas.height = 0;
 }
+
+/** Live undo surfaces whose page pixels predate a change in body position. */
+export const staleLiveSurfaces = new WeakSet<HTMLCanvasElement>();
+
+/** Painted snapshot pixels temporarily indistinguishable from the shifted base.
+ * Repairs clear individual bits, so each checkpoint owns its mask. */
+export const snapshotMatches = new WeakMap<HTMLCanvasElement, Uint8Array>();
 
 export interface ContentCheckpoint {
   surface: HTMLCanvasElement;
@@ -166,6 +174,30 @@ export interface CaptureOptions {
   backdrop?: PageBackdrop;
   /** Optional pure filter for font discovery. By default the rasterizer discovers fonts on its clone. */
   fontFilter?: (node: Node) => boolean;
+  /** Where the overlay has a positioned <body>, if it was moved off its corner. */
+  bodyAt?: { x: number; y: number } | null;
+}
+
+/** What the clone of a positioned body needs once the overlay was moved for it. */
+function positionedBodyStyle(left: number, top: number) {
+  const margin = `${left}px`;
+  return {
+    // The overlay only moves for a body that doesn't scroll itself, so its
+    // overflow is the window's. On the clone it would add a scrollbar.
+    overflow: "visible",
+    display: copiedBodyDisplay(),
+    // As measured: Chrome can report another margin for a centred body by the
+    // time it is cloned. `margin-inline` is cloned too, and wins over the other.
+    marginLeft: margin,
+    marginInline: margin,
+    // Both margins already have the body's own offset in them. Its logical
+    // properties are cloned too, and would bring it back.
+    marginTop: `${top}px`,
+    marginBlock: "",
+    inset: "auto",
+    insetInline: "",
+    insetBlock: "",
+  };
 }
 
 /**
@@ -565,6 +597,9 @@ export class ContentLayer {
         style: {
           ...backdrop.image,
           ...options.rootSize,
+          ...(root === document.body && options.bodyAt
+            ? positionedBodyStyle(options.bodyAt.x - source.x, options.bodyAt.y - source.y)
+            : {}),
         } as unknown as Partial<CSSStyleDeclaration>,
       });
     } finally {
@@ -661,6 +696,7 @@ export class ContentLayer {
     this.base = raster;
     this.width = width;
     this.height = height;
+    snapshotMatches.delete(this.surface);
     this.surface.width = raster.width;
     this.surface.height = raster.height;
     this.surface.style.width = `${width}px`;
@@ -957,6 +993,10 @@ export class ContentLayer {
     return this.base;
   }
 
+  get damaged(): boolean {
+    return this.hasDamage;
+  }
+
   get checkpointPixelCost(): number {
     if (!this.ready) return 0;
     return [this.surface, this.wounds, this.decals].reduce(
@@ -979,6 +1019,8 @@ export class ContentLayer {
       return canvas;
     };
     const surface = clone(this.surface)!;
+    const matches = snapshotMatches.get(this.surface);
+    if (matches) snapshotMatches.set(surface, matches.slice());
     const wounds = clone(this.wounds);
     const decals = clone(this.decals);
     const canvases = [surface, wounds, decals].filter(
@@ -999,11 +1041,17 @@ export class ContentLayer {
   restoreCheckpoint(checkpoint: ContentCheckpoint) {
     if (!this.ready || checkpoint.surface.width !== this.surface.width) return false;
     if (checkpoint.surface.height !== this.surface.height) return false;
-    this.ctx.save();
-    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
-    this.ctx.clearRect(0, 0, this.surface.width, this.surface.height);
-    this.ctx.drawImage(checkpoint.surface, 0, 0);
-    this.ctx.restore();
+    const matches = snapshotMatches.get(checkpoint.surface);
+    if (matches) snapshotMatches.set(this.surface, matches.slice());
+    else snapshotMatches.delete(this.surface);
+    const moved = this.live && staleLiveSurfaces.has(checkpoint.surface);
+    if (!moved) {
+      this.ctx.save();
+      this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      this.ctx.clearRect(0, 0, this.surface.width, this.surface.height);
+      this.ctx.drawImage(checkpoint.surface, 0, 0);
+      this.ctx.restore();
+    }
     if (this.live) {
       // Recorded-but-unlanded tee decals belong to the state being rewound.
       this.discardDecalLog();
@@ -1032,7 +1080,9 @@ export class ContentLayer {
         this.hasDamage = false;
       }
     }
-    this.opacity.restoreState(checkpoint.surface);
+    // A live checkpoint predating a body move has the right damage but stale page pixels.
+    if (moved) this.recompose(0, this.surface.height);
+    this.opacity.restoreState(moved ? this.surface : checkpoint.surface);
     this.noteMaskDamageAll();
     this.renderer.markAllDirty();
     return true;
@@ -1322,6 +1372,29 @@ export class ContentLayer {
     };
   }
 
+  /** A cleaned decal can match the current base even before the repair. */
+  private clearSnapshotMatches(x: number, y: number, r: number) {
+    const matches = snapshotMatches.get(this.surface);
+    if (!matches) return;
+    const { width, height } = this.surface;
+    const cx = x * this.dpr;
+    const cy = y * this.dpr;
+    const radius = r * this.dpr;
+    // Test pixel centres in backing-store coordinates, leaving the corners alone.
+    const bottom = Math.min(height, Math.ceil(cy + radius));
+    for (let row = Math.max(0, Math.floor(cy - radius)); row < bottom; row++) {
+      const dy = row + 0.5 - cy;
+      if (Math.abs(dy) > radius) continue;
+      const span = Math.sqrt(radius * radius - dy * dy);
+      const left = Math.max(0, Math.ceil(cx - span - 0.5));
+      const right = Math.min(width - 1, Math.floor(cx + span - 0.5));
+      for (let col = left; col <= right; col++) {
+        const index = row * width + col;
+        matches[index >>> 3] &= ~(1 << (index & 7));
+      }
+    }
+  }
+
   /** Repair a circular region back to the pristine base. */
   restore(x: number, y: number, r: number) {
     if (!this.ready || !this.base) return;
@@ -1354,6 +1427,7 @@ export class ContentLayer {
     stamp.fill();
     stamp.globalCompositeOperation = "source-over";
     this.ctx.drawImage(stamp.canvas, 0, 0, sw, sh, x0, y0, w, h);
+    this.clearSnapshotMatches(x, y, r);
     this.opacity.restoreDisc(x, y, r);
     this.touch(x0, y0, x1, y1);
 
@@ -1417,6 +1491,7 @@ export class ContentLayer {
     ctx.globalCompositeOperation = "source-atop";
     ctx.drawImage(this.base, x0 * d, y0 * d, w * d, h * d, x0, y0, w, h);
     ctx.restore();
+    if (alpha === 1) this.clearSnapshotMatches(x, y, r);
     this.touch(x0, y0, x1, y1);
 
     // Live mode: fade the recorded decals too, or the next base refresh
@@ -1444,6 +1519,7 @@ export class ContentLayer {
     ctx.clearRect(0, 0, this.surface.width, this.surface.height);
     ctx.restore();
     ctx.drawImage(this.base, 0, 0, this.width, this.height);
+    snapshotMatches.delete(this.surface);
     this.opacity.restoreAll();
     // A fully repaired page has no damage for the buffers to hold — release
     // them (and any recorded tee decals) instead of merely wiping them.

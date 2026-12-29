@@ -434,26 +434,44 @@ function usedTopMargin(root: HTMLElement, rootTop: number, ownMargin: number): n
 }
 
 /**
+ * The `display` for the copy of <body>, which is always laid out in a block. If
+ * <html> is a flex or grid container, the page keeps the body's margin apart
+ * from its first child's, and `flow-root` does that in a block.
+ */
+export function copiedBodyDisplay(): string {
+  const { display } = getComputedStyle(document.body);
+  const { display: layout } = getComputedStyle(document.documentElement);
+  return display === "block" && /flex|grid/.test(layout) ? "flow-root" : display;
+}
+
+/**
  * Measure the capture root against the document so the raster can be blitted
  * exactly where the browser painted it. Measuring the root itself (instead of
  * assuming it fills `documentElement.clientWidth` from x=0) is what removes
  * edge seams when the root is inset — body margins, a centered `max-width`
- * shell, or a reserved scrollbar gutter.
+ * shell, or a reserved scrollbar gutter. `bodyPlaced`: the overlay was moved off
+ * the corner of a positioned <body>.
  */
 export function measureCapture(
   root: HTMLElement,
   layerWidth: number,
   layerHeight: number,
   maxHeight: number,
+  bodyPlaced = false,
 ): CaptureGeometry {
   const rect = root.getBoundingClientRect();
   const style = getComputedStyle(root);
   const px = (value: string) => parseFloat(value) || 0;
+  // The copy of a body the overlay was moved for drops its `left` and `top`.
+  // Count them as margins, which keeps a menu beside the body in the raster. A
+  // negative one can't be: it only decides where the raster goes.
+  const placed = bodyPlaced && root === root.ownerDocument.body;
+  const [offsetX, offsetY] = placed ? [px(style.left), px(style.top)] : [0, 0];
   const [top, right, bottom, left] = [
-    usedTopMargin(root, rect.top, px(style.marginTop)),
+    usedTopMargin(root, rect.top - Math.min(0, offsetY), px(style.marginTop)),
     px(style.marginRight),
     px(style.marginBottom),
-    px(style.marginLeft),
+    px(style.marginLeft) + Math.max(0, offsetX),
   ];
 
   const borderHeight = Math.min(Math.round(rect.height) || root.scrollHeight, maxHeight);

@@ -65,6 +65,51 @@ export interface OverlayOptions {
   desynchronizedFx: boolean;
 }
 
+/**
+ * A body's overflow scrolls the window, unless <html> sets one too or either of
+ * them has containment. Then the body keeps it.
+ */
+function bodyKeepsOverflow(body: CSSStyleDeclaration, html: CSSStyleDeclaration): boolean {
+  const contained = [body, html].some(({ contain, containerType }) =>
+    /size|layout|paint|style|content|strict/.test(`${contain} ${containerType}`),
+  );
+  return contained || html.overflow !== "visible";
+}
+
+export function isTransformed({
+  transform,
+  translate,
+  rotate,
+  scale,
+}: CSSStyleDeclaration): boolean {
+  return [transform, translate, rotate, scale].some((value) => !!value && value !== "none");
+}
+
+/** What a keyframe can hold without moving the element: its timing, and paint. */
+const STAYS_PUT =
+  /^(offset|computedOffset|easing|composite|opacity|visibility|filter|background.*|.*color)$/i;
+
+// :focus-within, :checked and open details can change overflow without
+// resizing either box. Capture non-bubbling events on the document.
+const PLACEMENT_EVENTS = ["focus", "blur", "change", "toggle"] as const;
+
+/** A box that is only measured: a page rule such as `div { background }` must not show. */
+const WATCHED_BOX = "all:initial;visibility:hidden;pointer-events:none";
+
+/**
+ * The animations and transitions that may be moving the body, itself or along
+ * with <html>. One that only fades it or changes its colours doesn't count.
+ */
+function bodyMotions(): Animation[] {
+  return [document.documentElement, document.body].flatMap((element) =>
+    (element.getAnimations?.() ?? []).filter(({ playState, effect }) => {
+      if (playState === "finished") return false;
+      const frames = (effect as KeyframeEffect | null)?.getKeyframes() ?? [];
+      return frames.some((frame) => Object.keys(frame).some((key) => !STAYS_PUT.test(key)));
+    }),
+  );
+}
+
 export class Overlay {
   readonly container: HTMLDivElement;
   private readonly layers = document.createElement("div");
@@ -84,16 +129,20 @@ export class Overlay {
   fxHeight = 0;
   fxDpr = 1;
   viewportHeight = 0;
-  /**
-   * Document offset of the container, captured without forcing layout on every
-   * pointer event. Read via the `offsetParent` chain rather than
-   * `getBoundingClientRect` for two reasons: it can be cached across pointer
-   * events (the container's document anchor only moves on resize), and it
-   * ignores the shake transform, which would otherwise make the cursor's hit
-   * position jitter along with the screen.
-   */
+  /** Offset of the saved page, or the container offset for unplaced overlays. */
   originX = 0;
   originY = 0;
+  /**
+   * Where a positioned <body> is in the layers, when `place` moved them off its
+   * corner and onto the document's. Null when they were left where they are.
+   */
+  bodyAt: { x: number; y: number } | null = null;
+  /**
+   * `bodyAt` is only null until a positioned body stops moving or loses its
+   * transform. That says nothing about where the body will be.
+   */
+  suspended = false;
+  private awaitingMotion = false;
   /** Where the fx canvas is currently parked. -1 forces the next reposition. */
   fxOffsetX = -1;
   fxOffsetY = -1;
@@ -199,8 +248,125 @@ export class Overlay {
     })!;
   }
 
-  mount(target: HTMLElement) {
+  private placementObserver?: MutationObserver;
+  private scrollingBody = false;
+  private boxObservers?: { disconnect(): void }[];
+  /** Sits just above the body's corner, so it is clipped once the body scrolls. */
+  private readonly edge = document.createElement("div");
+
+  /**
+   * Any style can depend on state that changes without an event or a mutation,
+   * such as `:has(:checked)` after a form reset. Let the browser say when that
+   * clips or moves our own boxes, rather than reading styles on every frame.
+   */
+  private watchBoxes() {
+    const { checkPlacement, container, edge } = this;
+    if (this.boxObservers || !checkPlacement) return;
+    if (typeof IntersectionObserver === "undefined" || typeof ResizeObserver === "undefined")
+      return;
+    edge.setAttribute(RAGELAYER_IGNORE_ATTR, "");
+    // Above the corner rather than below it, where it would add to the scroll area.
+    edge.style.cssText = `${WATCHED_BOX};position:absolute;top:-2px;left:0;width:1px;height:1px`;
+    container.before(edge);
+    // The size of the window, or of the body while that is transformed.
+    const frame = document.createElement("div");
+    // The container doesn't clip it, and takes the pointer while a tool is selected.
+    frame.style.cssText = `${WATCHED_BOX};position:fixed;inset:0`;
+    container.append(frame);
+
+    const root = document;
+    const clipped = new IntersectionObserver(checkPlacement, { root, rootMargin: "999999px" });
+    clipped.observe(edge);
+    // The vignette covers the window exactly, until the body takes it along.
+    const threshold = Array.from({ length: 101 }, (_, i) => i / 100);
+    const moved = new IntersectionObserver(checkPlacement, { root, threshold });
+    moved.observe(this.vignette);
+    moved.observe(frame);
+    const resized = new ResizeObserver(checkPlacement);
+    resized.observe(frame);
+    this.boxObservers = [clipped, moved, resized];
+  }
+
+  private checkPlacement?: () => void;
+  /** What `measurePlacement` said when the overlay was last placed. */
+  private placement: number[] = [];
+
+  /** The container's box in the document, and what else decides where it goes. */
+  private measurePlacement(): number[] {
+    const { left, top, width, height } = this.container.getBoundingClientRect();
+    const { body, documentElement } = document;
+    const transformed = [body, documentElement].some((el) => isTransformed(getComputedStyle(el)));
+    return [
+      left + window.scrollX,
+      top + window.scrollY,
+      width,
+      height,
+      body.clientWidth,
+      Number(transformed),
+    ];
+  }
+
+  mount(target: HTMLElement, onResize?: () => void) {
     target.appendChild(this.container);
+    // Attribute selectors can move the body or make it scroll independently
+    // without resizing either box. Ignore changes such as capture visibility.
+    if (onResize && document.body && typeof MutationObserver !== "undefined") {
+      this.checkPlacement = () => {
+        if (!document.body) return;
+        const body = getComputedStyle(document.body);
+        const independent = bodyKeepsOverflow(body, getComputedStyle(document.documentElement));
+        if ((independent && body.overflow !== "visible") !== this.scrollingBody) return onResize();
+        if (this.suspended) {
+          const transformed = [document.body, document.documentElement].some((el) =>
+            isTransformed(getComputedStyle(el)),
+          );
+          if (!this.awaitMotions(bodyMotions()) && !transformed) onResize();
+          return;
+        }
+        if (!this.bodyAt) {
+          // A static body can become positioned without resizing anything.
+          if (this.isPlaceable()) onResize();
+          return;
+        }
+        // Only what changed since: every call holds off the next copy of the page.
+        const changed = this.measurePlacement().some(
+          (value, i) => Math.abs(value - this.placement[i]) >= 0.5,
+        );
+        if (changed || bodyMotions().length) onResize();
+      };
+      for (const event of PLACEMENT_EVENTS) {
+        document.addEventListener(event, this.checkPlacement, true);
+      }
+      // :has() can also match a descendant added or changed by script.
+      // Ignore our own layer updates, including transforms on every frame.
+      this.placementObserver = new MutationObserver((records) => {
+        if (records.some(({ target }) => !this.container.contains(target))) {
+          this.checkPlacement?.();
+        }
+      });
+      this.placementObserver.observe(document.documentElement, { attributes: true });
+      this.placementObserver.observe(document.body, {
+        attributes: true,
+        childList: true,
+        subtree: true,
+      });
+    }
+  }
+
+  /**
+   * Check the placement again once these are over, however they end. Not every
+   * animation sends an event for that, and none of them has to resize anything.
+   */
+  private awaitMotions(motions: Animation[]): boolean {
+    if (!motions.length) return false;
+    if (!this.awaitingMotion) {
+      this.awaitingMotion = true;
+      void Promise.allSettled(motions.map(({ finished }) => finished)).then(() => {
+        this.awaitingMotion = false;
+        this.checkPlacement?.();
+      });
+    }
+    return true;
   }
 
   /** Reveal (or hide) the void backdrop behind the page. */
@@ -211,29 +377,111 @@ export class Overlay {
   /**
    * Run `read` with the container collapsed, so the document measures as the
    * page alone. The container is part of the document's scrollable area: it
-   * would hold the document at the last height it was given, and can be all
-   * that is keeping a scrollbar there. Collapsed by height, because
+   * would hold the document at the last size it was given, and can be all
+   * that is keeping a scrollbar there. Collapsed by size, because
    * `display: none` would cancel the vignette's fade.
    */
   measureWithout<T>(read: () => T): T {
     const { style } = this.container;
-    const height = style.height;
-    style.height = "0";
+    const { width, height } = style;
+    style.width = style.height = "0";
     try {
       return read();
     } finally {
+      style.width = width;
       style.height = height;
     }
+  }
+
+  /**
+   * Whether the overlay is laid out from the corner of a positioned body that
+   * doesn't scroll itself. Sticky and fixed offsets depend on scroll, not just layout.
+   */
+  private isPlaceable(): boolean {
+    const body = getComputedStyle(document.body);
+    if (body.position !== "relative" && body.position !== "absolute") return false;
+    const html = getComputedStyle(document.documentElement);
+    // Document pixels would be scaled a second time inside a CSS zoom.
+    if ([body, html].some(({ zoom }) => (Number(zoom) || 1) !== 1)) return false;
+    if (body.overflow !== "visible" && bodyKeepsOverflow(body, html)) return false;
+    return this.container.offsetParent === document.body;
+  }
+
+  /**
+   * Move the container from the corner of a positioned body onto the document.
+   * Not while the body is transformed or moving: it is shown there only for now,
+   * so `checkPlacement` sees to it when that ends. Nor where the body
+   * scrolls itself: an overlay wider than the body would give it a scrollbar.
+   */
+  private place(documentWidth: number, resized: boolean) {
+    if (!document.body) return;
+    const { container } = this;
+    const { style } = container;
+    const bodyStyle = getComputedStyle(document.body);
+    const ancestors = [bodyStyle, getComputedStyle(document.documentElement)];
+    const transformed = ancestors.some(isTransformed);
+    const motions = bodyMotions();
+    const independent = bodyKeepsOverflow(bodyStyle, ancestors[1]);
+    this.scrollingBody = independent && bodyStyle.overflow !== "visible";
+    const placeable = this.isPlaceable();
+    if (!resized && placeable && !motions.length && transformed && this.bodyAt) {
+      // Keep the captured offset if the transform doesn't extend the scroll area.
+      // An animation can cross that edge later without another resize.
+      const { left, top, width, height } = container.getBoundingClientRect();
+      const x = left + window.scrollX;
+      const rtl = ancestors[1].direction === "rtl";
+      const fitsX = rtl ? Math.round(x) >= 0 : Math.round(x + width) <= documentWidth;
+      const bottom = top + window.scrollY + height;
+      if (fitsX && Math.round(bottom) <= this.height) return;
+    }
+
+    Object.assign(style, { top: "0", left: "0", width: "100%" });
+    this.suspended = placeable && (transformed || motions.length > 0);
+    if (!placeable || this.suspended) {
+      if (this.suspended) this.awaitMotions(motions);
+      this.bodyAt = null;
+      return;
+    }
+
+    // Collapsed, so that it can't add a scrollbar while it is measured.
+    const { height } = style;
+    style.height = "0";
+    const body = document.body.getBoundingClientRect();
+    const { left, top, width } = container.getBoundingClientRect();
+    const html = document.documentElement.getBoundingClientRect().width;
+    style.height = height;
+    this.bodyAt = { x: body.left + window.scrollX, y: body.top + window.scrollY };
+
+    // `clientWidth` is rounded, and in a zoomed window that can be just enough
+    // wider than the window to add a scrollbar. <html> has the exact width,
+    // unless the page gives it another one altogether.
+    const full = Math.abs(html - documentWidth) < 1 ? html : documentWidth;
+    style.left = `${-(left + window.scrollX)}px`;
+    style.top = `${-(top + window.scrollY)}px`;
+    // Keep existing overflow on the right, excluding any width left of x=0.
+    const right = width + Math.min(0, left + window.scrollX);
+    style.width = `${Math.max(full, right)}px`;
+    this.watchBoxes();
   }
 
   /**
    * Match the layers to a document of `width` × `height`. Returns true when the
    * document's own geometry changed, which invalidates anything indexed off it.
    */
-  resize(width: number, height: number, effectsPixelRatio: number): boolean {
+  resize(
+    width: number,
+    height: number,
+    effectsPixelRatio: number,
+    snapshotAt: Overlay["bodyAt"] = null,
+  ): boolean {
     if (width === 0 || height === 0) return false;
+    // Even at an unchanged size: the body can move without resizing the document.
+    const wasPlaced = !!this.bodyAt;
+    this.place(width, width !== this.width || height !== this.height);
     const dpr = pickPixelRatio(width, height);
     if (width === this.width && height === this.height && dpr === this.dpr) {
+      if (wasPlaced || this.bodyAt) this.measureOrigin(snapshotAt);
+      if (this.bodyAt) this.placement = this.measurePlacement();
       this.resizeFx(effectsPixelRatio);
       return false;
     }
@@ -254,7 +502,8 @@ export class Overlay {
     this.height = height;
     this.dpr = dpr;
     this.container.style.height = `${height}px`;
-    this.measureOrigin();
+    this.measureOrigin(snapshotAt);
+    if (this.bodyAt) this.placement = this.measurePlacement();
     this.resizeFx(effectsPixelRatio);
 
     if (previous) {
@@ -490,10 +739,17 @@ export class Overlay {
   }
 
   /** Re-read the container's document anchor (only moves on reflow). */
-  measureOrigin() {
+  private measureOrigin(snapshotAt: Overlay["bodyAt"]) {
     let x = 0;
     let y = 0;
-    let element: HTMLElement | null = this.container;
+    // Only the saved page moves. The backdrop and effects stay at (0, 0).
+    if (this.bodyAt && snapshotAt) {
+      x = this.bodyAt.x - snapshotAt.x;
+      y = this.bodyAt.y - snapshotAt.y;
+    }
+    // `place` put it at the document's corner. Browsers leave the body's own
+    // offset out of this chain, so adding it up would come to something else.
+    let element: HTMLElement | null = this.bodyAt ? null : this.container;
     while (element) {
       x += element.offsetLeft;
       y += element.offsetTop;
@@ -509,6 +765,14 @@ export class Overlay {
    * elements are about to be dropped.
    */
   dispose() {
+    for (const observer of this.boxObservers ?? []) observer.disconnect();
+    this.edge.remove();
+    this.placementObserver?.disconnect();
+    if (this.checkPlacement) {
+      for (const event of PLACEMENT_EVENTS) {
+        document.removeEventListener(event, this.checkPlacement, true);
+      }
+    }
     this.motionQuery?.removeEventListener?.("change", this.onMotionChange);
     this.damageCanvas.width = 0;
     this.damageCanvas.height = 0;

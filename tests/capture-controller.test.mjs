@@ -41,6 +41,7 @@ function makeController(settings = {}) {
     onElements: (elements) => events.elements.push(elements),
     onStatusChange: () => events.statuses.push(controller.captureStatus),
     onError: (scope, message, cause) => events.errors.push({ scope, message, cause }),
+    hasCheckpoints: () => false,
     onCaptureLanded: () => {
       events.landed++;
     },
@@ -487,6 +488,206 @@ describe("CaptureController", () => {
     };
     await controller.capture();
     expect(controller.captureStatus).toBe("snapshot");
+  });
+
+  describe("the snapshot of a positioned body", () => {
+    const RealImage = globalThis.Image;
+    const { style } = document.body;
+    afterEach(() => {
+      globalThis.Image = RealImage;
+      document.body.removeAttribute("style");
+      document.documentElement.removeAttribute("style");
+    });
+
+    test("moving the body at the same document size replaces the snapshot once", async () => {
+      const { controller, overlay } = makeController();
+      const positions = [];
+      controller.rasterize = async (layer) => {
+        positions.push(overlay.bodyAt.x);
+        layer.adopt(makeCanvas(WIDTH, HEIGHT, "#3d6fb5"), WIDTH, HEIGHT);
+        return false;
+      };
+      overlay.bodyAt = { x: 0, y: 0 };
+      await controller.capture();
+      overlay.bodyAt = { x: 100, y: 0 };
+      controller.recaptureAfterReflow();
+      await Promise.resolve();
+      overlay.bodyAt = { x: 100, y: 0 };
+      controller.recaptureAfterReflow();
+      expect(positions).toEqual([0, 100]);
+    });
+
+    test("moving the body preserves snapshot damage and checkpoints", async () => {
+      const { controller, overlay, events, host } = makeController();
+      controller.rasterize = async (layer) => {
+        layer.adopt(makeCanvas(WIDTH, HEIGHT, "#3d6fb5"), WIDTH, HEIGHT);
+        return false;
+      };
+      overlay.bodyAt = { x: 0, y: 0 };
+      await controller.capture();
+      const layer = controller.content;
+      layer.ctx.clearRect(0, 0, 20, 20);
+      layer.markSurface(10, 10, 10);
+      overlay.bodyAt = { x: 100, y: 0 };
+      controller.recaptureAfterReflow();
+      await Promise.resolve();
+      expect(layer.ctx.getImageData(10, 10, 1, 1).data[3]).toBe(0);
+      layer.restoreAll();
+      host.hasCheckpoints = () => true;
+      controller.recaptureAfterReflow();
+      await Promise.resolve();
+      expect(events.landed).toBe(1);
+    });
+
+    /**
+     * Red page material at x=220, under a fixed box covering x=200 to x=300.
+     * Moves the body right by 100px and says whether the red was left behind,
+     * and whether it is where the body took it.
+     */
+    async function moveUnder(boxes, settings) {
+      const { controller, overlay, host } = makeController(settings);
+      controller.rasterize = async (layer) => {
+        const page = makeCanvas(WIDTH, HEIGHT, "#ffffff");
+        const ctx = page.getContext("2d");
+        ctx.fillStyle = "#ff0000";
+        ctx.fillRect(220, 0, 20, 40);
+        layer.adopt(page, WIDTH, HEIGHT);
+        return false;
+      };
+      for (const box of boxes) stubRect(box, { x: 200, y: 0, width: 100, height: 40 });
+      host.hasCheckpoints = () => true;
+      overlay.bodyAt = { x: 0, y: 0 };
+      await controller.capture();
+      overlay.bodyAt = { x: 100, y: 0 };
+      overlay.originX = 100;
+      controller.recaptureAfterReflow();
+      const { ctx, dpr } = controller.content;
+      const red = (x) => ctx.getImageData(x * dpr, 20 * dpr, 1, 1).data[1] === 0;
+      return [red(230), red(330)];
+    }
+
+    test.each([
+      ["header", "", true],
+      ["nav", "<span></span>", true],
+      ["x-logo", "", false],
+      ["img", "", false],
+      ["header", "<svg></svg>", false],
+      ["header", "Title", false],
+    ])("moves the page under a fixed <%s>%s: %p", async (tag, contents, moves) => {
+      const box = document.createElement(tag);
+      box.style.cssText = "position:fixed;background-color:rgba(0, 0, 0, 0)";
+      box.innerHTML = contents;
+      document.body.append(box);
+      const boxes = [box, ...box.children].filter(({ tagName }) => tagName !== "SPAN");
+      expect(await moveUnder(boxes)).toEqual([!moves, moves]);
+    });
+
+    test("moves the page under a fixed box the host left out of the picture", async () => {
+      document.body.innerHTML =
+        '<div class="out"><div style="position:fixed;background-color:blue"></div></div>';
+      const filter = (node) => node.className !== "out";
+      const box = document.body.firstElementChild.firstElementChild;
+      expect(await moveUnder([box])).toEqual([true, false]);
+      expect(await moveUnder([box], { filter })).toEqual([false, true]);
+    });
+
+    // By the time the body moves, the whole page is hidden behind its copy.
+    test.each([
+      ["a hidden dialog", "visibility:hidden", "", true],
+      ["a dialog in a faded out wrapper", "opacity:0", "", true],
+      ["a visible button in a hidden dialog", "visibility:hidden", "visibility:visible", false],
+      ["an open dialog", "", "", false],
+    ])("%s covers what the page showed: %p %p %p", async (_, outer, inner, moves) => {
+      document.body.innerHTML =
+        `<div style="${outer}"><div style="position:fixed;${outer.includes("opacity") ? "" : outer}">` +
+        `<button style="background-color:blue;${inner}"></button></div></div>`;
+      const [button] = document.body.querySelectorAll("button");
+      expect(await moveUnder([button.parentElement, button])).toEqual([!moves, moves]);
+    });
+
+    /** The style the copied body has in the picture handed to the browser. */
+    async function copied(bodyAt, meanwhile = () => {}) {
+      const { controller, overlay } = makeController({ filter: defaultCaptureFilter });
+      overlay.bodyAt = bodyAt;
+      let svg = "";
+      globalThis.Image = class {
+        set src(url) {
+          svg = decodeURIComponent(url);
+          this.onerror(new Error("nothing decodes a picture here"));
+        }
+      };
+      const captured = controller.capture();
+      meanwhile();
+      await captured;
+      const copy = document.createElement("div");
+      copy.style.cssText = /<body[^>]* style="([^"]*)"/.exec(svg)[1];
+      return copy.style;
+    }
+
+    // The body's own box is not what scrolls such a page. Left on the copy, its
+    // overflow gives it a scrollbar, which covers the right side of the page.
+    test("is not clipped when it hides its overflow", async () => {
+      style.overflow = "hidden auto";
+      expect((await copied({ x: 0, y: 21 })).overflow).toBe("visible");
+      expect((await copied(null)).overflow).toBe("hidden auto");
+    });
+
+    test("keeps a heading's margin inside when <html> is a flex container", async () => {
+      style.display = "block";
+      expect((await copied({ x: 8, y: 8 })).display).toBe("block");
+      document.documentElement.style.display = "flex";
+      expect((await copied({ x: 8, y: 8 })).display).toBe("flow-root");
+      expect((await copied(null)).display).toBe("block");
+    });
+
+    // `bodyAt` already has the body's own offset in it. Left on the copy, it would
+    // move the page a second time inside its picture.
+    test("keeps no offset of its own", async () => {
+      Object.assign(style, { position: "relative", left: "250px" });
+      stubRect(document.body, { x: 250, y: 0, width: 400, height: HEIGHT });
+      try {
+        const copy = await copied({ x: 250, y: 0 });
+        expect(copy.inset).toBe("auto");
+        expect([copy.insetInline, copy.insetBlock]).toEqual(["", ""]);
+        // Counted as a margin, so that a menu left of the body is in the picture.
+        expect([copy.marginTop, copy.marginLeft]).toEqual(["0px", "250px"]);
+
+        // `top` counts as one too, along with a first heading's 21px.
+        Object.assign(style, { left: "0px", top: "50px" });
+        stubRect(document.body, { x: 0, y: 71, width: 400, height: HEIGHT });
+        expect((await copied({ x: 0, y: 71 })).marginTop).toBe("71px");
+
+        // Anywhere the overlay was not moved, the picture stays as it was.
+        expect((await copied(null)).top).toBe("50px");
+      } finally {
+        for (const property of ["getBoundingClientRect", "offsetWidth", "offsetHeight"]) {
+          Reflect.deleteProperty(document.body, property);
+        }
+      }
+    });
+
+    // Chrome reports the `auto` margins of a body with the overlay in it as 0px
+    // or as what they are, by which of the two it laid out last.
+    test("keeps the margin it was measured with", async () => {
+      stubRect(document.body, { x: 100, y: 0, width: 200, height: HEIGHT });
+      try {
+        for (const [measured, later] of [
+          ["0px", "100px"],
+          ["100px", "0px"],
+        ]) {
+          style.marginLeft = measured;
+          const copy = await copied({ x: 100, y: 0 }, () => {
+            style.marginLeft = later;
+          });
+          // Written out for the picture, `margin-inline` comes after `margin`.
+          expect([copy.marginLeft, copy.marginInline]).toEqual([measured, measured]);
+        }
+      } finally {
+        for (const property of ["getBoundingClientRect", "offsetWidth", "offsetHeight"]) {
+          Reflect.deleteProperty(document.body, property);
+        }
+      }
+    });
   });
 
   test("dispose stops everything and reports idle", async () => {
