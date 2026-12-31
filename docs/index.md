@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: RageLayer
-  text: Introducing RageLayer.
-  tagline: Demolish any web page with real page capture, rigid-body debris, procedural tools, and drop-in React, Vue, and Svelte integrations.
+  text: Make any web page destructible.
+  tagline: Real page capture, rigid-body debris, 15 procedural tools, and drop-in React, Vue, and Svelte integrations.
   actions:
     - theme: brand
       text: Try the live demo

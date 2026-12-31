@@ -6,7 +6,14 @@ export default defineConfig({
   base: "/RageLayer/",
   cleanUrls: true,
   lastUpdated: true,
-  markdown: { image: { lazyLoading: true } },
+  markdown: {
+    image: { lazyLoading: true },
+    // Scroll a wide table inside its own box; the table itself still fills the column.
+    config(md) {
+      md.renderer.rules.table_open = () => '<div class="table-scroll" tabindex="0"><table>\n';
+      md.renderer.rules.table_close = () => "</table>\n</div>\n";
+    },
+  },
   head: [
     ["link", { rel: "icon", type: "image/png", href: "/RageLayer/ragelayer.png" }],
     ["meta", { name: "theme-color", content: "#171310" }],

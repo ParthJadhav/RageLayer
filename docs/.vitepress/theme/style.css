@@ -1,8 +1,10 @@
 :root {
-  --vp-c-brand-1: #dc5a1f;
-  --vp-c-brand-2: #f06a27;
+  --vp-c-brand-1: #b84417;
+  --vp-c-brand-2: #c94f1a;
   --vp-c-brand-3: #b84417;
   --vp-c-brand-soft: rgba(220, 90, 31, 0.14);
+  --vp-button-brand-hover-bg: #c94f1a;
+  --vp-button-brand-active-bg: var(--vp-c-brand-3);
   --vp-home-hero-name-color: transparent;
   --vp-home-hero-name-background: linear-gradient(120deg, #ff7a2e 15%, #d6301d 85%);
   --vp-home-hero-image-background-image: radial-gradient(
@@ -13,12 +15,37 @@
   --vp-home-hero-image-filter: blur(44px);
 }
 
+.dark {
+  --vp-c-brand-1: #ff7a2e;
+  --vp-c-brand-2: #ff9450;
+}
+
 .VPHomeHero .image-src {
   width: min(640px, 100%);
+  height: auto;
   max-width: 640px;
+  max-height: none;
   border-radius: 16px;
-  box-shadow: 0 28px 80px rgba(39, 21, 12, 0.3);
+  box-shadow: 0 18px 44px -18px rgba(39, 21, 12, 0.38);
   transform: translate(-50%, -50%) rotate(1.5deg);
+}
+
+/* The doubled class outranks the theme's scoped hero rules. */
+@media (min-width: 960px) {
+  .VPHero.VPHomeHero .image-container {
+    transform: none;
+  }
+}
+
+@media (max-width: 639px) {
+  .VPHero.VPHomeHero .image-container {
+    width: calc(100% - 48px);
+    max-width: 392px;
+  }
+
+  .VPHero.VPHomeHero .image {
+    margin-bottom: -16px;
+  }
 }
 
 .VPFeatures .VPFeature {
@@ -30,8 +57,24 @@
   width: 100%;
 }
 
-/* Reserve height so lazy images do not move the page as they load; every screenshot but the phone one is 16:10. */
+.vp-doc .table-scroll {
+  overflow-x: auto;
+  margin: 20px 0;
+}
+
+.vp-doc .table-scroll > table {
+  margin: 0;
+}
+
+/* Reserve height so lazy images do not move the page as they load; every screenshot is 16:10 but the phone one below. */
 .vp-doc img {
   width: 100%;
   aspect-ratio: auto 16 / 10;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+}
+
+.vp-doc img.phone {
+  width: min(375px, 100%);
+  aspect-ratio: auto 375 / 667;
 }

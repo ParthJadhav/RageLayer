@@ -58,3 +58,16 @@ describe("a shared link to the live demo", () => {
     expect(meta("og:image:alt")).not.toBe("");
   });
 });
+
+describe("the hint above the demo toolbar", () => {
+  test("sets its size in declarations a browser accepts", () => {
+    const css = page.querySelector("style").textContent;
+    const [rule] = css.match(/#rl-guide \{[^}]*\}/);
+
+    expect(rule).toContain("font-size: 12.5px;");
+    // `inherit` cannot be part of a shorthand; browsers drop the whole line.
+    expect(rule).not.toMatch(/font:[^;]*\binherit\b/);
+    // On a phone the larger size has to come later to win.
+    expect(css.lastIndexOf("#rl-guide { font-size: 14px; }")).toBeGreaterThan(css.indexOf(rule));
+  });
+});
