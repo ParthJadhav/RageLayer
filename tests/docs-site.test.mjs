@@ -54,13 +54,14 @@ function over(colour, alpha, background) {
 }
 
 describe("small orange text", () => {
-  // The default theme's page and sidebar backgrounds, and its inline code chip.
+  // The default theme's page, sidebar and shaded table row, and its inline code chip.
   const themes = [
     {
       name: "light",
       selector: ":root",
       page: "#ffffff",
       sidebar: "#f6f6f7",
+      row: "#f6f6f7",
       chip: [142, 150, 170, 0.14],
     },
     {
@@ -68,18 +69,45 @@ describe("small orange text", () => {
       selector: ".dark",
       page: "#1b1b1f",
       sidebar: "#161618",
+      row: "#202127",
       chip: [101, 117, 133, 0.16],
     },
   ];
+  const soft = css
+    .match(/--vp-c-brand-soft: rgba\(([^)]+)\)/)[1]
+    .split(",")
+    .map(Number);
 
-  for (const { name, selector, page, sidebar, chip } of themes) {
-    test(`reaches 4.5:1 on the ${name} page, in the sidebar and behind inline code`, () => {
-      const accent = variables(selector)["--vp-c-brand-1"];
-      expect(accent).toBeDefined();
-      const [r, g, b, alpha] = chip;
-      const chipOnPage = over([r, g, b], alpha, channels(page));
-      for (const background of [channels(page), channels(sidebar), chipOnPage]) {
-        expect(contrast(channels(accent), background)).toBeGreaterThanOrEqual(4.5);
+  function tint([r, g, b, alpha], background) {
+    return over([r, g, b], alpha, background);
+  }
+
+  for (const { name, selector, page, sidebar, row, chip } of themes) {
+    const colours = variables(selector);
+    // The theme tints a tip box with the soft brand colour, then tints the code in it again.
+    const tip = tint(soft, channels(page));
+    const backgrounds = {
+      "the page": channels(page),
+      "the sidebar": channels(sidebar),
+      "a shaded table row": channels(row),
+      "the code chip": tint(chip, channels(page)),
+      "the code chip in a shaded table row": tint(chip, channels(row)),
+      "a tip box": tip,
+      "the code chip in a tip box": tint(soft, tip),
+    };
+
+    for (const [place, background] of Object.entries(backgrounds)) {
+      test(`reaches 4.5:1 on ${place} in ${name} mode`, () => {
+        expect(contrast(channels(colours["--vp-c-brand-1"]), background)).toBeGreaterThanOrEqual(
+          4.5,
+        );
+      });
+    }
+
+    test(`still reaches 4.5:1 on a hovered link or linked code in ${name} mode`, () => {
+      for (const place of ["the page", "a shaded table row", "the code chip"]) {
+        const hovered = channels(colours["--vp-c-brand-2"]);
+        expect(contrast(hovered, backgrounds[place])).toBeGreaterThanOrEqual(4.5);
       }
     });
   }
