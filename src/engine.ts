@@ -1060,6 +1060,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
     this.destruction = Math.max(0, this.destruction - 0.004);
     this.contentLayer?.restore(x, y, radius);
     this.overlay.eraseDamage(x, y, radius, 1);
+    this.requestFrame();
   }
 
   /**
@@ -1255,6 +1256,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
       carvedCells,
     );
     this.contentLayer?.char(x, y, radius * 1.2, 0.3);
+    this.requestFrame();
     return made;
   }
 
@@ -1427,6 +1429,7 @@ export class RageLayerEngine implements RageLayerEngineApi {
     }
 
     this.sound.crack();
+    this.requestFrame();
     return true;
   }
 
