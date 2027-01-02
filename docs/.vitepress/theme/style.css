@@ -48,6 +48,10 @@
   }
 }
 
+.VPHomeHero .tagline {
+  text-wrap: balance;
+}
+
 .VPFeatures .VPFeature {
   border-color: rgba(220, 90, 31, 0.18);
 }
