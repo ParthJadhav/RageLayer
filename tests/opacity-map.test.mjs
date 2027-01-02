@@ -356,6 +356,45 @@ describe("structural topology", () => {
   });
 });
 
+describe("surviving share of a rect", () => {
+  test("follows a rect from intact through removed to half restored", () => {
+    expect(map.survivingShare(90, 90, 120, 60)).toBe(1);
+
+    const path = new Path2D();
+    path.rect(90, 90, 120, 60);
+    map.remove(path, { x0: 90, y0: 90, x1: 210, y1: 150 }, [[90, 90, 210, 90, 210, 150, 90, 150]]);
+    expect(map.survivingShare(90, 90, 120, 60)).toBe(0);
+    // The hole is exactly the rect, so its neighbours are untouched.
+    expect(map.survivingShare(210, 90, 60, 60)).toBe(1);
+
+    // Covers the left half, short of its far corners.
+    map.restoreDisc(105, 120, 48);
+    const half = map.survivingShare(90, 90, 120, 60);
+    expect(half).toBeGreaterThan(0.4);
+    expect(half).toBeLessThan(0.6);
+
+    map.restoreDisc(150, 120, 120);
+    expect(map.survivingShare(90, 90, 120, 60)).toBe(1);
+  });
+
+  test("ignores what was transparent to begin with", () => {
+    source.getContext("2d").clearRect(0, 0, 120, 120);
+    map.reset(source, WIDTH, HEIGHT);
+
+    // Half of this rect never existed; the other half is all there.
+    expect(map.survivingShare(60, 30, 120, 60)).toBe(1);
+    expect(map.survivingShare(30, 30, 60, 60)).toBe(0);
+  });
+
+  test("counts only the part of a rect that is on the page", () => {
+    expect(map.survivingShare(-60, -60, 120, 120)).toBe(1);
+    expect(map.survivingShare(WIDTH - 30, HEIGHT - 30, 300, 300)).toBe(1);
+    expect(map.survivingShare(-200, 0, 100, 100)).toBe(0);
+    expect(map.survivingShare(0, HEIGHT + 30, 100, 100)).toBe(0);
+    expect(new OpacityMap().survivingShare(0, 0, 100, 100)).toBe(0);
+  });
+});
+
 describe("polygon topology", () => {
   // Both dimensions leave a partial 3px cell whose centre is clamped to the page.
   const width = 40;

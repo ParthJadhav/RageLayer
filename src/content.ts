@@ -1196,6 +1196,11 @@ export class ContentLayer {
     return polygonMaterialArea(points, (x, y) => this.opacity.sample(x, y));
   }
 
+  /** Share (0..1) of a rect's original material that is still on the page. */
+  survivingShare(x: number, y: number, w: number, h: number): number {
+    return this.ready ? this.opacity.survivingShare(x, y, w, h) : 0;
+  }
+
   /**
    * Find pieces that recent damage has disconnected from the surrounding page.
    * Used by the chainsaw after each meaningful stretch of real cutting.

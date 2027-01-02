@@ -30,7 +30,7 @@ import {
 import { uploadsProbedFast } from "./gl";
 import { staticHolds } from "./held-art";
 import { DestructionHistory, type DestructionHistoryEntry, type HistoryState } from "./history";
-import { isParked, PARKED_POINTER, REST_AIM_X, REST_AIM_Y, TAU } from "./math";
+import { clamp, isParked, PARKED_POINTER, REST_AIM_X, REST_AIM_Y, TAU } from "./math";
 import { type FxView, Overlay, paintVoid } from "./overlay";
 import { ParticleSystem, type ParticleWorld, scratchParticle } from "./particles";
 import {
@@ -82,6 +82,14 @@ const HEAT_SCALE = 8;
  * further out (paint splashes, lightning channels) call `markSurface`.
  */
 const TOOL_DECAL_REACH = 96;
+
+/**
+ * How much of a demolished element the broom must bring back before the element
+ * can be knocked loose again. Short of all of it, because a hand-drawn sweep
+ * misses corners.
+ */
+const REPAIRED_SHARE = 0.8;
+
 interface EngineHistoryEntry extends DestructionHistoryEntry {
   content: ContentCheckpoint | null;
   damage: HTMLCanvasElement | null;
@@ -1060,6 +1068,15 @@ export class RageLayerEngine implements RageLayerEngineApi {
     this.destruction = Math.max(0, this.destruction - 0.004);
     this.contentLayer?.restore(x, y, radius);
     this.overlay.eraseDamage(x, y, radius, 1);
+    // An element swept back into place can be knocked loose again.
+    for (const el of this.pageElements) {
+      if (!el.taken) continue;
+      const dx = x - clamp(x, el.x, el.x + el.w);
+      const dy = y - clamp(y, el.y, el.y + el.h);
+      if (dx * dx + dy * dy > radius * radius) continue;
+      const share = this.contentLayer?.survivingShare(el.x, el.y, el.w, el.h) ?? 0;
+      if (share >= REPAIRED_SHARE) el.taken = false;
+    }
   }
 
   /**
