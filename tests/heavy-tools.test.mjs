@@ -8,6 +8,7 @@ import {
   lightning,
   rocketLauncher,
 } from "../src/heavy-tools.ts";
+import { broom } from "../src/tools.ts";
 import { readPixels } from "./support/dom.mjs";
 import {
   createTestEngine,
@@ -154,6 +155,139 @@ describe("demolition", () => {
     demolition.onMove(first, { x: 225, y: 300, buttons: 1 });
 
     expect(firstMoves).toBe(0);
+  });
+});
+
+describe("sweeping a demolished element back", () => {
+  const CARD = { x: 200, y: 200, w: 240, h: 120 };
+
+  /** A page with one card, plus whatever else the test puts beside it. */
+  function pageWithCard(...others) {
+    const engine = createTestEngine({ tools: [demolition, broom, blackHole], history: true });
+    engine.pageElements = [CARD, ...others].map((rect) => ({ ...rect, solid: true, taken: false }));
+    return engine;
+  }
+
+  function use(engine, tool, path, options) {
+    engine.setTool(tool.id);
+    useTool(engine, path, options);
+  }
+
+  /** One held broom stroke, back and forth over the rows between two edges. */
+  function sweep(engine, x0, x1) {
+    const path = [];
+    for (let y = CARD.y; y <= CARD.y + CARD.h; y += 30) {
+      const row = [];
+      for (let x = x0; x <= x1; x += 20) row.push([x, y]);
+      path.push(...(path.length % 2 ? row.reverse() : row));
+    }
+    use(engine, broom, path, { frames: 1 });
+  }
+
+  /** Page coverage at points across the whole card, corners included. */
+  function cover(engine) {
+    const samples = [];
+    for (let y = CARD.y + 2; y < CARD.y + CARD.h; y += 29) {
+      for (let x = CARD.x + 2; x < CARD.x + CARD.w; x += 29) {
+        samples.push(engine.pageOpacityAt(x, y));
+      }
+    }
+    return samples;
+  }
+  const whole = (engine) => cover(engine).every((alpha) => alpha === 1);
+  const gone = (engine) => cover(engine).every((alpha) => alpha === 0);
+
+  test("the whole card comes loose again", () => {
+    // The bigger panel is what an unmarked card used to lose its hit to.
+    const engine = pageWithCard({ x: 180, y: 180, w: 400, h: 300 });
+    const [card, panel] = engine.pageElements;
+    use(engine, demolition, [300, 260]);
+    expect(gone(engine)).toBe(true);
+    expect(card.taken).toBe(true);
+
+    sweep(engine, CARD.x, CARD.x + CARD.w);
+    expect(whole(engine)).toBe(true);
+    expect(card.taken).toBe(false);
+
+    expect(engine.demolish(300, 260)).toBe(true);
+    expect(gone(engine)).toBe(true);
+    expect(card.taken).toBe(true);
+    expect(panel.taken).toBe(false);
+    expect(engine.pageOpacityAt(520, 420)).toBe(1);
+  });
+
+  test("a partly swept card stays down until the rest is back", () => {
+    const engine = pageWithCard();
+    const [card] = engine.pageElements;
+    use(engine, demolition, [300, 260]);
+
+    sweep(engine, CARD.x, CARD.x + CARD.w / 2);
+    expect(engine.pageOpacityAt(CARD.x + 20, 260)).toBe(1);
+    expect(card.taken).toBe(true);
+    expect(engine.demolish(CARD.x + 20, 260)).toBe(false);
+
+    sweep(engine, CARD.x + CARD.w / 2, CARD.x + CARD.w);
+    expect(card.taken).toBe(false);
+  });
+
+  test("only elements under the broom come back, and water brings back none", () => {
+    // Intact pixels under both, so only the distance to the broom tells them apart.
+    const engine = pageWithCard({ x: 500, y: 400, w: 100, h: 60 });
+    const [card, other] = engine.pageElements;
+    card.taken = other.taken = true;
+
+    engine.washSurface(300, 260, 42);
+    expect(card.taken).toBe(true);
+
+    // Inside the circle's bounding box, but 42.4px from the nearest corner.
+    engine.eraseDamage(other.x - 30, other.y - 30, 42);
+    expect(other.taken).toBe(true);
+    engine.eraseDamage(other.x - 29, other.y - 29, 42);
+    expect(other.taken).toBe(false);
+    expect(card.taken).toBe(true);
+  });
+
+  test("a black hole pulls a repaired card loose", () => {
+    const engine = pageWithCard();
+    const [card] = engine.pageElements;
+    use(engine, demolition, [300, 260]);
+    sweep(engine, CARD.x, CARD.x + CARD.w);
+    expect(whole(engine)).toBe(true);
+
+    // Held beside the card: near enough to feed on it, too far to eat into it.
+    use(engine, blackHole, [300, 420], { frames: 60 });
+
+    expect(card.taken).toBe(true);
+    expect(gone(engine)).toBe(true);
+  });
+
+  test("undo and redo step the card through each state", () => {
+    const engine = pageWithCard();
+    const [card] = engine.pageElements;
+    use(engine, demolition, [300, 260]);
+    sweep(engine, CARD.x, CARD.x + CARD.w);
+    use(engine, demolition, [300, 260]);
+
+    const down = () => {
+      expect(card.taken).toBe(true);
+      expect(gone(engine)).toBe(true);
+    };
+    const up = () => {
+      expect(card.taken).toBe(false);
+      expect(whole(engine)).toBe(true);
+    };
+    down();
+    for (const [step, check] of [
+      ["undo", up],
+      ["undo", down],
+      ["undo", up],
+      ["redo", down],
+      ["redo", up],
+      ["redo", down],
+    ]) {
+      expect(engine[step]()).toBe(true);
+      check();
+    }
   });
 });
 

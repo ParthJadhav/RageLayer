@@ -525,6 +525,29 @@ export class OpacityMap {
     return this.topology[r * this.topologyCols + c] as 0 | 1 | 2;
   }
 
+  /**
+   * How much of the page that once filled a rect is still there, 0..1. Parts
+   * that were always transparent or lie off the page don't count; 0 when
+   * nothing was ever there.
+   */
+  survivingShare(x: number, y: number, w: number, h: number): number {
+    // Only cells whose centre is inside, so a neighbour's hole stays out of it.
+    const c0 = Math.max(0, Math.ceil(x / TOPOLOGY_CELL - 0.5));
+    const r0 = Math.max(0, Math.ceil(y / TOPOLOGY_CELL - 0.5));
+    const c1 = Math.min(this.topologyCols, Math.ceil((x + w) / TOPOLOGY_CELL - 0.5));
+    const r1 = Math.min(this.topologyRows, Math.ceil((y + h) / TOPOLOGY_CELL - 0.5));
+    let surviving = 0;
+    let total = 0;
+    for (let r = r0; r < r1; r++) {
+      for (let c = c0; c < c1; c++) {
+        const state = this.topology[r * this.topologyCols + c];
+        if (state !== 0) total++;
+        if (state === 1) surviving++;
+      }
+    }
+    return total > 0 ? surviving / total : 0;
+  }
+
   dispose() {
     this.baseAlpha = null;
     this.cells.clear();
