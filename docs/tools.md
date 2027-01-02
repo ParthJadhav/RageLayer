@@ -1,10 +1,5 @@
 # Tool gallery
 
-Every screenshot below is generated from the current build by
-[`scripts/screenshots.mjs`](https://github.com/ParthJadhav/RageLayer/blob/main/scripts/screenshots.mjs), which drives the
-[demo page](https://parthjadhav.github.io/RageLayer/demo/) with real pointer input in headless Chrome.
-Regenerate them any time with `bun run screenshots`.
-
 RageLayer ships 15 built-in tools in three entry-point groups:
 
 | Group | Count | Tools |
@@ -42,6 +37,14 @@ field and keeps eating the page after you release.
 
 ![Fire spreading across the page](./screenshots/flamethrower.webp)
 
+## Water hose
+
+The compact pistol-grip pressure nozzle sprays a tight ballistic stream that breaks into droplets,
+puts out fires it reaches, and rinses paint and soot off surviving pixels. Washing cleans stains but
+does not repair structure, so a hole stays a hole.
+
+![Water sheeting down the page and dousing a fire](./screenshots/water.webp)
+
 ## Chainsaw
 
 Tears gashes and strips — close a loop and the enclosed piece drops out whole, carrying its
@@ -56,14 +59,6 @@ surviving page pixels.
 
 ![Paint splats across the page](./screenshots/paintball.webp)
 
-## Water hose
-
-The compact pistol-grip pressure nozzle sprays a tight ballistic stream that breaks into droplets,
-puts out fires it reaches, and rinses paint and soot off surviving pixels. Washing cleans stains but
-does not repair structure, so a hole stays a hole.
-
-![Water sheeting down the page and dousing a fire](./screenshots/water.webp)
-
 ## Broom
 
 Drag to sweep. The only genuinely restorative tool: it repairs the page back to the pristine
@@ -72,19 +67,13 @@ exactly intact, with no seam where the sweep passed.
 
 ![A half-swept page: bullet holes on the right, repaired page on the left](./screenshots/broom.webp)
 
-## Black hole
+## Demolition
 
-Held: thin-lens gravitational deflection, frame-dragging swirl, photon ring, opaque horizon.
-It rips elements loose and hauls debris in on an inverse-linear pull with a capture funnel at the horizon, then detonates on release.
+Click page furniture — cards, images, paragraphs — to knock the whole element loose as a single
+rigid body rather than fracturing it. Elements are measured from the live layout at capture time,
+so what you can see is what you can pull out.
 
-![Black hole lensing the page mid-hold](./screenshots/blackhole.webp)
-
-## Lightning
-
-A forking bolt with sub-branches and restrike flicker, an ionized burn channel, ground
-crawlers, a crater, and fires.
-
-![Lightning strike with forked branches](./screenshots/lightning.webp)
+![Whole cards knocked loose from the page and falling](./screenshots/demolition.webp)
 
 ## Rocket launcher
 
@@ -94,13 +83,19 @@ click was.
 
 ![A rocket mid-flight, trailing smoke away from the launch point](./screenshots/rocket.webp)
 
-## Demolition
+## Lightning
 
-Click page furniture — cards, images, paragraphs — to knock the whole element loose as a single
-rigid body rather than fracturing it. Elements are measured from the live layout at capture time,
-so what you can see is what you can pull out.
+A forking bolt with sub-branches and restrike flicker, an ionized burn channel, ground
+crawlers, a crater, and fires.
 
-![Whole cards knocked loose from the page and falling](./screenshots/demolition.webp)
+![Lightning strike with forked branches](./screenshots/lightning.webp)
+
+## Black hole
+
+Held: thin-lens gravitational deflection, frame-dragging swirl, photon ring, opaque horizon.
+It rips elements loose and hauls debris in on an inverse-linear pull with a capture funnel at the horizon, then detonates on release.
+
+![Black hole lensing the page mid-hold](./screenshots/blackhole.webp)
 
 ## Bugs
 
@@ -138,3 +133,8 @@ Gun, hammer, flamethrower and paintball together — smoke plumes, live fires, c
 splats, and the debris heap at the bottom of the window.
 
 ![Aftermath of a mixed destruction session](./screenshots/aftermath.webp)
+
+Every screenshot on this page is generated from the current build by
+[`scripts/screenshots.mjs`](https://github.com/ParthJadhav/RageLayer/blob/main/scripts/screenshots.mjs), which drives the
+[demo page](https://parthjadhav.github.io/RageLayer/demo/) with real pointer input in headless Chrome.
+Regenerate them any time with `bun run screenshots`.
