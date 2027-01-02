@@ -124,7 +124,10 @@ try {
   // mobile emulation leaves its old layout viewport cached and produces a
   // misleading cropped screenshot.
   await loadDemo();
+  // A phone shows no permanent scrollbar, so keep the desktop one out of the picture.
+  await cdp.send("Emulation.setScrollbarsHidden", { hidden: true }, sessionId);
   await shoot("demo-mobile");
+  await cdp.send("Emulation.setScrollbarsHidden", { hidden: false }, sessionId);
   await cdp.send(
     "Emulation.setDeviceMetricsOverride",
     { width: WIDTH, height: HEIGHT, deviceScaleFactor: 2, mobile: false },
